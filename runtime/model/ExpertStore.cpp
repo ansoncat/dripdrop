@@ -207,6 +207,9 @@ constexpr uint64_t kMaxStagingBytes = 320ULL << 20;
 // (MetalBackend kMaximumCommandBuffers), and a chunk's command loads every
 // streamed block. Super NVFP4 (3.16 MiB experts) took 11 rounds over 40
 // blocks, 520 buffers, and maximum_prefill failed; 8 rounds take about 400.
+// The floor can raise staging past kMaxStagingBytes (Super NVFP4: 410 MiB).
+// It bounds rounds, not the command: about 52 streamed blocks at 8 rounds
+// would reach 512 again (split the prefill's layer passes then).
 constexpr uint64_t kMaxPrefillRounds = 8;
 
 // The staging: the experts of a block kCycleRows rows may route, capped to
