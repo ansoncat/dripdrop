@@ -202,6 +202,12 @@ Geometry geometryOf(const StreamedBlocks &streamed, ops::MoeShape shape) {
 // with 512 x ~2.5 MiB experts) do not pin >1 GiB of wired staging RAM;
 // multi-round loading handles any step whose misses exceed staging capacity.
 constexpr uint64_t kMaxStagingBytes = 320ULL << 20;
+// The most rounds a long prefill chunk's load of one block takes under the
+// cap: each round's host step takes a command buffer of the queue's 512
+// (MetalBackend kMaximumCommandBuffers), and a chunk's command loads every
+// streamed block. Super NVFP4 (3.16 MiB experts) took 11 rounds over 40
+// blocks, 520 buffers, and maximum_prefill failed; 8 rounds take about 400.
+constexpr uint64_t kMaxPrefillRounds = 8;
 
 // The staging: the experts of a block kCycleRows rows may route, capped to
 // kMaxStagingBytes (rounded down to an even count, at least 2*kAheadReaders
@@ -213,7 +219,8 @@ Places stagingOf(const Geometry &g, ops::MoeShape shape) {
   const uint64_t onePlace = Places(g.placeBytes, 1).bytes();
   if (onePlace > 0 && places * onePlace > kMaxStagingBytes) {
     const uint64_t capped = (kMaxStagingBytes / onePlace) & ~uint64_t{1};
-    places = std::min(places, std::max<uint64_t>(2 * uint64_t{kAheadReaders}, capped));
+    const uint64_t floor = 2 * ((shape.experts + kMaxPrefillRounds - 1) / kMaxPrefillRounds);
+    places = std::min(places, std::max<uint64_t>({2 * uint64_t{kAheadReaders}, capped, floor}));
   }
   return {g.placeBytes, static_cast<uint32_t>(std::max<uint64_t>(2, places))};
 }
