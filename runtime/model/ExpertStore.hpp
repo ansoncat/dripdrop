@@ -154,6 +154,11 @@ struct ExpertStoreOptions final {
   uint64_t elasticChunkBytes = kExpertElasticChunkBytes;
 };
 
+// The staging places of a block of `shape` whose place takes `onePlace`
+// bytes: the experts kCycleRows rows may route, capped near 320 MiB but kept
+// to at most 8 rounds of a long prefill chunk (ExpertStore.cpp).
+uint32_t stagingPlaces(ops::MoeShape shape, uint64_t onePlace);
+
 class ExpertStore final : public ops::MoeExpertStream, public WeightMemory {
 public:
   // Allocates the chunks, the staging and the slot tables, and reads the

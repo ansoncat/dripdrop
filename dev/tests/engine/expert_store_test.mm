@@ -2144,6 +2144,34 @@ int streamedBoltStagingGeometry() {
 
 } // namespace
 
+// Super NVFP4's staging (512 experts, top 22, 3.16 MiB places): the 320 MiB cap
+// alone left 100 places, 11 rounds of a long prefill chunk per block, and 40
+// streamed blocks took 520 of the queue's 512 command buffers. The floor keeps
+// 128 places (8 rounds); smaller places stay at the cap, uncapped ones as they were.
+int stagingRoundFloor() {
+  constexpr MoeShape super{4096, 512, 22, 1024};
+  constexpr uint64_t MiB = 1ULL << 20;
+  struct Case { MoeShape shape; uint64_t onePlace; uint32_t want; } cases[] = {
+      {super, 3237 * MiB / 1024, 128},    // NVFP4: floor
+      {super, 1600 * MiB / 1024, 204},    // IQ2_XXS-sized: cap above the floor
+      {super, 512 * 1024, 512},           // small places: uncapped
+      {MoeShape{2048, 48, 4, 2048}, 13 * MiB + 400 * 1024, 22},  // the capped fixture
+  };
+  int failures = 0;
+  for (const Case &c : cases) {
+    const uint32_t got = splash::model::stagingPlaces(c.shape, c.onePlace);
+    if (got != c.want) {
+      printf("  staging places: %u experts, place %llu KiB -> %u, want %u FAIL\n", c.shape.experts,
+             (unsigned long long)(c.onePlace >> 10), got, c.want);
+      ++failures;
+    }
+  }
+  const uint32_t rounds = (super.experts + 64 - 1) / (splash::model::stagingPlaces(super, 3237 * MiB / 1024) / 2);
+  if (rounds > 8) printf("  staging places: %u prefill rounds FAIL\n", rounds), ++failures;
+  if (!failures) printf("streamed experts: capped staging keeps at most 8 prefill rounds\n");
+  return failures;
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     if (argc != 2) {
@@ -2176,7 +2204,7 @@ int main(int argc, const char *argv[]) {
                     streamedSourceChanges(argv[1], shape, directory.path());
       }
       failures += streamedLatentBlocks(backend, directory.path());
-      failures += streamedCappedStaging(backend, directory.path()) + streamedBoltStagingGeometry();
+      failures += streamedCappedStaging(backend, directory.path()) + streamedBoltStagingGeometry() + stagingRoundFloor();
       printf("%u experts, top %u, hidden %u, %u wide:\n", kFlashNextExperts.experts, kFlashNextExperts.expertsPerToken,
              kFlashNextExperts.hiddenSize, kFlashNextExperts.expertIntermediateSize);
       failures += streamedExperts(backend, kFlashNextExperts, directory.path(), {{Q20, false}});

@@ -218,14 +218,7 @@ constexpr uint64_t kMaxPrefillRounds = 8;
 // headroom above in-flight read-aheads), and at least two places, of which a
 // round of a load of more rows than those stages one half.
 Places stagingOf(const Geometry &g, ops::MoeShape shape) {
-  uint64_t places = std::min<uint64_t>(shape.experts, uint64_t{kCycleRows} * shape.expertsPerToken);
-  const uint64_t onePlace = Places(g.placeBytes, 1).bytes();
-  if (onePlace > 0 && places * onePlace > kMaxStagingBytes) {
-    const uint64_t capped = (kMaxStagingBytes / onePlace) & ~uint64_t{1};
-    const uint64_t floor = 2 * ((shape.experts + kMaxPrefillRounds - 1) / kMaxPrefillRounds);
-    places = std::min(places, std::max<uint64_t>({2 * uint64_t{kAheadReaders}, capped, floor}));
-  }
-  return {g.placeBytes, static_cast<uint32_t>(std::max<uint64_t>(2, places))};
+  return {g.placeBytes, stagingPlaces(shape, Places(g.placeBytes, 1).bytes())};
 }
 
 // The shape a decode step's prediction of the next block's routes selects
@@ -258,6 +251,17 @@ uint64_t minimumBytesOf(const Geometry &g, uint32_t blocks, ops::MoeShape shape)
 }
 
 } // namespace
+
+uint32_t stagingPlaces(ops::MoeShape shape, uint64_t onePlace) {
+  uint64_t places = std::min<uint64_t>(shape.experts, uint64_t{kCycleRows} * shape.expertsPerToken);
+  if (onePlace > 0 && places * onePlace > kMaxStagingBytes) {
+    const uint64_t capped = (kMaxStagingBytes / onePlace) & ~uint64_t{1};
+    const uint64_t floor = 2 * ((shape.experts + kMaxPrefillRounds - 1) / kMaxPrefillRounds);
+    places = std::min(places, std::max<uint64_t>({2 * uint64_t{kAheadReaders}, capped, floor}));
+  }
+  return static_cast<uint32_t>(std::max<uint64_t>(2, places));
+}
+
 
 struct ExpertStore::Impl {
   // A run of a staged plane of projection z (ProjectionLayout::stagedBytes)
