@@ -115,7 +115,7 @@ Bolt decode 對 llama.cpp（greedy、thinking 關、同場次交錯、關 prefix
 
 `1.7.3-nemotron.2` 修正 Nemotron-H latent MoE scratch 計算、共用 Mamba-2／MoE prefill
 scratch（Super −1.28 GiB、Bolt −438 MiB）、看圖權重改為首次看圖／影片才載入（−1.57 GiB），並將
-SSD 專家串流 staging 上限壓在 320 MiB（Super 1,296 → 319 MiB）：
+SSD 專家串流 staging 上限壓在 320 MiB（Super 1,296 → 319 MiB；Super NVFP4 專家較大，保留 410 MiB，讓長 prefill 每層最多 8 輪、不超過 Metal 的 512 個 command buffer）：
 
 - **Super VL `UD-IQ2_XXS`（47.6 GiB）**：64 GB 上 256K context 可 100% 常駐（actual ~46.9 GiB），
   32k decode 45–46 tok/s。

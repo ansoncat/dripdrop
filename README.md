@@ -362,7 +362,7 @@ backend doesn't run them in NVFP4; Splash runs the official GGUF.
   prefill scratch sizing, aliased Mamba-2/MoE prefill scratch (−1.28 GiB on
   Super, −438 MiB on Bolt), deferred RADIO vision weight loading until the first
   image or video (−1.57 GiB), and capped streamed expert staging at 320 MiB
-  (Super staging 1,296 → 319 MiB; Bolt widest layer 387 → 320 MiB). On 64 GB,
+  (Super staging 1,296 → 319 MiB; Bolt widest layer 387 → 320 MiB; Super NVFP4 keeps 410 MiB so a long prefill chunk takes at most 8 load rounds per layer and stays within Metal’s 512 command buffers). On 64 GB,
   Super `UD-IQ2_XXS` now stays 100% resident at 256K context (~46.9 GiB actual),
   and Super `UD-IQ3_XXS` streams at 80–82% residency (95.5% decode hit rate) at
   full 256K context with 0.85× `UD-IQ2_XXS` decode speed (up from 0.56–0.70× on
