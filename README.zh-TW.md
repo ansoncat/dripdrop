@@ -16,14 +16,15 @@ NVIDIA Nemotron 3.5 兩顆模型：
 另外 Qwen3.8-Flash-Next 可以投影掉 control vector（[下面](#flash-next-control-vector)），只在 `nemotron`，不打算送上游。
 
 其餘功能和上游相同；上游的使用說明見 [README.md](README.md)。`nemotron` 已合併上游
-1.7.3。上游的桌面 App 和 Homebrew 版不含這些改動，請用下面 fork 的預先編譯版，或從原始碼編譯。
+1.7.4。上游的桌面 App 和 Homebrew 版不含這些改動，請用下面 fork 的預先編譯版，或從原始碼編譯。
 
 ## 分支
 
 | 分支 | 內容 |
 | --- | --- |
-| `nemotron`（預設） | 全部改動＋README，已合併上游 1.7.3 |
-| `nemotron-1.7.3` | 上游 1.7.3 的合併，單獨留一個分支 |
+| `nemotron`（預設） | 全部改動＋README，已合併上游 1.7.4 |
+| `nemotron-1.7.4` | 上游 1.7.4 的合併，單獨留一個分支 |
+| `nemotron-1.7.3` | 先前上游 1.7.3 的合併 |
 | `nemotron-1.7.2` | 先前上游 1.7.2 的合併 |
 | `nemotron-1.7` | 先前上游 1.7.0 的合併 |
 | `nemotron-1.6.1` | 先前上游 1.6.1 的合併 |
@@ -39,12 +40,12 @@ NVIDIA Nemotron 3.5 兩顆模型：
 
 ## 安裝預先編譯版
 
-[1.7.3-nemotron.2](https://github.com/ansoncat/splash-nemotron/releases/tag/1.7.3-nemotron.2)：
+[1.7.4-nemotron.1](https://github.com/ansoncat/splash-nemotron/releases/tag/1.7.4-nemotron.1)：
 Apple silicon、macOS 26.4 以上，沒有簽章。裝成 `splash-nemotron` 指令（在 `~/.local`），不會蓋掉
 Homebrew 的 `splash`。
 
 ```bash
-curl -fsSL https://github.com/ansoncat/splash-nemotron/releases/download/1.7.3-nemotron.2/install.sh | sh
+curl -fsSL https://github.com/ansoncat/splash-nemotron/releases/download/1.7.4-nemotron.1/install.sh | sh
 splash-nemotron serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 ```
 
@@ -126,5 +127,9 @@ SSD 專家串流 staging 上限壓在 320 MiB（Super 1,296 → 319 MiB；Super 
   94.8% 常駐、命中 98.9%、速度 1.01×），decode 為官方 24GB 版的 0.82×；但品質測試繁中洩漏較高
   （5.43% vs 2.31%）且 BFCL parallel 顯著輸 Super `UD-IQ3_XXS`（69% vs 81%，p=0.0022）。維護者日常
   使用 Bolt 官方 NVFP4 與 Super `UD-IQ3_XXS`。
+
+⚠ **`1.7.4-nemotron.1` 之前的專家串流有錯**：Bolt 與 Super 同一組 prefill chunk 共用一份 latent 緩衝，一組有兩個以上
+2,048 token chunk 的 prompt 沒有算對；專家全常駐不受影響。`1.7.4-nemotron.1` 已修。本節的串流數字（Bolt `38G`、
+Super `UD-IQ3_XXS`；速度與品質）都是修正前量的，還沒重跑。
 
 其他數字（Super、expert 串流、各量化版）見 [README 的 Performance 段](README.md#nemotron-35-on-this-fork)。
