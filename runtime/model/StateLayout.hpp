@@ -41,6 +41,10 @@ struct GdnStateLayout final {
   // Whether a cached state holds the recurrent layers as codes; false keeps
   // them in `format` (--cached-states exact).
   bool cachedCodes = true;
+  // Bumped where a fix changes the K/V and states a family's prefill computes
+  // and not how they are stored: persistent caches written before it are
+  // never read (engine::persistentCacheNamespace). Zero names no revision.
+  uint32_t contentRevision = 0;
 
   // Every GDN dimension is set with GDN layers and zero without.
   [[nodiscard]] constexpr bool valid() const noexcept {

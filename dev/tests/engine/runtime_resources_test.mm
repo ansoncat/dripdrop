@@ -518,6 +518,12 @@ void testPersistentCacheNamespace() {
   indexed.kvLayout.indexDimension = 128;
   model::CompositeStateLayout auxiliary = model.stateLayout;
   auxiliary.target.auxiliaryBytes = 9216;
+  // A family whose prefill computed wrong values before a fix reads none of
+  // the caches it wrote then (GdnStateLayout::contentRevision).
+  model::CompositeStateLayout revised = model.stateLayout;
+  revised.target.contentRevision = 1;
+  require(persistentCacheNamespace(identity('a', "build", kv::Format::Int8), revised) != name,
+          "a content revision shared the cache namespace before it");
   require(persistentCacheNamespace(tokenMajor, model.stateLayout) != name &&
               persistentCacheNamespace(indexed, model.stateLayout) != name &&
               persistentCacheNamespace(identity('a', "build", kv::Format::Int8), auxiliary) != name,

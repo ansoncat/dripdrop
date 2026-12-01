@@ -83,6 +83,9 @@ struct NemotronHLayout final : QwenHybridLayout {
   [[nodiscard]] constexpr GdnStateLayout gdnStateLayout() const noexcept {
     GdnStateLayout layout = QwenHybridLayout::gdnStateLayout();
     layout.cachedCodes = false;
+    // 1: builds before 0724f01b computed wrong K/V and states where a streamed
+    // prefill group's chunks shared one latent.
+    layout.contentRevision = 1;
     return layout;
   }
 

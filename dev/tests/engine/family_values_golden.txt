@@ -108,11 +108,11 @@ kv int8 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0
 kv bf16 page 262144 index-page 0 alignment 4 extents 256..768
 kv bf16 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:256 257:256 511:508 512:512 1000:500 4095:372 4096:512 10000:500 65535:508 65536:512 100000:500 262144:512 1000000:500
 state fp32 cell 170393600 lane 387465216 cached 175112192
-namespace int8 fp32 bf7b2ef5573fc32f13e4b1e0e81d78cb
-namespace bf16 fp32 ce91e7acdb0077a91c635e76b4db2f8c
+namespace int8 fp32 252c216429e550d2503f9dfa5a4381bc
+namespace bf16 fp32 3bd830f6b0aff2a6f4bda19227b51e4f
 state bf16 cell 86507520 lane 219693056 cached 91226112
-namespace int8 bf16 ff83617cac498ddebe857a77f21e9bbf
-namespace bf16 bf16 219340260b0f44a85d9cb0f7346fd0e1
+namespace int8 bf16 0cc44424583892e1f984caf938ee0d7b
+namespace bf16 bf16 15581e01a03315d382725e45de99c0f5
 family Nemotron-3.5-Super
 facts experts 1 recurrent-state 1 ple-table 0 sparse-kv 0 dense-ffn 0 context 1048576..1010000 activations auto
 kv layers 8 heads 2 dimension 128 index 0
@@ -121,9 +121,9 @@ kv int8 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0
 kv bf16 page 262144 index-page 0 alignment 4 extents 256..768
 kv bf16 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:256 257:256 511:508 512:512 1000:500 4095:372 4096:512 10000:500 65535:508 65536:512 100000:500 262144:512 1000000:500
 state fp32 cell 170393600 lane 387465216 cached 175112192
-namespace int8 fp32 bf7b2ef5573fc32f13e4b1e0e81d78cb
-namespace bf16 fp32 ce91e7acdb0077a91c635e76b4db2f8c
+namespace int8 fp32 252c216429e550d2503f9dfa5a4381bc
+namespace bf16 fp32 3bd830f6b0aff2a6f4bda19227b51e4f
 state bf16 cell 86507520 lane 219693056 cached 91226112
-namespace int8 bf16 ff83617cac498ddebe857a77f21e9bbf
-namespace bf16 bf16 219340260b0f44a85d9cb0f7346fd0e1
+namespace int8 bf16 0cc44424583892e1f984caf938ee0d7b
+namespace bf16 bf16 15581e01a03315d382725e45de99c0f5
 
