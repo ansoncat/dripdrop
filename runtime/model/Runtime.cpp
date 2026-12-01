@@ -3830,6 +3830,7 @@ void Runtime::checkHealth() { impl_->backend.checkHealth(); }
 
 void Runtime::beginColdRequest(const ModelRequest &request,
                                uint32_t stateLane) {
+  Impl::VisionRollback rollback{*impl_};
   if (const StateAdmission admission = beginAt(request, stateLane); !admission.granted()) {
     throw metal::MetalAllocationError(
         std::string("unable to allocate a lane's state: ") +
@@ -3844,6 +3845,7 @@ void Runtime::beginColdRequest(const ModelRequest &request,
     end(request.id);
     throw;
   }
+  rollback.committed = true;
 }
 
 StateAdmission Runtime::begin(const ModelRequest &request) {

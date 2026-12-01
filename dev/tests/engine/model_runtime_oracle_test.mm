@@ -1110,6 +1110,7 @@ void requireAtomicImageAdmission(model::Runtime &executor,
     const uint64_t attemptBytes =
         ops::ImageEncoder::scratchBytes(model.vision.tensors.layout,
                                         span.gridHeight * span.gridWidth) +
+        (model.visionImages && model.visionImages->released() ? model.vision.imageBytes : 0) +
         imageClaimBytes(model, span) + states.layout().laneBytes();
     fault.remainingBytes = attemptBytes - 1;
     const StateAdmission denied = executor.begin(image.modelView());
@@ -1204,6 +1205,21 @@ void requireAtomicImageAdmission(model::Runtime &executor,
         executor.end(keeper.id);
         releaseIdle(executor);
       }
+    }
+    // A cold start on a named lane rolls back as a start does.
+    if (!resume) {
+      fault = {0, true};
+      bool threw = false;
+      try {
+        beginCold(executor, image, 0);
+      } catch (const std::runtime_error &error) {
+        require(std::string(error.what()) == "injected image allocation",
+                "unexpected cold image start exception");
+        threw = true;
+      }
+      fault = {};
+      require(threw && backend.memoryStats().allocatedBytes == originalBytes && releaseIdle(executor) == 0,
+              "a failed cold image start retained buffers");
     }
     // The same request can still be admitted after every failure mode.
     require((resume ? executor.resume(image.modelView())
@@ -3547,7 +3563,8 @@ void requireSuspendedLaneKeepsItsRows(model::Runtime &executor,
 // so reclaim frees them, and the idle encoder, while the request still holds
 // its lane.
 void requireInjectedRowsBecomeReclaimable(model::Runtime &executor,
-                                          metal::MetalBackend &backend) {
+                                          metal::MetalBackend &backend,
+                                          const model::LoadedModel &model) {
   releaseIdle(executor);
   const EngineRequest request = imageRequest(113, {16, 16, 8, 8, 179, 461});
   const StateAdmission admission = executor.begin(request.modelView());
@@ -3562,7 +3579,7 @@ void requireInjectedRowsBecomeReclaimable(model::Runtime &executor,
           "injected rows did not pass to the embedding cache");
   const uint64_t before = backend.memoryStats().allocatedBytes;
   // The encoder's arena and the tower, whose weights load on demand.
-  const uint64_t encoderBytes = poolNamed(executor, "vision_arena").state().currentBytes;
+  const uint64_t encoderBytes = injected.visionArenaBytes + (model.visionImages ? model.vision.imageBytes : 0);
   const uint64_t released = releaseIdle(executor);
   require(released == injected.embeddingCacheBytes + encoderBytes &&
               before - backend.memoryStats().allocatedBytes == released &&
@@ -7529,7 +7546,7 @@ int main(int argc, char **argv) {
       requireConcurrentRequestsShareOneEncode(executor, backend);
       requireNonFiniteChunkLeavesItsImageToEncode(executor, pages, states, backend);
       requireSuspendedLaneKeepsItsRows(executor, backend);
-      requireInjectedRowsBecomeReclaimable(executor, backend);
+      requireInjectedRowsBecomeReclaimable(executor, backend, model);
       requireCoveredImagesAreNotStaged(executor, backend, states);
       requireRefusedStartKeepsItsRows(executor, backend, states, model, allocationFault);
       requirePoolReleaseTakesOneUnit(executor, backend, model);
