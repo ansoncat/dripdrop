@@ -105,7 +105,9 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
       descriptor.target);
   if (descriptor.draft.present()) result.loadedBytes += draftImageBytes(root / "draft", descriptor.draft);
   // Vision weights load on demand (LoadedModel::visionImages) and are not
-  // permanent startup memory.
+  // permanent startup memory. Planned all the same: a tower that is not
+  // installed is refused before memory is.
+  static_cast<void>(planVisionLoader(root, descriptor));
   return result;
 }
 
