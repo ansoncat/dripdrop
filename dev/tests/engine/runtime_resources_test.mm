@@ -522,7 +522,10 @@ void testPersistentCacheNamespace() {
   // the caches it wrote then (GdnStateLayout::contentRevision).
   model::CompositeStateLayout revised = model.stateLayout;
   revised.target.contentRevision = 1;
-  require(persistentCacheNamespace(identity('a', "build", kv::Format::Int8), revised) != name,
+  RuntimeCacheIdentity bf16Identity = identity('a', "build", kv::Format::Int8);
+  bf16Identity.activations = ops::Int8Activations::Off;
+  require(persistentCacheNamespace(identity('a', "build", kv::Format::Int8), revised) != name &&
+              persistentCacheNamespace(bf16Identity, revised) != persistentCacheNamespace(bf16Identity, model.stateLayout),
           "a content revision shared the cache namespace before it");
   require(persistentCacheNamespace(tokenMajor, model.stateLayout) != name &&
               persistentCacheNamespace(indexed, model.stateLayout) != name &&

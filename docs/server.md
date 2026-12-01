@@ -1009,7 +1009,8 @@ refused.
 Files live in `~/Library/Caches/Splash/prefix-cache/<namespace>/` (mode 0700;
 `--cache-dir` sets the root, which the engine keeps out of Time Machine when it
 creates it). The namespace digests the weights' manifest, the KV and state
-layouts, the YaRN factor (of a `--max-context` past 256K), `--activations bf16` and the
+layouts (with a family's content revision, which a fix to what its prefill
+computes bumps), the YaRN factor (of a `--max-context` past 256K), `--activations bf16` and the
 cache format, so no model reads another's cache and a start with `--activations bf16` never
 restores what one with `auto` computed, or the other way round (`auto` adds no line of
 its own). The manifest names each image's path, declared size and
