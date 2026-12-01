@@ -518,8 +518,8 @@ std::vector<uint8_t> bytesOf(const metal::MetalBuffer &buffer) {
 // The state a decode step leaves a lane: its lengths, its GDN cell, which
 // holds the state before the step's rows, and the rows it retained, which wait
 // on its tape for the next step to fold in, and its draft rings' rows of the
-// positions they hold, each layer's keys then values; and whether its target
-// has GDN layers, whose rows wait so.
+// positions they hold, each layer's keys then values, then a LiLiCorr draft's
+// anchor row; and whether its target has GDN layers, whose rows wait so.
 struct CommittedState final {
   model::QwenLogicalLengths lengths;
   uint32_t pendingPath = 0;
@@ -554,6 +554,11 @@ CommittedState committedState(const model::Runtime &executor, const model::QwenS
     state.rings.push_back(std::move(keyRows));
     state.rings.push_back(std::move(valueRows));
   }
+  if (const auto rings = states.draft(lane); !rings.empty() && rings.front().anchor) {
+    const metal::MetalBuffer &anchor = rings.front().anchor;
+    const uint16_t *row = bfloatContents(anchor, "draft anchor");
+    state.rings.emplace_back(row, row + anchor.sizeBytes() / sizeof(uint16_t));
+  }
   return state;
 }
 
@@ -573,8 +578,11 @@ void requireSameCommittedState(const CommittedState &left, const CommittedState 
           label + ": the retained GDN rows differ");
   for (size_t ring = 0; ring < left.rings.size(); ++ring)
     require(ring < right.rings.size() && left.rings[ring] == right.rings[ring],
-            label + ": the draft " + (ring % 2 ? "values" : "keys") + " of layer " + std::to_string(ring / 2) +
-                " differ");
+            label + ": the draft " +
+                (ring == left.rings.size() - 1 && ring % 2 == 0
+                     ? std::string("anchor differs")
+                     : (ring % 2 ? "values" : "keys") + std::string(" of layer ") + std::to_string(ring / 2) +
+                           " differ"));
 }
 
 // Budgeted greedy decoding and masked verification of the same prefix must
