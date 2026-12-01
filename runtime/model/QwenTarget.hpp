@@ -656,6 +656,8 @@ protected:
     // layer's load and its routed work (addPrefillExperts) share.
     ops::MoeBuffers ffn{};
     ops::AneFfn *aneFfn = nullptr;
+    // The chunk's place in its prefill group (prefillSteps).
+    uint32_t groupChunk = 0;
     uint32_t gdnLayer = 0;
     uint32_t attentionLayer = 0;
     // The rows of the layer being added that something reads, ascending, when
@@ -692,6 +694,7 @@ protected:
     steps.reserve(chunks.size());
     for (const QwenTargetPrefillChunk &chunk : chunks)
       steps.push_back(Step{prefillStep(graph, chunk, kv, spilled, split)});
+    for (size_t at = 0; at < steps.size(); ++at) steps[at].groupChunk = static_cast<uint32_t>(at);
     return steps;
   }
   // A prefill's layers `range` over its steps (addPrefill), through a

@@ -78,17 +78,20 @@ std::vector<uint64_t> decodeTensorBytes(const QwenTargetGeometry &) {
 }
 
 // The prefill scratch's: its unaliased rows', then two one-layer state cells
-// (convolution, recurrent each) and a one-layer tape of two slots.
-std::vector<uint64_t> prefillTensorBytes(const QwenTargetGeometry &g) {
+// (convolution, recurrent each) and a one-layer tape of two slots, then the
+// latent rows of each chunk of a group past the first (the first's are the
+// rows').
+std::vector<uint64_t> prefillTensorBytes(const QwenTargetGeometry &g, uint32_t prefillChunks) {
   const auto rows = rowTensorBytes(kPrefillScratchRows);
   const auto mamba = mambaPrefillPlacement(g);
   std::vector<uint64_t> bytes;
-  bytes.reserve(11);
+  bytes.reserve(11 + prefillChunks);
   for (size_t i = 0; i < 3; ++i) bytes.push_back(mamba[i].pool == MambaPrefillPool::Own ? rows[i] : 0);
   bytes.insert(bytes.end(), rows.begin() + 3, rows.end());
   const ops::GdnStateStrides state = g.stateLayout.strides();
   for (int cell = 0; cell < 2; ++cell) bytes.insert(bytes.end(), {state.convolutionLayerBytes, state.recurrentLayerBytes});
   bytes.push_back(2 * mamba2TapeLayerBytes(g));
+  for (uint32_t chunk = 1; chunk < prefillChunks; ++chunk) bytes.push_back(rows[3]);
   return bytes;
 }
 
@@ -112,15 +115,18 @@ std::vector<metal::MetalBuffer> place(metal::MetalBackend &backend, const metal:
 } // namespace
 
 NemotronHTarget::NemotronHTarget(const NemotronHWeights &weights, const QwenTargetGeometry &geometry,
-                                 metal::MetalBackend &backend, const ops::ExecutionPlans &operators)
+                                 metal::MetalBackend &backend, const ops::ExecutionPlans &operators,
+                                 uint32_t prefillChunks)
     : QwenTarget(weights, geometry, backend, operators), weights_(weights) {
   // ops::Mamba2 keeps the state in fp32, and its cached states are that
   // state (RuntimeResources' exactCachedStates).
   if (geometry_.stateLayout.format != ops::GdnStateFormat::Float32 || geometry_.stateLayout.cachedCodes)
     throw std::invalid_argument("Nemotron-H keeps its Mamba-2 state, cached states too, in fp32");
+  if (!prefillChunks)
+    throw std::invalid_argument("Nemotron-H prefills at least one chunk");
   requireSharedAttention();
   requireDraftRows(false, false);
-  const std::vector<uint64_t> decodeSizes = decodeTensorBytes(geometry_), prefillSizes = prefillTensorBytes(geometry_);
+  const std::vector<uint64_t> decodeSizes = decodeTensorBytes(geometry_), prefillSizes = prefillTensorBytes(geometry_, prefillChunks);
   decode_ = backend_.allocateBuffer(totalBytes(decodeSizes), metal::BufferStorage::Shared, "nemotron-h-decode-scratch");
   prefill_ =
       backend_.allocateBuffer(totalBytes(prefillSizes), metal::BufferStorage::Shared, "nemotron-h-prefill-scratch");
@@ -129,10 +135,12 @@ NemotronHTarget::NemotronHTarget(const NemotronHWeights &weights, const QwenTarg
   const std::vector<metal::MetalBuffer> p = place(backend_, prefill_, prefillSizes);
   prefillRows_ = {p[0], p[1], p[2], p[3], p[4], p[5]};
   prefillStates_ = {{p[6], p[8]}, {p[7], p[9]}, p[10]};
+  prefillLatents_ = {p[3]};
+  prefillLatents_.insert(prefillLatents_.end(), p.begin() + 11, p.end());
 }
 
-QwenTargetScratchBytes NemotronHTarget::scratchBytes(const QwenTargetGeometry &geometry) {
-  return {totalBytes(prefillTensorBytes(geometry)), totalBytes(decodeTensorBytes(geometry))};
+QwenTargetScratchBytes NemotronHTarget::scratchBytes(const QwenTargetGeometry &geometry, uint32_t prefillChunks) {
+  return {totalBytes(prefillTensorBytes(geometry, prefillChunks)), totalBytes(decodeTensorBytes(geometry))};
 }
 
 QwenTargetScratchBytes NemotronHTarget::allocatedScratchBytes() const noexcept {
@@ -325,10 +333,10 @@ void NemotronHTarget::addBlock(PrefillStep &step, const NemotronMoeWeights &bloc
                                metal::MetalBuffer) const {
   const QwenTargetPrefillBuffers &b = step.buffers;
   const Rows &r = rows(step);
-  addProjection(step, block.latentDown, b.normalized, r.latent);
+  addProjection(step, block.latentDown, b.normalized, latent(step));
   step.moe = operators_.moe(block.shape, geometry_.moeRouterFormat, step.rows,
                             step.decode ? ops::StepKind::Decode : ops::StepKind::Prefill);
-  step.ffn = {.input = r.latent, .output = r.moeLatent, .scratch = b.moe, .routerInput = b.normalized};
+  step.ffn = {.input = latent(step), .output = r.moeLatent, .scratch = b.moe, .routerInput = b.normalized};
   if (const QwenTargetDecodeBuffers *d = step.decode) {
     step.ffn.lanes = d->step.lanes;
     step.ffn.laneRows = b.laneRows;
@@ -346,9 +354,9 @@ void NemotronHTarget::addHeadBatch(metal::CommandGraph &graph, metal::MetalBuffe
                     scratch);
 }
 
-QwenTargetScratchBytes qwenTargetScratchBytes(const NemotronHLayout &, const QwenTargetGeometry &geometry, uint32_t,
-                                              uint64_t) {
-  return NemotronHTarget::scratchBytes(geometry);
+QwenTargetScratchBytes qwenTargetScratchBytes(const NemotronHLayout &, const QwenTargetGeometry &geometry,
+                                              uint32_t prefillChunks, uint64_t) {
+  return NemotronHTarget::scratchBytes(geometry, prefillChunks);
 }
 
 } // namespace splash::model

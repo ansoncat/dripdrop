@@ -21,10 +21,10 @@ namespace splash::model {
 class NemotronHTarget final : public QwenTarget {
 public:
   NemotronHTarget(const NemotronHWeights &weights, const QwenTargetGeometry &geometry, metal::MetalBackend &backend,
-                  const ops::ExecutionPlans &operators);
+                  const ops::ExecutionPlans &operators, uint32_t prefillChunks);
 
   // The decode and prefill scratch the constructor allocates.
-  [[nodiscard]] static QwenTargetScratchBytes scratchBytes(const QwenTargetGeometry &geometry);
+  [[nodiscard]] static QwenTargetScratchBytes scratchBytes(const QwenTargetGeometry &geometry, uint32_t prefillChunks);
   [[nodiscard]] QwenTargetScratchBytes allocatedScratchBytes() const noexcept override;
   // Its Mamba-2 state has no fold of a verify's first rows (GDN's), so its
   // decode captures none (Model::capturesInDecode).
@@ -64,6 +64,11 @@ private:
   [[nodiscard]] metal::MetalBuffer addPrefillEnd(PrefillStep &step) const;
 
   [[nodiscard]] const Rows &rows(const PrefillStep &step) const { return step.decode ? decodeRows_ : prefillRows_; }
+  // A MoE block's latent input rows, which its routed experts read after the
+  // layer's load, when every chunk of a prefill group has routed: one a chunk.
+  [[nodiscard]] const metal::MetalBuffer &latent(const PrefillStep &step) const {
+    return step.decode ? decodeRows_.latent : prefillLatents_.at(step.groupChunk);
+  }
   void addProjection(PrefillStep &step, const ops::Projection &projection, metal::MetalBuffer input,
                      metal::MetalBuffer output, metal::MetalBuffer residual = {}) const;
   void addBlock(PrefillStep &step, const NemotronMambaWeights &block, metal::MetalBuffer input,
@@ -80,6 +85,7 @@ private:
   metal::MetalBuffer decode_, prefill_;
   Rows decodeRows_, prefillRows_;
   PrefillStates prefillStates_;
+  std::vector<metal::MetalBuffer> prefillLatents_;
 };
 
 } // namespace splash::model

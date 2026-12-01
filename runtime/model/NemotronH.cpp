@@ -173,8 +173,8 @@ QwenTargetGeometry qwenTargetGeometry(const NemotronHWeights &weights, std::span
 
 std::unique_ptr<QwenTarget> makeQwenTarget(const NemotronHWeights &weights, const QwenTargetGeometry &geometry,
                                            metal::MetalBackend &backend, const ops::ExecutionPlans &operators,
-                                           uint32_t) {
-  return std::make_unique<NemotronHTarget>(weights, geometry, backend, operators);
+                                           uint32_t prefillChunks) {
+  return std::make_unique<NemotronHTarget>(weights, geometry, backend, operators, prefillChunks);
 }
 
 SparseRowStoreOptions streamedTableRows(const NemotronHLayout &) { return {}; }

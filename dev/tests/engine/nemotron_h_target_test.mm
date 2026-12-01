@@ -52,6 +52,9 @@ namespace {
 constexpr uint32_t kSeed = 3511;
 // Two prompts: one past a page and a Mamba-2 verify block, one shorter.
 constexpr std::array<uint32_t, 2> kPromptRows{300, 70};
+constexpr uint32_t kChunk = model::ExecutionLimits::prefillTokenBudget;
+// A prompt of a prefill group of two chunks and a part of a third.
+constexpr uint32_t kGroupRows = 2 * kChunk + 300;
 
 void require(bool condition, const std::string &message) {
   if (!condition) throw std::runtime_error(message);
@@ -215,18 +218,21 @@ std::vector<uint32_t> prompt(uint32_t rows, uint32_t lane, uint32_t vocabulary) 
   return ids;
 }
 
-// A prefill command of the prompts, one a lane, then a decode step of every
-// lane: each lane's logits after its prompt and after the token it selected.
+// The prompts' prefill, one a lane, in commands of up to `commandRows` rows of
+// each, then a decode step of every lane: each lane's logits after its prompt
+// and after the token it selected.
 std::vector<std::vector<float>> run(metal::MetalBackend &backend, model::LoadedModel &model,
-                                    const std::vector<std::vector<uint32_t>> &prompts, uint32_t vocabulary) {
+                                    const std::vector<std::vector<uint32_t>> &prompts, uint32_t vocabulary,
+                                    uint32_t commandRows = kChunk) {
   const ops::ExecutionPlans operators(backend.capabilities(), ops::Int8Activations::Off);
   MemoryGovernor governor(backend, backend.capabilities().recommendedMaxWorkingSetBytes, 1, 1, queryHostMemory, 0);
   MemoryGovernor::Scope claim(governor, governor.ledger().open({.cls = ClaimClass::Floor}));
   const kv::Layout layout = model.targetKvLayout(kv::Format::BFloat16);
   const uint32_t extent = layout.maximumExtentPages();
   const auto lanes = static_cast<uint32_t>(prompts.size());
-  const uint32_t lanePages = (*std::max_element(kPromptRows.begin(), kPromptRows.end()) + 2 * kv::kPageTokens - 1) /
-                             kv::kPageTokens;
+  size_t longest = 0;
+  for (const std::vector<uint32_t> &tokens : prompts) longest = std::max(longest, tokens.size());
+  const uint32_t lanePages = (static_cast<uint32_t>(longest) + 2 * kv::kPageTokens - 1) / kv::kPageTokens;
   const uint32_t pageCount = (lanes * lanePages + extent - 1) / extent * extent;
   kv::PageStorage pages(backend, governor.allocationAdmission(), layout, pageCount, extent);
   for (uint32_t index = 0; index < pageCount / extent; ++index)
@@ -237,8 +243,6 @@ std::vector<std::vector<float>> run(metal::MetalBackend &backend, model::LoadedM
   model::Runtime executor(context);
 
   std::vector<std::vector<uint32_t>> tables(lanes);
-  BatchPlan prefill{.kind = WorkKind::Prefill, .decodeStage = DecodeStage::Regular};
-  std::vector<ModelBatchItem> items;
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     EngineRequest request;
     request.id = lane + 1;
@@ -249,10 +253,6 @@ std::vector<std::vector<float>> run(metal::MetalBackend &backend, model::LoadedM
     executor.beginColdRequest(request.modelView(), lane);
     tables[lane].resize(lanePages);
     std::iota(tables[lane].begin(), tables[lane].end(), lane * lanePages);
-    const auto rows = static_cast<uint32_t>(prompts[lane].size());
-    prefill.items.push_back({request.id, rows, 0});
-    ModelBatchItem &item = items.emplace_back(ModelBatchItem{request.id, 0, rows, tables[lane], 1});
-    item.inputTokens = prompts[lane];
   }
   std::vector<std::vector<float>> logits;
   const auto keep = [&](uint32_t lane) {
@@ -263,23 +263,43 @@ std::vector<std::vector<float>> run(metal::MetalBackend &backend, model::LoadedM
             "a run's logits are not finite");
     logits.emplace_back(last.begin(), last.begin() + vocabulary);
   };
-  const std::vector<ModelStepResult> prefilled = executor.prefill(prefill, items);
-  require(prefilled.size() == lanes, "a prefill of several sequences returned another count of results");
+  std::vector<ModelStepResult> prefilled(lanes);
+  for (size_t begin = 0; begin < longest; begin += commandRows) {
+    BatchPlan prefill{.kind = WorkKind::Prefill, .decodeStage = DecodeStage::Regular};
+    std::vector<ModelBatchItem> items;
+    std::vector<uint32_t> itemLanes;
+    for (uint32_t lane = 0; lane < lanes; ++lane) {
+      if (begin >= prompts[lane].size()) continue;
+      const auto rows = static_cast<uint32_t>(std::min<size_t>(commandRows, prompts[lane].size() - begin));
+      prefill.items.push_back({lane + 1, rows, static_cast<uint32_t>(begin)});
+      ModelBatchItem &item = items.emplace_back(ModelBatchItem{lane + 1, begin, rows, tables[lane], 1});
+      item.inputTokens = std::span(prompts[lane]).subspan(begin, rows);
+      itemLanes.push_back(lane);
+    }
+    std::vector<ModelStepResult> results = executor.prefill(prefill, items);
+    require(results.size() == items.size(), "a prefill of several sequences returned another count of results");
+    for (size_t at = 0; at < results.size(); ++at) {
+      require(results[at].failure.empty() && results[at].consumedPromptTokens == prefill.items[at].tokenCount,
+              "lane " + std::to_string(itemLanes[at]) + "'s prefill at " + std::to_string(begin) + " failed: " +
+                  results[at].failure);
+      prefilled[itemLanes[at]] = std::move(results[at]);
+    }
+  }
   BatchPlan decode{.kind = WorkKind::Decode, .decodeStage = DecodeStage::Regular};
   std::vector<ModelBatchItem> steps;
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     require(prefilled[lane].failure.empty() && prefilled[lane].firstToken,
             "a lane's prefill failed: " + prefilled[lane].failure);
     keep(lane);
-    decode.items.push_back({items[lane].requestId, 0});
-    steps.push_back(ModelBatchItem{items[lane].requestId, prompts[lane].size(), 0, tables[lane], 1});
+    decode.items.push_back({lane + 1, 0});
+    steps.push_back(ModelBatchItem{lane + 1, prompts[lane].size(), 0, tables[lane], 1});
   }
   const std::vector<ModelStepResult> decoded = executor.decode(decode, steps);
   require(decoded.size() == lanes, "a decode step returned another count of results");
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     require(decoded[lane].failure.empty(), "a lane's decode step failed: " + decoded[lane].failure);
     keep(lane);
-    executor.end(items[lane].requestId);
+    executor.end(lane + 1);
   }
   return logits;
 }
@@ -342,6 +362,14 @@ int main(int argc, char **argv) {
       std::printf("nemotron-h-target: the same with the experts streamed through the smallest store: within %.2g of "
                   "the resident logits ok\n",
                   difference);
+      // A prefill group's chunks route before any of their experts run, so each keeps its own latent rows: one command
+      // of three chunks leaves what three commands of a chunk leave, bit for bit.
+      const std::vector<std::vector<uint32_t>> longPrompt{prompt(kGroupRows, 0, layout.vocabularySize)};
+      require(run(backend, streamed, longPrompt, layout.vocabularySize, kGroupRows) ==
+                  run(backend, streamed, longPrompt, layout.vocabularySize),
+              "a streamed prefill group's logits differ from its chunks'");
+      std::printf("nemotron-h-target: a streamed prefill group of %u rows and its chunks: the same logits ok\n",
+                  kGroupRows);
       std::printf("nemotron-h-target: passed\n");
       return 0;
     } catch (const std::exception &error) {
