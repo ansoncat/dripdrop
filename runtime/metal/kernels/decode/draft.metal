@@ -189,14 +189,13 @@ template <uint Visible>
 inline void draft_attention_split_phase(
     device bfloat *queries, device bfloat *keys, device bfloat *values,
     device bfloat *query_keys, device bfloat *query_values,
-    device float *partial, uint value_stride, uint cache_length, uint split,
+    device float *partial, uint value_stride, uint cache_length, uint split, uint splits,
     threadgroup float *score_storage, threadgroup float *row_max,
     threadgroup float *row_sum, threadgroup float *previous_scale,
     uint thread_index, uint lane, uint simd_group) {
   constexpr ushort M = SPLASH_DRAFT_ATTENTION_ROWS, N = 128,
                    D = SPLASH_DRAFT_HEAD_DIMENSION, TileK = 64;
-  constexpr uint Rows = SPLASH_DRAFT_QUERY_ROWS, Window = SPLASH_DRAFT_SLIDING_WINDOW,
-                 Splits = SPLASH_DRAFT_ATTENTION_SPLITS;
+  constexpr uint Rows = SPLASH_DRAFT_QUERY_ROWS, Window = SPLASH_DRAFT_SLIDING_WINDOW;
   static_assert(Visible <= Window, "a row sees at most the ring's window");
   uint common_start =
       cache_length >= Visible - 1 ? cache_length - (Visible - 1) : 0;
@@ -213,7 +212,7 @@ inline void draft_attention_split_phase(
   // A split with no tile that is not the last one has nothing to add: it
   // leaves only row maxima of -inf, which the reduce skips, instead of
   // loading Q and storing a zero accumulator at short contexts.
-  if (split >= live_tiles && split + 1 != Splits) {
+  if (split >= live_tiles && split + 1 != splits) {
     if (thread_index < M)
       partial[M * D + thread_index] = -INFINITY;
     return;
@@ -241,7 +240,7 @@ inline void draft_attention_split_phase(
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
-  for (uint tile = split; tile < live_tiles; tile += Splits) {
+  for (uint tile = split; tile < live_tiles; tile += splits) {
     uint slot = (tile < wrapped ? tile : resume + tile - wrapped) * N;
     auto kt =
         tensor(keys + slot * D, dextents<int, 2>{D, N}, array<int, 2>{1, D});
@@ -334,7 +333,7 @@ inline void draft_attention_split_phase(
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
 
-  if (split + 1 == Splits) {
+  if (split + 1 == splits) {
     // Persistent query K/V contains exactly eight rows.  The K=16 padding
     // required by the MPP value product exists only in threadgroup memory.
     constexpr ushort CurrentN = Rows;
@@ -441,23 +440,22 @@ inline void draft_attention_split_phase(
 // [proposal row][query head][dim] rows, the output projection's input, which
 // take the place of the grouped query rows the splits have read.
 inline void draft_attention_reduce_phase(device const float *partials,
-                                         device bfloat *output, uint kv_head,
+                                         device bfloat *output, uint kv_head, uint splits,
                                          uint thread_index) {
   constexpr uint M = SPLASH_DRAFT_ATTENTION_ROWS, D = SPLASH_DRAFT_HEAD_DIMENSION,
                  Rows = SPLASH_DRAFT_QUERY_ROWS,
-                 QHeads = SPLASH_DRAFT_QUERY_HEADS, Stride = M * D + 2 * M,
-                 Splits = SPLASH_DRAFT_ATTENTION_SPLITS;
+                 QHeads = SPLASH_DRAFT_QUERY_HEADS, Stride = M * D + 2 * M;
   constexpr uint Chunk = D / 8;
   uint row = thread_index / 8;
   uint dim = (thread_index % 8) * Chunk;
   float maximum = -INFINITY;
-  for (uint split = 0; split < Splits; ++split)
+  for (uint split = 0; split < splits; ++split)
     maximum = max(maximum, partials[split * Stride + M * D + row]);
   float total = 0.0f;
   float accumulated[Chunk];
   for (uint i = 0; i < Chunk; ++i)
     accumulated[i] = 0.0f;
-  for (uint split = 0; split < Splits; ++split) {
+  for (uint split = 0; split < splits; ++split) {
     device const float *partial = partials + split * Stride;
     float split_max = partial[M * D + row];
     // A split with no visible key contributes nothing rather than
@@ -484,12 +482,11 @@ inline void draft_attention_reduce_phase(device const float *partials,
 inline void draft_attention_reduce_sinks_phase(device const float *partials,
                                                device bfloat *output,
                                                device const bfloat *sinks,
-                                               uint kv_head,
+                                               uint kv_head, uint splits,
                                                uint thread_index) {
   constexpr uint M = SPLASH_DRAFT_ATTENTION_ROWS, D = SPLASH_DRAFT_HEAD_DIMENSION,
                  Rows = SPLASH_DRAFT_QUERY_ROWS,
-                 QHeads = SPLASH_DRAFT_QUERY_HEADS, Stride = M * D + 2 * M,
-                 Splits = SPLASH_DRAFT_ATTENTION_SPLITS;
+                 QHeads = SPLASH_DRAFT_QUERY_HEADS, Stride = M * D + 2 * M;
   constexpr uint Chunk = D / 8;
   uint row = thread_index / 8;
   uint dim = (thread_index % 8) * Chunk;
@@ -497,13 +494,13 @@ inline void draft_attention_reduce_sinks_phase(device const float *partials,
   uint query_head = kv_head * (M / Rows) + row / Rows;
   const float sink = float(sinks[query_head]);
   float maximum = sink;
-  for (uint split = 0; split < Splits; ++split)
+  for (uint split = 0; split < splits; ++split)
     maximum = max(maximum, partials[split * Stride + M * D + row]);
   float total = fast::exp(sink - maximum);
   float accumulated[Chunk];
   for (uint i = 0; i < Chunk; ++i)
     accumulated[i] = 0.0f;
-  for (uint split = 0; split < Splits; ++split) {
+  for (uint split = 0; split < splits; ++split) {
     device const float *partial = partials + split * Stride;
     float split_max = partial[M * D + row];
     if (split_max == -INFINITY)
@@ -603,7 +600,7 @@ kernel void draft_attention_bf16_split(
   device float *partials =
       reinterpret_cast<device float *>(queries +
                                        params.lanes * Rows * Attention) +
-      ((batch * KVHeads + group.x) * SPLASH_DRAFT_ATTENTION_SPLITS + group.z) *
+      ((batch * KVHeads + group.x) * params.splits + group.z) *
           PartialFloats;
   threadgroup float workspace[AttentionM * AttentionN + 3 * AttentionM];
   draft_attention_split_phase<Visible>(
@@ -612,7 +609,7 @@ kernel void draft_attention_bf16_split(
       query_keys + batch * KVHeads * Rows * HeadDim + group.x * Rows * HeadDim,
       query_values + batch * KVHeads * HeadDim * Rows +
           group.x * Rows * HeadDim,
-      partials, params.value_stride, params.cache_length[batch], group.z,
+      partials, params.value_stride, params.cache_length[batch], group.z, params.splits,
       workspace, workspace + AttentionM * AttentionN,
       workspace + AttentionM * AttentionN + AttentionM,
       workspace + AttentionM * AttentionN + 2 * AttentionM, thread_index,
@@ -648,10 +645,10 @@ kernel void draft_attention_bf16_reduce(
   device const float *partials =
       reinterpret_cast<device const float *>(queries +
                                              params.lanes * Rows * Attention) +
-      (batch * KVHeads + group.x) * SPLASH_DRAFT_ATTENTION_SPLITS *
+      (batch * KVHeads + group.x) * params.splits *
           PartialFloats;
   draft_attention_reduce_phase(partials, queries + batch * Rows * Attention,
-                               group.x, thread_index);
+                               group.x, params.splits, thread_index);
 }
 
 kernel void draft_attention_bf16_reduce_sinks(
@@ -669,8 +666,8 @@ kernel void draft_attention_bf16_reduce_sinks(
   device const float *partials =
       reinterpret_cast<device const float *>(queries +
                                              params.lanes * Rows * Attention) +
-      (batch * KVHeads + group.x) * SPLASH_DRAFT_ATTENTION_SPLITS *
+      (batch * KVHeads + group.x) * params.splits *
           PartialFloats;
   draft_attention_reduce_sinks_phase(partials, queries + batch * Rows * Attention,
-                                     sinks, group.x, thread_index);
+                                     sinks, group.x, params.splits, thread_index);
 }

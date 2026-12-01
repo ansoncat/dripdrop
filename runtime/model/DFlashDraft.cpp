@@ -139,9 +139,9 @@ DFlashDraft::DFlashDraft(const DFlashDraftWeights &weights,
                          metal::MetalBackend &backend,
                          const ops::ExecutionPlans &operators,
                          const ops::Projection &head, ops::DraftVocabulary subset,
-                         ops::LogitFinishValues finish)
+                         ops::LogitFinishValues finish, ops::StopTokens stopTokens)
     : weights_(weights), backend_(backend), operators_(operators),
-      selector_(weights.layout.vocabularySize), head_(head), subset_(subset), finish_(finish),
+      selector_(finish.tokens, stopTokens), head_(head), subset_(subset), finish_(finish),
       subsetHead_(subsetRows(backend, head, subset)),
       contextKvProjections_(contextKvRows(backend, weights)) {
   if (head.outputSize != weights.layout.vocabularySize)
@@ -191,11 +191,13 @@ void DFlashDraft::addSelection(metal::CommandGraph &graph, const ops::DraftSelec
     if (!tokenEmbedding) throw std::invalid_argument("a LiLiCorr draft's selection reads the target's token table");
     ops::LiLiCorr::add(graph, operators_.linear(), selector_, buffers, *weights_.lilicorr, *lilicorr_,
                        {finalHidden, *tokenEmbedding, anchorRows}, step.vocabulary, step.lanes,
-                       weights_.layout.hiddenSize);
+                       weights_.layout.hiddenSize, head(step.vocabulary).outputSize,
+                       operators_.draftSelectorShards(static_cast<uint32_t>(step.lanes.size())));
     return;
   }
   selector_.add(graph, buffers, {weights_.predecessorCodebook, weights_.successorCodebook}, step.vocabulary,
-                step.lanes, finish_.softcap);
+                head(step.vocabulary).outputSize, step.lanes,
+                operators_.draftSelectorShards(static_cast<uint32_t>(step.lanes.size())), finish_.softcap);
 }
 
 void DFlashDraft::addContextPrefill(
@@ -375,14 +377,18 @@ void DFlashDraft::addDecode(metal::CommandGraph &graph, DFlashDecodeBuffers buff
   const ops::PreparedInput afterHead = target.add(
       graph, {.input = buffers.finalHidden, .output = buffers.logits, .scratch = scratch, .prepared = finalHidden},
       vocabularyProjection, headPlan);
-  // No candidate of a padded head's rows past its tokens (the constructor
-  // holds such a head to its whole vocabulary: a view of the head holds whole
-  // tiles of its rows, QUANT_TILE_ROWS, which need not end at its tokens);
-  // its softcap waits for the selector's edges (addSelection).
-  if (finish_.tokens != head_.outputSize)
-    ops::LogitFinish::add(graph, buffers.logits, head_.outputSize, rows, {0.0F, finish_.tokens});
-  // A LiLiCorr selector reads the final hidden rows themselves.
-  if (weights_.lilicorr) return;
+  // The logits are left as the head writes them: the selector reads only its
+  // tokens' columns of a padded head's rows (the constructor holds such a
+  // head to its whole vocabulary: a view of the head holds whole tiles of its
+  // rows, QUANT_TILE_ROWS, which need not end at its tokens), and the softcap
+  // waits for the selector's edges (addSelection). A LiLiCorr selector takes
+  // its candidates from every row the head writes, so its padded rows are
+  // left out first, and it reads the final hidden rows themselves.
+  if (weights_.lilicorr) {
+    if (finish_.tokens != head_.outputSize)
+      ops::LogitFinish::add(graph, buffers.logits, head_.outputSize, rows, {0.0F, finish_.tokens});
+    return;
+  }
   linear.add(graph,
              {.input = buffers.finalHidden, .output = buffers.selectorHidden, .scratch = scratch,
               .prepared = afterHead},

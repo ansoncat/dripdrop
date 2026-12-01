@@ -312,6 +312,8 @@ VisionLoader::~VisionLoader() = default;
 
 const ops::VisionLayout &VisionLoader::layout() const noexcept { return planned_->layout; }
 
+const vision::Plan &VisionLoader::imagePlan() const noexcept { return planned_->plan; }
+
 ImagePlan VisionLoader::image() const {
   const auto header = weightFileHeader(kVisionMagic, planned_->layout.depth, 0);
   auto planned = std::make_shared<std::vector<gguf::Fill>>();
@@ -321,7 +323,7 @@ ImagePlan VisionLoader::image() const {
             vision::writeVision(bytes, planned->plan);
             planned->checkUnchanged();
           },
-          0, std::move(planned)};
+          0, std::move(planned), vision::imageFormats(planned_->plan)};
 }
 
 void VisionLoader::check() const {
@@ -333,7 +335,6 @@ void VisionLoader::check() const {
   plan.write(std::span<uint8_t>(static_cast<uint8_t *>(memory), bytes), {});
 }
 
-uint64_t visionImageBytes(const ops::VisionLayout &layout) { return plan(layout).bytes; }
 
 VisionTowerWeights loadVisionTowerWeights(metal::MetalBackend &backend, WeightImages &images,
                                           const VisionLoader &source) {
@@ -342,7 +343,7 @@ VisionTowerWeights loadVisionTowerWeights(metal::MetalBackend &backend, WeightIm
   VisionTowerWeights result;
   const ImagePlan plan = source.image();
   WeightFile file = images.load(plan);
-  result.tensors = layout.tower == ops::VisionTower::Inkling ? readInklingVision(file, layout)
+  result.tensors = layout.tower == ops::VisionTower::Inkling ? readInklingVision(file, layout, source.imagePlan())
                    : ops::isRadioVision(layout)              ? readRadioVision(file, layout)
                                                              : readQwenVision(file, layout);
   file.finish();

@@ -311,6 +311,9 @@ class DerivedDraftTest(unittest.TestCase):
             "family": BOLT.name,
             "target_format": "mlx-affine",
             "sources": {"draft": draft.identity()},
+            # What 1.7.4's records add (upstream.OPTION_KEYS).
+            "quantizable_weights": [],
+            "reasoning": None,
             "files": {
                 "draft/draft.gguf": record,
                 "draft/config.json": {"path": str(derived["draft/config.json"])},

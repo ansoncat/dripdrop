@@ -86,13 +86,13 @@ void LiLiCorr::addStoreAcceptedAnchor(metal::CommandGraph &graph, const metal::M
 void LiLiCorr::add(metal::CommandGraph &graph, const Linear &linear, const DraftSelector &selector,
                    const DraftSelectorBuffers &buffers, const LiLiCorrWeights &w, const LiLiCorrScratch &s,
                    const LiLiCorrInputs &inputs, DraftVocabulary vocabulary,
-                   std::span<const DraftTreeLane> treeLanes, uint32_t hidden) {
+                   std::span<const DraftTreeLane> treeLanes, uint32_t hidden, uint32_t stride, uint32_t shards) {
   const uint32_t lanes = static_cast<uint32_t>(treeLanes.size());
   if (!lanes || lanes > kLanes || inputs.anchorRows.size() != lanes || !inputs.finalHidden ||
       w.layers.size() != SPLASH_LILICORR_LAYERS || !hidden || hidden % 256)
     throw std::invalid_argument("invalid LiLiCorr selector batch");
   const uint32_t positions = lanes * kPositions, nodes = lanes * kNodes;
-  const DraftSelectorBatch batch = selector.requireBuffers(buffers, vocabulary, treeLanes);
+  const DraftSelectorBatch batch = selector.requireBuffers(buffers, vocabulary, stride, treeLanes, shards);
   // Every scratch buffer holds a full batch's rows (scratchBytes).
   const std::vector<uint64_t> bytes = scratchBytes(hidden);
   const metal::MetalBuffer *scratch[] = {&s.lse,        &s.ids,        &s.features,       &s.featureDown, &s.embedded,
@@ -110,11 +110,12 @@ void LiLiCorr::add(metal::CommandGraph &graph, const Linear &linear, const Draft
   // Each position's sixteen best draft tokens, the first eight of them nodes
   // with their features.
   selector.addTopCandidates(graph, buffers, batch);
-  graph.add("lilicorr_lse", {buffers.logits, s.lse}, batch.params.columns, {positions, 1, 1}, {1024, 1, 1});
+  const uint32_t lseShape[2] = {batch.params.columns, batch.params.stride};
+  graph.add("lilicorr_lse", {buffers.logits, s.lse}, lseShape, {positions, 1, 1}, {1024, 1, 1});
   graph.add("lilicorr_candidates",
             {buffers.partialIds, buffers.partialValues, buffers.candidates, buffers.unary, s.lse, s.ids,
              w.featureNormWeight, w.featureNormBias, w.featureUp, w.featureUpBias, s.features},
-            {positions, 1, 1}, {1024, 1, 1});
+            batch.params.shards, {positions, 1, 1}, {1024, 1, 1});
 
   // The nodes' inputs.
   Embedding::add(graph, s.ids, inputs.tokenEmbedding, s.embedded, nodes);

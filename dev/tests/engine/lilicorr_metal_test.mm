@@ -57,7 +57,7 @@ constexpr uint32_t kFeatures = SPLASH_LILICORR_FEATURES;
 constexpr uint32_t kRows = SPLASH_DRAFT_QUERY_ROWS;
 constexpr uint32_t kPositions = SPLASH_DRAFT_PROPOSAL_TOKENS;
 constexpr uint32_t kCandidates = SPLASH_DRAFT_CANDIDATES;
-constexpr uint32_t kShards = SPLASH_DRAFT_SAMPLING_SHARDS;
+constexpr uint32_t kMostShards = SPLASH_DRAFT_SAMPLING_MOST_SHARDS;
 constexpr uint32_t kLanes = SPLASH_MAXIMUM_BATCH_WIDTH;
 constexpr uint32_t kBlock = SPLASH_TARGET_VERIFY_ROWS;
 constexpr uint32_t kHidden = 512;
@@ -416,9 +416,9 @@ struct Fixture final {
                                optional(size.counters), optional(size.rotated)}};
   }
 
-  void add(CommandGraph &graph, uint32_t hidden = kHidden) const {
+  void add(CommandGraph &graph, uint32_t hidden = kHidden, uint32_t shards = 8) const {
     LiLiCorr::add(graph, linear, selector, buffers, w, scratch, {finalHidden, embedding, anchorRows}, {}, trees,
-                  hidden);
+                  hidden, kVocabulary, shards);
   }
 
   uint32_t lanes;
@@ -434,10 +434,10 @@ struct Fixture final {
   LiLiCorrScratch scratch;
 };
 
-void runCase(MetalBackend &backend, uint32_t lanes) {
-  const Fixture f(backend, lanes, 0x11c0 + lanes);
+void runCase(MetalBackend &backend, uint32_t lanes, uint32_t shards) {
+  const Fixture f(backend, lanes, 0x11c0 + lanes + shards);
   CommandGraph graph;
-  f.add(graph);
+  f.add(graph, kHidden, shards);
   std::set<std::string> ran;
   for (const auto &dispatch : graph.dispatches()) ran.insert(dispatch.pipelineName);
   for (const char *kernel :
@@ -472,7 +472,7 @@ void runCase(MetalBackend &backend, uint32_t lanes) {
                   "a node's token is not its candidate's");
       }
       const float *table =
-          partials + uint64_t{lanes} * kPositions * kShards * kCandidates + uint64_t{row} * kCandidates * kCandidates;
+          partials + uint64_t{lanes} * kPositions * kMostShards * kCandidates + uint64_t{row} * kCandidates * kCandidates;
       const double *expected = ref.tables.data() + uint64_t{position} * kCandidates * kCandidates;
       for (uint32_t i = 0; i < kCandidates * kCandidates; ++i) {
         const bool edge = i / kCandidates < kRanks && i % kCandidates < kRanks && (position || i < kCandidates);
@@ -542,8 +542,11 @@ int main(int argc, char **argv) {
     if (argc != 2) throw std::invalid_argument("usage: lilicorr METALLIB");
     MetalBackend backend(argv[1]);
     invalidRequests(backend);
-    runCase(backend, 1);
-    runCase(backend, kLanes);
+    // The fewest and most shards a row's top-16 takes (DraftSelector::shards).
+    for (const uint32_t shards : {2u, 8u, kMostShards}) {
+      runCase(backend, 1, shards);
+      runCase(backend, kLanes, shards);
+    }
     std::cout << "lilicorr_metal_test: PASS\n";
     return 0;
   } catch (const std::exception &error) {

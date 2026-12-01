@@ -29,13 +29,14 @@ inline float group_sum(float value, threadgroup float *scratch, uint threads, ui
 // One group per proposal row: the logsumexp of the lane's draft logits row
 // that drafts it, row position + 1 of its query rows.
 kernel void lilicorr_lse(device const float *logits [[buffer(0)]], device float *lse [[buffer(1)]],
-                         constant uint &vocabulary [[buffer(2)]], uint row [[threadgroup_position_in_grid]],
+                         constant uint *shape [[buffer(2)]], uint row [[threadgroup_position_in_grid]],
                          uint thread_index [[thread_index_in_threadgroup]],
                          uint threads [[threads_per_threadgroup]], uint lane [[thread_index_in_simdgroup]],
                          uint simd_group [[simdgroup_index_in_threadgroup]]) {
   constexpr uint Positions = SPLASH_DRAFT_PROPOSAL_TOKENS;
+  const uint vocabulary = shape[0];
   device const float *values =
-      logits + (ulong(row / Positions) * SPLASH_DRAFT_QUERY_ROWS + row % Positions + 1) * vocabulary;
+      logits + (ulong(row / Positions) * SPLASH_DRAFT_QUERY_ROWS + row % Positions + 1) * shape[1];
   threadgroup float scratch[32];
   float maximum = -INFINITY;
   for (uint i = thread_index; i < vocabulary; i += threads) maximum = max(maximum, values[i]);
@@ -225,7 +226,7 @@ kernel void lilicorr_scores(device const bfloat *out_head [[buffer(0)]], device 
   constexpr uint Positions = SPLASH_DRAFT_PROPOSAL_TOKENS;
   constexpr uint Candidates = SPLASH_DRAFT_CANDIDATES;
   const uint position = group.x, batch = group.y;
-  device float *table = partial_values + ulong(lanes) * Positions * SPLASH_DRAFT_SAMPLING_SHARDS * Candidates +
+  device float *table = partial_values + ulong(lanes) * Positions * SPLASH_DRAFT_SAMPLING_MOST_SHARDS * Candidates +
                         ulong(batch * Positions + position) * Candidates * Candidates;
   for (uint i = thread_index; i < Candidates * Candidates; i += 256) {
     const uint predecessor = i / Candidates, candidate = i % Candidates;

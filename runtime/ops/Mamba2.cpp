@@ -81,7 +81,7 @@ void Mamba2::addDecode(metal::CommandGraph &graph, metal::MetalBuffer packed, co
     params.pending_path[lane] = t.pendingPath;
     requireBytes(tape, std::max(params.pending_tape[lane], params.step_tape[lane]) + tapeBytes, "Mamba-2 tape");
   }
-  std::vector<metal::MetalBuffer> bindings{std::move(packed), weights.convolution, weights.convolutionBias};
+  metal::BufferList bindings{std::move(packed), weights.convolution, weights.convolutionBias};
   appendLaneBindings(bindings, currentStates, nextStates);
   bindings.insert(bindings.end(),
                   {std::move(tape), weights.a, weights.dtBias, weights.d, std::move(y), std::move(laneRows)});

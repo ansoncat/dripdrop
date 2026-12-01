@@ -102,7 +102,7 @@ public:
   static void add(metal::CommandGraph &graph, const Linear &linear, const DraftSelector &selector,
                   const DraftSelectorBuffers &buffers, const LiLiCorrWeights &weights,
                   const LiLiCorrScratch &scratch, const LiLiCorrInputs &inputs, DraftVocabulary vocabulary,
-                  std::span<const DraftTreeLane> lanes, uint32_t hidden);
+                  std::span<const DraftTreeLane> lanes, uint32_t hidden, uint32_t stride, uint32_t shards);
   // Copies row `row` of `rows` (or with `counts`, row counts[0] - 1) of
   // `hidden` bf16 values into row `anchorRow` of `anchor`: a lane's anchor
   // context row.
