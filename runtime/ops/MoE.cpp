@@ -42,6 +42,9 @@ void requireSegment(const QuantizedSegment &segment, uint32_t output, uint32_t i
 // block's slots and routed formats and sizes.
 void validate(const BlockMoeWeights &weights, MoeShape shape) {
   const uint32_t hidden = shape.hiddenSize, intermediate = shape.expertIntermediateSize;
+  // The ungated `_up` kernels exist for no shared slices alone (moe_gguf.metal).
+  if (shape.activation == MoeActivation::ReluSquared && shape.sharedSlices)
+    throw std::invalid_argument("an ungated (ReLU^2) MoE takes no shared expert slices");
   requireSegment(weights.router, shape.experts, shape.routerInput(), true, "MoE router");
   if (shape.router == MoeRouter::SigmoidBiased)
     requireBytes(weights.selectionBias, uint64_t{shape.experts} * sizeof(float), "MoE selection bias");
