@@ -554,10 +554,10 @@ CommittedState committedState(const model::Runtime &executor, const model::QwenS
     state.rings.push_back(std::move(keyRows));
     state.rings.push_back(std::move(valueRows));
   }
-  if (const auto rings = states.draft(lane); !rings.empty() && rings.front().anchor) {
-    const metal::MetalBuffer &anchor = rings.front().anchor;
-    const uint16_t *row = bfloatContents(anchor, "draft anchor");
-    state.rings.emplace_back(row, row + anchor.sizeBytes() / sizeof(uint16_t));
+  // Its width's values: the rest of its page is never written.
+  if (layout.anchorWidth && metadata.lengths.draftEnd() > metadata.lengths.draftBase) {
+    const uint16_t *row = bfloatContents(states.draft(lane).front().anchor, "draft anchor");
+    state.rings.emplace_back(row, row + layout.anchorWidth);
   }
   return state;
 }
@@ -576,10 +576,11 @@ void requireSameCommittedState(const CommittedState &left, const CommittedState 
   require(left.cell == right.cell, label + ": the GDN cell differs");
   require(left.retained.empty() != left.gdn && left.retained == right.retained,
           label + ": the retained GDN rows differ");
+  require(left.rings.size() == right.rings.size(), label + ": only one lane holds a draft anchor or rings");
   for (size_t ring = 0; ring < left.rings.size(); ++ring)
-    require(ring < right.rings.size() && left.rings[ring] == right.rings[ring],
+    require(left.rings[ring] == right.rings[ring],
             label + ": the draft " +
-                (ring == left.rings.size() - 1 && ring % 2 == 0
+                (ring + 1 == left.rings.size() && ring % 2 == 0
                      ? std::string("anchor differs")
                      : (ring % 2 ? "values" : "keys") + std::string(" of layer ") + std::to_string(ring / 2) +
                            " differ"));
