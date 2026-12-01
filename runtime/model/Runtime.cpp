@@ -1,6 +1,7 @@
 #include "model/Runtime.hpp"
 #ifdef SPLASH_RUNTIME_INSTRUMENTATION
 #include "metal/abi/GDN.h"
+#include "metal/abi/Mamba2.h"
 #include "model/RuntimeInstrumentation.hpp"
 #endif
 #include "AwakeClock.hpp"
@@ -5429,20 +5430,31 @@ std::vector<uint8_t> RuntimeInstrumentation::pendingGdnRows(const Runtime &runti
   const ops::GdnShape shape = impl.geometry.target.gdnShape();
   const uint32_t kvWidth = (shape.keyHeads + shape.valueHeads) * shape.headDimension;
   // Each field holds one row after another; the offset and row bytes of each.
-  const std::array<std::pair<uint64_t, uint64_t>, 4> fields{{
+  std::array<std::pair<uint64_t, uint64_t>, 4> fields{{
       {0, uint64_t{shape.convolutionDimension} * 2},
       {gdn_tape_kv_offset(shape.convolutionDimension), uint64_t{kvWidth} * 2},
       {gdn_tape_decay_offset(shape.convolutionDimension, kvWidth), uint64_t{shape.valueHeads} * 4},
       {gdn_tape_beta_offset(shape.convolutionDimension, kvWidth, shape.valueHeads),
        uint64_t{shape.valueHeads} * 2},
   }};
+  uint64_t layerBytes = ops::gdnTapeLayerBytes(shape);
+  // A Nemotron-H target's tape holds Mamba-2's rows (metal/abi/Mamba2.h).
+  if (impl.geometry.target.singleBlockLayers()) {
+    const ops::Mamba2Shape mamba = mamba2Shape(impl.geometry.target);
+    const uint32_t conv = mamba.convolutionDimension(), bx = mamba.groups * mamba.stateDimension + mamba.innerSize();
+    fields = {{{0, uint64_t{conv} * 2},
+               {mamba2_tape_bx_offset(conv), uint64_t{bx} * 4},
+               {mamba2_tape_decay_offset(conv, bx), uint64_t{mamba.heads} * 4},
+               {mamba2_tape_dt_offset(conv, bx, mamba.heads), uint64_t{mamba.heads} * 4}}};
+    layerBytes = ops::mamba2TapeLayerBytes(mamba);
+  }
   // The latest step's slot is the one the lane's next step folds from.
   const uint8_t *slot =
       contents<const uint8_t>(impl.decodeArena->all(DecodeTensor::GdnTape), "GDN tape") +
       impl.decodeArena->gdnTapeSlot(entry.stateLane, metadata.activeParity);
   std::vector<uint8_t> rows;
   for (uint32_t layer = 0; layer < impl.geometry.target.stateLayout.layers; ++layer) {
-    const uint8_t *tape = slot + layer * ops::gdnTapeLayerBytes(shape);
+    const uint8_t *tape = slot + layer * layerBytes;
     for (const auto &[offset, rowBytes] : fields)
       for (uint32_t path = metadata.pendingPath; path; path &= path - 1) {
         const uint8_t *row = tape + offset + std::countr_zero(path) * rowBytes;

@@ -169,8 +169,8 @@ public:
   // The rows resident request `requestId`'s latest decode step accepted,
   // which its GDN cell holds only once its next step folds them in
   // (QwenLaneMetadata::pendingPath): every GDN layer's tape rows
-  // (metal/abi/GDN.h) of that path in its order, field by field, layer by
-  // layer.
+  // (metal/abi/GDN.h; a Mamba-2 target's, metal/abi/Mamba2.h) of that path in
+  // its order, field by field, layer by layer.
   [[nodiscard]] static std::vector<uint8_t> pendingGdnRows(const Runtime &runtime, uint64_t requestId);
   // The entries of the registry through which the placements of an image
   // share its rows: an entry for each image whose rows something holds, and
