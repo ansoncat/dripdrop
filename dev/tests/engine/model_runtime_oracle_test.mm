@@ -1063,7 +1063,7 @@ uint64_t allocationBytes(metal::MetalBackend &backend, uint64_t bytes, metal::Bu
 uint64_t embeddingAllocationBytes(metal::MetalBackend &backend, const model::LoadedModel &model,
                                   const ImageSpan &span) {
   return allocationBytes(backend,
-                         uint64_t{span.grid().mergedTokens()} * model.vision.tensors.layout.outputHiddenSize *
+                         uint64_t{ops::Vision::embeddingRows(span.grid())} * model.vision.tensors.layout.outputHiddenSize *
                              sizeof(uint16_t),
                          metal::BufferStorage::Private);
 }
@@ -1080,7 +1080,7 @@ uint64_t imageAllocationBytes(metal::MetalBackend &backend, const model::LoadedM
 // (16 KiB), so that a budget one byte under a start's claims refuses it.
 uint64_t imageClaimBytes(const model::LoadedModel &model, const ImageSpan &span) {
   return alignUp(span.pixelBytes(imagePatchPixels)) +
-         alignUp(uint64_t{span.grid().mergedTokens()} * model.vision.tensors.layout.outputHiddenSize *
+         alignUp(uint64_t{ops::Vision::embeddingRows(span.grid())} * model.vision.tensors.layout.outputHiddenSize *
                  sizeof(uint16_t));
 }
 
@@ -1249,8 +1249,10 @@ void requireImageRowsAfterReclaim(model::Runtime &executor,
   prefillChunk(executor, request.id, 0,
                std::span<const uint32_t>(prompt).first(64), pages, ImageEncodes{backend, true});
   const ImageSpan &span = request.images.front();
+  // The arena and the tower, whose weights load on demand.
   const uint64_t encoderBytes = ops::ImageEncoder::scratchBytes(
-      model.vision.tensors.layout, span.gridHeight * span.gridWidth);
+      model.vision.tensors.layout, span.gridHeight * span.gridWidth) +
+      (model.visionImages ? model.vision.imageBytes : 0);
   // The encoder, its only image encoded, is a unit of a pool that costs only
   // its rebuild, which a start may take (model::PoolState::rebuildOnly), as
   // the image cache is.
@@ -3559,8 +3561,10 @@ void requireInjectedRowsBecomeReclaimable(model::Runtime &executor,
               injected.imageRowsBytes == injected.embeddingCacheBytes,
           "injected rows did not pass to the embedding cache");
   const uint64_t before = backend.memoryStats().allocatedBytes;
+  // The encoder's arena and the tower, whose weights load on demand.
+  const uint64_t encoderBytes = poolNamed(executor, "vision_arena").state().currentBytes;
   const uint64_t released = releaseIdle(executor);
-  require(released == injected.embeddingCacheBytes + injected.visionArenaBytes &&
+  require(released == injected.embeddingCacheBytes + encoderBytes &&
               before - backend.memoryStats().allocatedBytes == released &&
               executor.telemetry().imageRowsBytes == 0,
           "reclaim did not free the rows a running request has injected");
@@ -3685,7 +3689,7 @@ void requireRefusedStartKeepsItsRows(model::Runtime &executor,
   executor.end(fresh.id);
   while (executor.releaseIdleBuffer(false)) {
   }
-  require(releaseIdle(executor) == arenaBytes,
+  require(releaseIdle(executor) == arenaBytes + (model.visionImages ? model.vision.imageBytes : 0),
           "the idle encoder was not the only cache left");
   prefillChunk(executor, cached.id, 64,
                std::span<const uint32_t>(prompt).subspan(64), pages, ImageEncodes{backend, false});
@@ -3751,7 +3755,8 @@ void requirePoolReleaseTakesOneUnit(model::Runtime &executor,
                   rowBytes(request.images[0]) + rowBytes(request.images[1]) &&
               cached.visionArenaBytes != 0,
           "a release of the idle buffers freed a cache");
-  require(poolNamed(executor, "vision_arena").release(1) == cached.visionArenaBytes,
+  require(poolNamed(executor, "vision_arena").release(1) ==
+              cached.visionArenaBytes + (model.visionImages ? model.vision.imageBytes : 0),
           "a release of one unit did not free the idle encoder");
   for (const uint64_t expected : {rowBytes(request.images[0]), rowBytes(request.images[1])})
     require(poolNamed(executor, "embeddings").release(1) == expected,
@@ -3810,7 +3815,8 @@ void requireEncoderFitsItsImages(model::Runtime &executor,
   const StateAdmission refused = executor.begin(largest.modelView());
   fault = {};
   require(!refused.granted() && refused.held &&
-              poolNamed(executor, "vision_arena").release(UINT64_MAX) == scratchBytes(large),
+              poolNamed(executor, "vision_arena").release(UINT64_MAX) ==
+                  scratchBytes(large) + (model.visionImages ? model.vision.imageBytes : 0),
           "a refused start held an encoder too small for its image");
   require(executor.begin(largest.modelView()).granted() &&
               executor.telemetry().visionArenaBytes == scratchBytes(largest),

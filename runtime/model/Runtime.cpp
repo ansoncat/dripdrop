@@ -1186,17 +1186,28 @@ struct Runtime::Impl {
       static_cast<void>(releaseStaging());
   }
 
-  // Puts back the encoder a start replaced, or drops the one it built,
-  // unless the start completes: an admission granted it, but a later step of
-  // the start threw.
+  // Puts back the encoder a start replaced, or drops the one it built, and
+  // releases the tower it restored, unless the start completes: its
+  // allocation failed after the restore, or an admission granted it, but a
+  // later step of the start threw. With a command in flight the tower stays
+  // for the arena's pool to release.
   struct VisionRollback final {
+    explicit VisionRollback(Impl &start)
+        : runtime(start), previous(start.vision),
+          released(start.model.visionImages && start.model.visionImages->released()) {}
+    VisionRollback(const VisionRollback &) = delete;
+    VisionRollback &operator=(const VisionRollback &) = delete;
+    ~VisionRollback() {
+      if (committed) return;
+      runtime.vision = std::move(previous);
+      if (released && !runtime.model.visionImages->released() && !runtime.backend.commandInFlight())
+        runtime.model.visionImages->release();
+    }
+
     Impl &runtime;
     std::shared_ptr<ops::ImageEncoder> previous;
+    const bool released;
     bool committed = false;
-    ~VisionRollback() {
-      if (!committed)
-        runtime.vision = std::move(previous);
-    }
   };
 
   // What a refused start matched (StateAdmission::held): the rows it would
@@ -1267,37 +1278,30 @@ struct Runtime::Impl {
     std::shared_ptr<ops::ImageEncoder> encoder;
     const uint8_t *pixels = request.imagePixels.data();
     const auto allocate = [&] {
-      bool restoredWeights = false;
-      try {
-        if (visionWeightBytes) {
-          model.visionImages->restoreAllSync();
-          restoredWeights = true;
-        }
-        if (encoderBytes) {
-          encoder = ops::ImageEncoder::make(backend, model.vision.tensors, encodePatches);
-        }
-        for (ImageState &image : staged) {
-          const ImageSpan &span = image.span;
-          if (image.rows && !image.rows->embeddings) {
-            ImageRows &rows = *image.rows;
-            rows.pixels = backend.allocateBuffer(
-                stagedPixelBytes(span), BufferStorage::Shared, "image pixels");
-            uint8_t *staged = contents<uint8_t>(rows.pixels, "image pixels");
-            std::memcpy(staged, pixels, static_cast<size_t>(pixelBytes(span)));
-            // A pruned video's text is its span's first prompt tokens.
-            if (span.pruned()) {
-              std::memcpy(staged + pixelBytes(span), request.prompt.data() + span.offset,
-                          size_t{span.textTokens} * sizeof(uint32_t));
-              rows.pruning = backend.allocateBuffer(pruningBytes(span), BufferStorage::Private, "video pruning");
-            }
-            rows.embeddings = backend.allocateBuffer(
-                embeddingBytes(span), BufferStorage::Private, "image embeddings");
+      if (visionWeightBytes) {
+        model.visionImages->restoreAllSync();
+      }
+      if (encoderBytes) {
+        encoder = ops::ImageEncoder::make(backend, model.vision.tensors, encodePatches);
+      }
+      for (ImageState &image : staged) {
+        const ImageSpan &span = image.span;
+        if (image.rows && !image.rows->embeddings) {
+          ImageRows &rows = *image.rows;
+          rows.pixels = backend.allocateBuffer(
+              stagedPixelBytes(span), BufferStorage::Shared, "image pixels");
+          uint8_t *staged = contents<uint8_t>(rows.pixels, "image pixels");
+          std::memcpy(staged, pixels, static_cast<size_t>(pixelBytes(span)));
+          // A pruned video's text is its span's first prompt tokens.
+          if (span.pruned()) {
+            std::memcpy(staged + pixelBytes(span), request.prompt.data() + span.offset,
+                        size_t{span.textTokens} * sizeof(uint32_t));
+            rows.pruning = backend.allocateBuffer(pruningBytes(span), BufferStorage::Private, "video pruning");
           }
-          pixels += pixelBytes(span);
+          rows.embeddings = backend.allocateBuffer(
+              embeddingBytes(span), BufferStorage::Private, "image embeddings");
         }
-      } catch (...) {
-        if (restoredWeights && !backend.commandInFlight()) model.visionImages->release();
-        throw;
+        pixels += pixelBytes(span);
       }
     };
     StateAdmission admission = laneAdmission(
@@ -3843,7 +3847,7 @@ void Runtime::beginColdRequest(const ModelRequest &request,
 }
 
 StateAdmission Runtime::begin(const ModelRequest &request) {
-  Impl::VisionRollback rollback{*impl_, impl_->vision};
+  Impl::VisionRollback rollback{*impl_};
   StateAdmission admission = admitIdleLane(
       impl_->states, impl_->geometry.target.lanes, [&](uint32_t lane) { return beginAt(request, lane); });
   rollback.committed = admission.granted();
@@ -3880,7 +3884,7 @@ StateAdmission Runtime::resume(const ModelRequest &request) {
   if (request.maxNewTokens < entry.generatedTokens) {
     throw std::invalid_argument("a resumed request's output limit is below its output");
   }
-  Impl::VisionRollback rollback{*impl_, impl_->vision};
+  Impl::VisionRollback rollback{*impl_};
   std::vector<Impl::ImageState> images;
   StateAdmission admission = admitIdleLane(impl_->states, impl_->geometry.target.lanes, [&](uint32_t lane) {
     return impl_->activate(request, lane, images);
