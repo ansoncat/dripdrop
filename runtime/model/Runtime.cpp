@@ -1315,8 +1315,10 @@ struct Runtime::Impl {
   }
 
   // Model::imageStartBytes: as activate() prices a start's images, with
-  // none held or encoded, an image that repeats counted once; the fork's
-  // video pruning rows and a released tower's weights as activate() counts them.
+  // none held or encoded, an image that repeats counted once, with the fork's
+  // video pruning rows. A released tower's weights are left out: the fork's
+  // streamed experts give them room as activate() restores them, and the plan's
+  // dynamic budget, which counts none of that room, would refuse every image.
   uint64_t imageStartBytes(const ModelRequest &request) const {
     std::vector<ImageKey> seen;
     uint64_t bytes = 0;
@@ -1329,8 +1331,7 @@ struct Runtime::Impl {
       encodePatches = std::max(encodePatches, span.gridHeight * span.gridWidth);
     }
     if (!encodePatches) return bytes;
-    const uint64_t weights = model.visionImages && model.visionImages->released() ? model.vision.imageBytes : 0;
-    return bytes + weights + ops::ImageEncoder::scratchBytes(model.vision.tensors.layout, encodePatches);
+    return bytes + ops::ImageEncoder::scratchBytes(model.vision.tensors.layout, encodePatches);
   }
 
   // No image waits for its encode, so the vision arena can go.
