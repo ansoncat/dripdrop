@@ -63,8 +63,9 @@ stopped. While the engine restarts, the [serve record](#serve-record) says
 should be ready, as long after its spawn as the start before took, then up to
 30 s more while it waits for memory the Mac refused ([errors](api.md#errors)).
 A request the failed engine was running that has no output yet, and carried no
-image, is re-run once on the restarted engine, its client seeing one start and
-no error; one with output, an image, or whose re-run fails too, gets 503
+image or video, is re-run once on the restarted engine, its client seeing one
+start and no error; one with output, an image or a video, or whose re-run fails
+too, gets 503
 `runtime_unavailable`, and one waiting for its re-run gets 500 `engine_failed`
 if restarts stop, or 503 `server_shutdown` if the server stops. An engine that
 fails while it runs only re-runs is restarted at once, its failure counting
