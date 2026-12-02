@@ -664,7 +664,8 @@ void int8ExpertRoutings() {
 // gathers them onto 8-row tiles, 1.7.3's path, as its rows route at most once
 // per expert; a step of up to 8 rows reads them in place on every GPU, and a
 // prefill chunk of 9 to 16 rows runs 8-row tiles, in place where a decode
-// step of its rows is.
+// step of its rows is. The Nemotron fork's ungated (ReLU^2) blocks read
+// gathered rows at every width (MoePlan::narrow), on the same tiles.
 void narrowMoeSteps() {
   for (const auto [family, cores] : kDevices) {
     const ExecutionPlans plans(device(family, cores), Int8Activations::On);
@@ -674,8 +675,9 @@ void narrowMoeSteps() {
       for (uint32_t rows = 1; rows <= SPLASH_TARGET_VERIFY_ROWS; ++rows)
         for (const StepKind step : {StepKind::Decode, StepKind::Prefill}) {
           const MoePlan plan = plans.moe(shape, QuantizedSegment::kFloat32, rows, step);
-          const bool inPlace = rows <= 8 || family >= 10;
-          const uint32_t tile = step == StepKind::Decode && rows > 8 && inPlace ? 16 : 8;
+          const bool narrowRows = rows <= 8 || family >= 10;
+          const bool inPlace = narrowRows && shape.activation == MoeActivation::SwiGlu;
+          const uint32_t tile = step == StepKind::Decode && rows > 8 && narrowRows ? 16 : 8;
           test::require(plan.narrow() == inPlace && plan.tileRows() == tile,
                         std::to_string(family) + "," + std::to_string(cores) + " " + std::string(f.family) + ": a " +
                             (step == StepKind::Decode ? "decode step" : "prefill chunk") + " of " +
