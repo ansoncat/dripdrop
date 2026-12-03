@@ -33,6 +33,19 @@ inline constexpr uint64_t mamba2_tape_layer_bytes(uint32_t conv_dim, uint32_t bx
          16 * 16;
 }
 
+// A prefill run's rows (ops::Mamba2::addPrefillRun). Its prepared inputs are
+// each row's B then C rows (each group's) and the heads' decay
+// exp(softplus(dt) A) and softplus(dt), mamba2_prefill_input_width fp32 a row.
+struct Mamba2PrefillParams {
+  uint32_t rows;
+};
+
+static_assert(sizeof(Mamba2PrefillParams) == 4, "Mamba-2 prefill parameters are 4 bytes on both sides");
+
+inline constexpr uint32_t mamba2_prefill_input_width(uint32_t groups, uint32_t state_dimension, uint32_t heads) {
+  return 2 * groups * state_dimension + 2 * heads;
+}
+
 // The grouped RMS norm of the gated rows: each row's groups normalized with
 // `epsilon` and scaled by the norm's weights.
 struct Mamba2NormParams {

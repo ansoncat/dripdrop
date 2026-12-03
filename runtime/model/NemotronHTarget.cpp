@@ -5,8 +5,12 @@
 #include "ops/Mamba2.hpp"
 #include "ops/MoE.hpp"
 #include "ops/Normalization.hpp"
+#include "ops/StateCodec.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
+#include <string_view>
 #include <cstddef>
 #include <stdexcept>
 #include <type_traits>
@@ -249,13 +253,67 @@ void NemotronHTarget::addBlock(PrefillStep &step, const NemotronMambaWeights &bl
                            std::span(d->gdnTapeLanes).first(d->step.lanes), b.laneRows, step.rows, y,
                            mamba2Shape(geometry_), layer, geometry_.stateLayout.strides());
   else
-    for (const QwenTargetPrefillSequence &sequence : step.sequences) addPrefillMamba(step, block, layer, sequence, packed, y);
+    for (const QwenTargetPrefillSequence &sequence : step.sequences)
+      addPrefillMamba(step, block, layer, sequence, packed, y, gated);
   ops::Mamba2::addGroupNorm(step.graph, y, block.mixer.norm, gated, weights_.layout.rmsEpsilon,
                             mamba2Shape(geometry_), step.rows);
   addProjection(step, block.out, gated, std::move(output), std::move(input));
 }
 
-// A sequence's rows of layer `layer`, in slices of up to a verify block's
+// A sequence's rows of layer `layer` in runs that end at each state it
+// captures (ops::Mamba2::addPrefillRun): run k carries the state from the
+// previous run's (the sequence's state in for the first) through its rows into
+// the capture's views, the last one into the sequence's state out, which a
+// state cached at the rows' end copies (exact: the state itself). A run's
+// prepared inputs live in the gated rows, which the grouped norm writes after
+// the scan. SPLASH_MAMBA2_PREFILL=slices runs the verify-block slices instead
+// (addPrefillMambaSlices), SPLASH_MAMBA2_SCAN_ROWS the state rows of a scan
+// threadgroup.
+void NemotronHTarget::addPrefillMamba(PrefillStep &step, const NemotronMambaWeights &block, uint32_t layer,
+                                      const QwenTargetPrefillSequence &sequence, const metal::MetalBuffer &packed,
+                                      const metal::MetalBuffer &y, const metal::MetalBuffer &gated) const {
+  static const bool slices = [] {
+    const char *value = std::getenv("SPLASH_MAMBA2_PREFILL");
+    return value && std::string_view(value) == "slices";
+  }();
+  static const uint32_t scanRows = [] {
+    const char *value = std::getenv("SPLASH_MAMBA2_SCAN_ROWS");
+    if (!value) return 64u;
+    for (const uint32_t rows : {8u, 16u, 32u, 64u})
+      if (std::string_view(value) == std::to_string(rows)) return rows;
+    throw std::invalid_argument("SPLASH_MAMBA2_SCAN_ROWS must be 8, 16, 32 or 64");
+  }();
+  if (slices) return addPrefillMambaSlices(step, block, layer, sequence, packed, y);
+  const NemotronHLayout &layout = weights_.layout;
+  const ops::Mamba2Shape shape = mamba2Shape(geometry_);
+  const uint64_t inputRowBytes = ops::Mamba2::prefillInputBytes(shape, 1);
+  if (inputRowBytes > uint64_t{layout.mambaInnerSize} * 2)
+    throw std::invalid_argument("Nemotron-H prefill inputs do not fit the gated rows");
+  uint32_t begin = 0;
+  metal::MetalBuffer convolution = sequence.convolutionIn[layer], recurrent = sequence.recurrentIn[layer];
+  for (size_t k = 0; k <= sequence.stateCaptures.size(); ++k) {
+    const QwenTargetStateCapture *capture = k < sequence.stateCaptures.size() ? &sequence.stateCaptures[k] : nullptr;
+    const uint32_t end = capture ? capture->row : sequence.rows;
+    if (end <= begin || end > sequence.rows)
+      throw std::invalid_argument("Nemotron-H prefill state captures out of order");
+    const metal::MetalBuffer convolutionOut = capture ? capture->convolution[layer] : sequence.convolutionOut[layer];
+    const metal::MetalBuffer recurrentOut = capture ? capture->recurrent[layer] : sequence.recurrentOut[layer];
+    const uint32_t row = sequence.rowBegin + begin, rows = end - begin;
+    ops::Mamba2::addPrefillRun(step.graph, rowsOf<uint16_t>(packed, row, rows, layout.mambaInProjectionRows),
+                               block.mixer, {convolution, recurrent, convolutionOut, recurrentOut},
+                               backend_.view(gated, row * inputRowBytes, rows * inputRowBytes),
+                               rowsOf<float>(y, row, rows, layout.mambaInnerSize), rows, shape, scanRows);
+    convolution = convolutionOut, recurrent = recurrentOut;
+    begin = end;
+  }
+  if (!sequence.endCodes.empty()) {
+    const uint64_t bytes = uint64_t{shape.innerSize()} * shape.stateDimension * 4;
+    ops::StateCodec::addCopy(step.graph, recurrent, sequence.endCodes[layer],
+                             {1, shape.innerSize(), shape.stateDimension, bytes, bytes, ops::GdnStateFormat::Float32});
+  }
+}
+
+// The verify-block slices (SPLASH_MAMBA2_PREFILL=slices): a sequence's rows of layer `layer`, in slices of up to a verify block's
 // rows that end at each state it captures: slice k writes the state before
 // its rows (after slice k - 1's, which it folds from the tape) into the next
 // cell, a capture's views when its first row is the capture's, else the
@@ -266,9 +324,9 @@ void NemotronHTarget::addBlock(PrefillStep &step, const NemotronMambaWeights &bl
 // again, or the scratch's past the chunk) are computed and dropped.
 // ponytail: a verify block's rows a dispatch and a 2K-row scratch (~230 MB);
 // a chunked scan kernel when prefill speed or memory matters.
-void NemotronHTarget::addPrefillMamba(PrefillStep &step, const NemotronMambaWeights &block, uint32_t layer,
-                                      const QwenTargetPrefillSequence &sequence, const metal::MetalBuffer &packed,
-                                      const metal::MetalBuffer &y) const {
+void NemotronHTarget::addPrefillMambaSlices(PrefillStep &step, const NemotronMambaWeights &block, uint32_t layer,
+                                            const QwenTargetPrefillSequence &sequence,
+                                            const metal::MetalBuffer &packed, const metal::MetalBuffer &y) const {
   const PrefillStates &s = prefillStates_;
   const NemotronHLayout &layout = weights_.layout;
   std::vector<uint32_t> boundaries{0};

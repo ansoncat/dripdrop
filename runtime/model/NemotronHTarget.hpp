@@ -79,7 +79,10 @@ private:
                 metal::MetalBuffer output) const;
   void addPrefillMamba(PrefillStep &step, const NemotronMambaWeights &block, uint32_t layer,
                        const QwenTargetPrefillSequence &sequence, const metal::MetalBuffer &packed,
-                       const metal::MetalBuffer &y) const;
+                       const metal::MetalBuffer &y, const metal::MetalBuffer &gated) const;
+  void addPrefillMambaSlices(PrefillStep &step, const NemotronMambaWeights &block, uint32_t layer,
+                             const QwenTargetPrefillSequence &sequence, const metal::MetalBuffer &packed,
+                             const metal::MetalBuffer &y) const;
 
   const NemotronHWeights &weights_;
   metal::MetalBuffer decode_, prefill_;

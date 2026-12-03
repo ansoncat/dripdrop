@@ -321,6 +321,162 @@ MAMBA2_DECODE_KERNEL(verify_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 81
 MAMBA2_PREFILL_KERNEL(prefill_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 8192, 18432)
 #undef MAMBA2_PREFILL_KERNEL
 
+// A prefill run (ops::Mamba2::addPrefillRun): every row of one sequence from
+// one state to the state after them, in two dispatches.
+//
+// The prepare: each row's convolution, its bias and SiLU, x into the run's y
+// rows (fp32, which the scan overwrites with its outputs) and B, C, decay and
+// dt into the run's inputs (Mamba2PrefillParams). A thread a conv channel or
+// a head of a row; grid {conv channels and heads / 256, rows}. The values are
+// the step's (mamba2_decode_prologue): its convolution and its gates.
+template <uint Groups, uint Heads, uint P, uint N, uint ConvDim, uint PackedWidth, uint XbcOffset, uint DtOffset>
+inline void mamba2_prefill_prepare(device const bfloat *packed, device const float *conv_weights,
+                                   device const float *conv_bias, device const bfloat *conv_state_in,
+                                   device const float *a, device const float *dt_bias, device float *x,
+                                   device float *inputs, uint2 group, uint thread_index) {
+  constexpr uint XWidth = Heads * P, InputWidth = 2 * Groups * N + 2 * Heads;
+  static_assert(ConvDim == XWidth + 2 * Groups * N, "x | B | C");
+  const uint token = group.y, channel = group.x * 256 + thread_index;
+  device float *row_inputs = inputs + ulong(token) * InputWidth;
+  if (channel < ConvDim) {
+    const GdnConvHistory history = gdn_conv_history(conv_state_in, conv_state_in, ConvDim, ConvDim, 0);
+    const float value =
+        mamba2_conv_silu(packed, PackedWidth, XbcOffset, history, conv_weights, conv_bias, token, channel);
+    if (channel < XWidth)
+      x[ulong(token) * XWidth + channel] = value;
+    else
+      row_inputs[channel - XWidth] = value;
+  } else if (channel < ConvDim + Heads) {
+    const uint head = channel - ConvDim;
+    // ggml_compute_softplus_f32: the input itself above 20.
+    const float raw = float(packed[ulong(token) * PackedWidth + DtOffset + head]) + dt_bias[head];
+    const float dt = raw > 20.0f ? raw : precise::log(1.0f + precise::exp(raw));
+    row_inputs[2 * Groups * N + head] = precise::exp(dt * a[head]);
+    row_inputs[2 * Groups * N + Heads + head] = dt;
+  }
+}
+
+constant constexpr uint Mamba2ScanBlock = 16;
+
+// The scan: a threadgroup carries 8 R of a head's P state rows through every
+// row of the run in fp32, R rows a simdgroup, four of the N columns a lane,
+// and writes the rows' outputs, y = s . C + D x gated by silu(z), over their
+// x in y. Blocks of Mamba2ScanBlock rows' B, C, x, decay and dt are staged in
+// threadgroup memory. The math and its order are the step's
+// (mamba2_decode_scan). Its threadgroups also leave the convolution's carried
+// rows, the run's last inputs, to conv_state_out: the prepare has read
+// conv_state_in. Grid {heads x P / (8 R)}.
+template <uint Groups, uint Heads, uint P, uint N, uint ConvDim, uint PackedWidth, uint ZOffset, uint XbcOffset,
+          uint R>
+inline void mamba2_prefill_scan(device const bfloat *packed, device const bfloat *conv_state_in,
+                                device bfloat *conv_state_out, device const float *state_in, device float *state_out,
+                                device const float *inputs, device const float *d, device float *y, uint rows,
+                                uint group, uint threads, uint thread_index, uint lane, uint simd_group,
+                                threadgroup float *b_block, threadgroup float *c_block, threadgroup float *x_block,
+                                threadgroup float *gates) {
+  constexpr uint XWidth = Heads * P, InputWidth = 2 * Groups * N + 2 * Heads, Block = Mamba2ScanBlock;
+  constexpr uint TgRows = kMamba2Simdgroups * R, TgsPerHead = P / TgRows, HeadsPerGroup = Heads / Groups;
+  constexpr uint Carried = SPLASH_GDN_CONVOLUTION_TAPS - 1;
+  static_assert(P % TgRows == 0 && N == 128, "whole threadgroups of a head, four state columns per lane");
+  // A thread a channel, its carried rows read before written: conv_state_out
+  // may be conv_state_in.
+  for (uint channel = group * 256 + thread_index; channel < ConvDim; channel += threads) {
+    bfloat carry[Carried];
+    for (uint carried = 0; carried < Carried; ++carried) {
+      const uint position = rows + carried;
+      carry[carried] = position < Carried ? conv_state_in[position * ConvDim + channel]
+                                          : packed[ulong(position - Carried) * PackedWidth + XbcOffset + channel];
+    }
+    for (uint carried = 0; carried < Carried; ++carried) conv_state_out[carried * ConvDim + channel] = carry[carried];
+  }
+  const uint head = group / TgsPerHead, b_offset = (head / HeadsPerGroup) * N;
+  const uint row_base = (group % TgsPerHead) * TgRows;
+  const float skip = d[head];
+  float state[R][4];
+  for (uint r = 0; r < R; ++r)
+    for (uint i = 0; i < 4; ++i)
+      state[r][i] = state_in[(ulong(head) * P + row_base + r * kMamba2Simdgroups + simd_group) * N + lane * 4 + i];
+  for (uint start = 0; start < rows; start += Block) {
+    const uint count = min(Block, rows - start);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint e = thread_index; e < count * N; e += 256) {
+      device const float *in = inputs + ulong(start + e / N) * InputWidth + b_offset + e % N;
+      b_block[e] = in[0];
+      c_block[e] = in[Groups * N];
+    }
+    for (uint e = thread_index; e < count * TgRows; e += 256)
+      x_block[e] = y[ulong(start + e / TgRows) * XWidth + head * P + row_base + e % TgRows];
+    if (thread_index < count) {
+      device const float *in = inputs + ulong(start + thread_index) * InputWidth + 2 * Groups * N + head;
+      gates[thread_index] = in[0];
+      gates[Block + thread_index] = in[Heads];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint t = 0; t < count; ++t) {
+      const float decay = gates[t], dt = gates[Block + t];
+      threadgroup const float *b = b_block + t * N + lane * 4;
+      threadgroup const float *c = c_block + t * N + lane * 4;
+      float result[R];
+      for (uint r = 0; r < R; ++r) {
+        const float x_dt = x_block[t * TgRows + r * kMamba2Simdgroups + simd_group] * dt;
+        result[r] = 0.0f;
+        for (uint i = 0; i < 4; ++i) {
+          state[r][i] = state[r][i] * decay + b[i] * x_dt;
+          result[r] += state[r][i] * c[i];
+        }
+        result[r] = simd_sum(result[r]);
+      }
+      if (lane == 0) {
+        for (uint r = 0; r < R; ++r) {
+          const uint column = head * P + row_base + r * kMamba2Simdgroups + simd_group;
+          const float z = float(packed[ulong(start + t) * PackedWidth + ZOffset + column]);
+          const float out = result[r] + x_block[t * TgRows + r * kMamba2Simdgroups + simd_group] * skip;
+          y[ulong(start + t) * XWidth + column] = out * (z / (1.0f + precise::exp(-z)));
+        }
+      }
+    }
+  }
+  for (uint r = 0; r < R; ++r)
+    for (uint i = 0; i < 4; ++i)
+      state_out[(ulong(head) * P + row_base + r * kMamba2Simdgroups + simd_group) * N + lane * 4 + i] = state[r][i];
+}
+
+#define MAMBA2_PREFILL_RUN_KERNELS(Suffix, Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, DtOffset) \
+  kernel void prefill_mamba2_prepare##Suffix(                                                                   \
+      device const bfloat *packed [[buffer(0)]], device const float *conv_weights [[buffer(1)]],                 \
+      device const float *conv_bias [[buffer(2)]], device const bfloat *conv_state_in [[buffer(3)]],             \
+      device const float *a [[buffer(4)]], device const float *dt_bias [[buffer(5)]], device float *x [[buffer(6)]], \
+      device float *inputs [[buffer(7)]], constant Mamba2PrefillParams &params [[buffer(8)]],                    \
+      uint2 group [[threadgroup_position_in_grid]], uint thread_index [[thread_index_in_threadgroup]]) {          \
+    (void)params;                                                                                                \
+    mamba2_prefill_prepare<Groups, Heads, P, N, ConvDim, PackedWidth, XbcOffset, DtOffset>(                      \
+        packed, conv_weights, conv_bias, conv_state_in, a, dt_bias, x, inputs, group, thread_index);            \
+  }                                                                                                              \
+  MAMBA2_PREFILL_SCAN_KERNEL(prefill_mamba2_scan_r1##Suffix, Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, 1) \
+  MAMBA2_PREFILL_SCAN_KERNEL(prefill_mamba2_scan_r2##Suffix, Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, 2) \
+  MAMBA2_PREFILL_SCAN_KERNEL(prefill_mamba2_scan_r4##Suffix, Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, 4) \
+  MAMBA2_PREFILL_SCAN_KERNEL(prefill_mamba2_scan_r8##Suffix, Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, 8)
+
+#define MAMBA2_PREFILL_SCAN_KERNEL(Name, Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, R)          \
+  kernel void Name(device const bfloat *packed [[buffer(0)]], device const bfloat *conv_state_in [[buffer(1)]],  \
+                   device bfloat *conv_state_out [[buffer(2)]], device const float *state_in [[buffer(3)]],        \
+                   device float *state_out [[buffer(4)]], device const float *inputs [[buffer(5)]],               \
+                   device const float *d [[buffer(6)]], device float *y [[buffer(7)]],                            \
+                   constant Mamba2PrefillParams &params [[buffer(8)]],                                            \
+                   uint group [[threadgroup_position_in_grid]], uint groups [[threadgroups_per_grid]],            \
+                   uint thread_index [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],    \
+                   uint simd_group [[simdgroup_index_in_threadgroup]]) {                                          \
+    threadgroup float b_block[Mamba2ScanBlock * N], c_block[Mamba2ScanBlock * N];                               \
+    threadgroup float x_block[Mamba2ScanBlock * kMamba2Simdgroups * R], gates[2 * Mamba2ScanBlock];              \
+    mamba2_prefill_scan<Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, R>(                       \
+        packed, conv_state_in, conv_state_out, state_in, state_out, inputs, d, y, params.rows, group,           \
+        groups * 256, thread_index, lane, simd_group, b_block, c_block, x_block, gates);                         \
+  }
+
+MAMBA2_PREFILL_RUN_KERNELS(_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 8192, 18432)
+#undef MAMBA2_PREFILL_RUN_KERNELS
+#undef MAMBA2_PREFILL_SCAN_KERNEL
+
 // The grouped RMS norm of the gated rows: one threadgroup of 256 threads per
 // (group, row), each thread four of the group's Width values; ggml's
 // rms_norm (the mean of squares, 1 / sqrt(mean + epsilon)) times the

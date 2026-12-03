@@ -78,6 +78,15 @@ public:
   static void addPrefillStep(metal::CommandGraph &graph, metal::MetalBuffer packed, const Mamba2Weights &weights,
                              const Mamba2StepStates &states, metal::MetalBuffer tape, uint64_t pendingTape,
                              uint64_t stepTape, uint32_t pendingRows, metal::MetalBuffer y, Mamba2Shape shape);
+  // A prefill run: `rows` rows of one sequence (packed, its rows) from the
+  // state in (convolution's carried rows, recurrent) to the state after them,
+  // their gated outputs into fp32 y, its prepared inputs in `inputs`
+  // (prefillInputBytes); either state may continue in place (in = out).
+  // `stateRows` is the state rows a scan threadgroup carries (8, 16, 32, 64).
+  static void addPrefillRun(metal::CommandGraph &graph, metal::MetalBuffer packed, const Mamba2Weights &weights,
+                            const Mamba2StepStates &states, metal::MetalBuffer inputs, metal::MetalBuffer y,
+                            uint32_t rows, Mamba2Shape shape, uint32_t stateRows = 64);
+  [[nodiscard]] static uint64_t prefillInputBytes(Mamba2Shape shape, uint64_t rows);
   // The grouped RMS norm of `rows` gated rows y into bf16 `hidden`, the out
   // projection's input.
   static void addGroupNorm(metal::CommandGraph &graph, metal::MetalBuffer y, const metal::MetalBuffer &norm,

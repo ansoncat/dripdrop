@@ -115,6 +115,38 @@ void Mamba2::addPrefillStep(metal::CommandGraph &graph, metal::MetalBuffer packe
             params, {shape.heads, 1, 1});
 }
 
+uint64_t Mamba2::prefillInputBytes(Mamba2Shape shape, uint64_t rows) {
+  return rows * mamba2_prefill_input_width(shape.groups, shape.stateDimension, shape.heads) * 4;
+}
+
+void Mamba2::addPrefillRun(metal::CommandGraph &graph, metal::MetalBuffer packed, const Mamba2Weights &weights,
+                           const Mamba2StepStates &states, metal::MetalBuffer inputs, metal::MetalBuffer y,
+                           uint32_t rows, Mamba2Shape shape, uint32_t stateRows) {
+  const std::string_view suffix = suffixOf(shape);
+  requireWeights(weights, shape);
+  if (!rows) throw std::invalid_argument("invalid Mamba-2 prefill rows");
+  if (stateRows % 8 || !stateRows || stateRows > 64 || (stateRows & (stateRows - 1)) || shape.headDimension % stateRows)
+    throw std::invalid_argument("invalid Mamba-2 prefill scan rows");
+  requireBytes(packed, uint64_t{rows} * shape.packedWidth() * 2, "Mamba-2 packed rows");
+  requireBytes(y, uint64_t{rows} * shape.innerSize() * 4, "Mamba-2 gated rows");
+  requireBytes(inputs, prefillInputBytes(shape, rows), "Mamba-2 prefill inputs");
+  const uint64_t convolution = uint64_t{SPLASH_GDN_CONVOLUTION_TAPS - 1} * shape.convolutionDimension() * 2;
+  const uint64_t recurrent = uint64_t{shape.innerSize()} * shape.stateDimension * 4;
+  requireBytes(states.convolutionIn, convolution, "Mamba-2 convolution state");
+  requireBytes(states.convolutionOut, convolution, "Mamba-2 convolution state");
+  requireBytes(states.recurrentIn, recurrent, "Mamba-2 recurrent state");
+  requireBytes(states.recurrentOut, recurrent, "Mamba-2 recurrent state");
+  const Mamba2PrefillParams params{rows};
+  graph.add("prefill_mamba2_prepare" + std::string(suffix),
+            {packed, weights.convolution, weights.convolutionBias, states.convolutionIn, weights.a, weights.dtBias, y,
+             inputs},
+            params, {(uint64_t{shape.convolutionDimension()} + shape.heads + 255) / 256, rows, 1}, {256, 1, 1});
+  graph.add("prefill_mamba2_scan_r" + std::to_string(stateRows / 8) + std::string(suffix),
+            {std::move(packed), states.convolutionIn, states.convolutionOut, states.recurrentIn, states.recurrentOut,
+             std::move(inputs), weights.d, std::move(y)},
+            params, {uint64_t{shape.heads} * shape.headDimension / stateRows, 1, 1}, {256, 1, 1});
+}
+
 void Mamba2::addGroupNorm(metal::CommandGraph &graph, metal::MetalBuffer y, const metal::MetalBuffer &norm,
                           metal::MetalBuffer hidden, double epsilon, Mamba2Shape shape, uint32_t rows) {
   const std::string_view suffix = suffixOf(shape);

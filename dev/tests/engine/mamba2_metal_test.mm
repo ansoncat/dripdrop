@@ -24,6 +24,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -348,6 +349,69 @@ void checkPrefillStep(Fixture &f, uint32_t lane) {
   std::printf("prefill step: lane %u's decode bit for bit\n", lane);
 }
 
+// Lane `lane`'s first step again as prefill runs, for each scan width: one
+// run of its rows into fresh cells, then runs of 1, 2 and the rest continuing
+// in place in one copy of its cells (in = out); both bit for bit the decode's
+// rows and the slices path's state after them.
+void checkPrefillRun(Fixture &f, uint32_t lane) {
+  const MetalBuffer inputs = test::sharedBuffer(f.backend, ops::Mamba2::prefillInputBytes(kShape, kRows));
+  const MetalBuffer convOut = test::sharedBuffer(f.backend, kConvLayerBytes);
+  const MetalBuffer stateOut = test::sharedBuffer(f.backend, kRecurrentLayerBytes);
+  const MetalBuffer conv = test::sharedBuffer(f.backend, kConvLayerBytes);
+  const MetalBuffer state = test::sharedBuffer(f.backend, kRecurrentLayerBytes);
+  const MetalBuffer y = test::sharedBuffer(f.backend, uint64_t{kRows} * kXWidth * 4);
+  const MetalBuffer convIn = f.backend.view(f.current[lane], kLayer * kConvLayerBytes, kConvLayerBytes);
+  const MetalBuffer stateIn =
+      f.backend.view(f.current[lane], kConvBytes + kLayer * kRecurrentLayerBytes, kRecurrentLayerBytes);
+  const auto rowsOf = [&](const MetalBuffer &buffer, uint64_t base, uint32_t row, uint32_t rows, uint64_t width) {
+    return f.backend.view(buffer, base + row * width, rows * width);
+  };
+  const uint64_t packedBase = uint64_t{lane} * kRows * kPacked * 2;
+  const float *decodeY = static_cast<const float *>(f.y.contents()) + lane * kRows * kXWidth;
+  // The decode's next state is the one before its rows (they wait on its
+  // tape), so the state after them is the slices path's: a prefill step of
+  // the rows, then a fold of them (tape slots 4, then 3, which the second
+  // decode step rewrites).
+  const MetalBuffer convMid = test::sharedBuffer(f.backend, kConvLayerBytes);
+  const MetalBuffer stateMid = test::sharedBuffer(f.backend, kRecurrentLayerBytes);
+  const MetalBuffer convEnd = test::sharedBuffer(f.backend, kConvLayerBytes);
+  const MetalBuffer stateEnd = test::sharedBuffer(f.backend, kRecurrentLayerBytes);
+  {
+    const MetalBuffer packed = rowsOf(f.packed, packedBase, 0, kRows, kPacked * 2);
+    CommandGraph slices;
+    ops::Mamba2::addPrefillStep(slices, packed, f.mamba2Weights(), {convIn, stateIn, convMid, stateMid}, f.tape,
+                                Fixture::layerTape(0), Fixture::layerTape(4), 0, y, kShape);
+    ops::Mamba2::addPrefillStep(slices, packed, f.mamba2Weights(), {convMid, stateMid, convEnd, stateEnd}, f.tape,
+                                Fixture::layerTape(4), Fixture::layerTape(3), kRows, y, kShape);
+    (void)f.backend.submitCommandAsync(slices.dispatches()).wait();
+  }
+  for (const uint32_t stateRows : {8u, 16u, 32u, 64u}) {
+    const std::string name = "prefill run (" + std::to_string(stateRows) + " state rows)";
+    CommandGraph whole;
+    ops::Mamba2::addPrefillRun(whole, rowsOf(f.packed, packedBase, 0, kRows, kPacked * 2), f.mamba2Weights(),
+                               {convIn, stateIn, convOut, stateOut}, inputs, y, kRows, kShape, stateRows);
+    (void)f.backend.submitCommandAsync(whole.dispatches()).wait();
+    check(!std::memcmp(y.contents(), decodeY, y.sizeBytes()) &&
+              !std::memcmp(stateOut.contents(), stateEnd.contents(), kRecurrentLayerBytes) &&
+              !std::memcmp(convOut.contents(), convEnd.contents(), kConvLayerBytes),
+          name + ": one run differs from the decode's");
+    std::memcpy(conv.contents(), f.conv(f.current[lane]), kConvLayerBytes);
+    std::memcpy(state.contents(), f.state(f.current[lane]), kRecurrentLayerBytes);
+    std::memset(y.contents(), 0, y.sizeBytes());
+    CommandGraph runs;
+    for (const auto [row, rows] : {std::pair{0u, 1u}, {1u, 2u}, {3u, kRows - 3}})
+      ops::Mamba2::addPrefillRun(runs, rowsOf(f.packed, packedBase, row, rows, kPacked * 2), f.mamba2Weights(),
+                                 {conv, state, conv, state}, inputs, rowsOf(y, 0, row, rows, kXWidth * 4), rows,
+                                 kShape, stateRows);
+    (void)f.backend.submitCommandAsync(runs.dispatches()).wait();
+    check(!std::memcmp(y.contents(), decodeY, y.sizeBytes()) &&
+              !std::memcmp(state.contents(), stateEnd.contents(), kRecurrentLayerBytes) &&
+              !std::memcmp(conv.contents(), convEnd.contents(), kConvLayerBytes),
+          name + ": runs of 1, 2 and " + std::to_string(kRows - 3) + " in place differ from the decode's");
+  }
+  std::printf("prefill runs: lane %u's decode rows and slices state bit for bit, every scan width, in place\n", lane);
+}
+
 // A geometry the kernels do not compile is refused.
 void checkRefusals(MetalBackend &backend) {
   const MetalBuffer buffer = test::sharedBuffer(backend, 1 << 20);
@@ -393,6 +457,7 @@ void runCase(MetalBackend &backend, const Weights &weights, uint32_t retained, u
   for (uint32_t l = 0; l < kLanes; ++l)
     checkStep(f, l, lanes[l], firstSteps[l], first[l], "first step (retained " + std::to_string(retained) + ")");
   checkPrefillStep(f, 1);
+  checkPrefillRun(f, 1);
   // Second step: the first's next cells are current; fold `retained` rows
   // (lane 1 one fewer, so lanes differ) from the first's tape.
   std::swap(f.current, f.next);
