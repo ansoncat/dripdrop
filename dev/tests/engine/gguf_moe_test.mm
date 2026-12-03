@@ -1932,10 +1932,12 @@ int chunkedSlots(MetalBackend &backend) {
 // rows 2, 10, 18, 21, 26, 33, 40 and 50 of a step of 60, the rows around them
 // of no lane; and two narrow steps (MoePlan::narrow), lanes of 5 and 2 rows at
 // rows 0 and 6 of 8, and of 2, 4 and 3 rows at rows 0, 5 and 13 of 16, whose
-// passes read the lanes' rows in place: the 16-row step's second 8-row tile of
-// the shared experts holds row 15 alone, read past the first 8 rows.
+// passes read the lanes' rows in place: on 8-row tiles the 16-row step's
+// experts that every lane row routes (9 rows) take a second tile of row 15
+// alone, read past the first 8 rows; the 16-row step runs again on 16-row
+// tiles, which Apple10/11 decode picks for 9 to 16 rows.
 int laneRowsRoute(MetalBackend &backend, const std::string &name, uint32_t rows,
-                  const std::vector<SplashLaneRows> &lanes) {
+                  const std::vector<SplashLaneRows> &lanes, MoeExpertTile tile = MoeExpertTile::M8) {
   const MoeShape shape = kShape;
   static_assert(kTopK + SPLASH_MAXIMUM_BATCH_WIDTH <= std::min(kExperts, kHidden) && kExperts <= 2 * kHidden,
                 "each lane's first row has an expert of its own, each expert a router column");
@@ -1955,7 +1957,7 @@ int laneRowsRoute(MetalBackend &backend, const std::string &name, uint32_t rows,
     m.bias.assign(kExperts, 0.0f);
     m.weights.selectionBias = moe_fixture::upload(backend, m.bias.data(), m.bias.size() * sizeof(float), "zero-bias");
   }
-  const MoePlan plan = MoE::plan(shape, rows, MoeConfig{MoeExpertTile::M8});
+  const MoePlan plan = MoE::plan(shape, rows, MoeConfig{tile});
   const uint32_t tileRows = plan.tileRows();
   // A step of at most MOE_NARROW_ROWS rows is narrow: its passes read the
   // lanes' rows in place.
@@ -1998,7 +2000,7 @@ int laneRowsRoute(MetalBackend &backend, const std::string &name, uint32_t rows,
   b.moe.output = zeros(backend, uint64_t{rows} * kHidden * 2, "moe-output");
   // A run's output rows and, per route, its tile kind: column or not,
   // UINT32_MAX where the run left it out. Without lanes every row routes.
-  const auto run = [&](const std::vector<SplashLaneRows> &layout) {
+  const auto run = [&](const std::vector<SplashLaneRows> &layout, const MoePlan &plan) {
     allocate(backend, b, plan);
     std::memset(b.moe.output.contents(), 0, b.moe.output.sizeBytes());
     b.moe.lanes = uint32_t(layout.size());
@@ -2017,13 +2019,21 @@ int laneRowsRoute(MetalBackend &backend, const std::string &name, uint32_t rows,
                                                     : uint32_t(moe_column_tile(tiles, tileOf[routeRows[route]]));
     return std::pair{std::vector<uint16_t>(output, output + uint64_t{rows} * kHidden), kinds};
   };
-  const auto [allOutput, allKinds] = run({});
-  const auto [fullOutput, fullKinds] = run(every);
-  const auto [output, kinds] = run(lanes);
   const auto fail = [&](const std::string &what) {
     printf("  %s: %s FAIL\n", name.c_str(), what.c_str());
     ++failures;
   };
+  // A narrow step's lanes again on the same plan but not narrow, which
+  // gathers its rows: a check of the in-place reads that does not run them.
+  std::vector<uint16_t> gathered;
+  if (plan.narrow()) {
+    MoeConfig config{tile};
+    config.narrowRows = 0;
+    gathered = run(lanes, MoE::plan(shape, rows, config)).first;
+  }
+  const auto [allOutput, allKinds] = run({}, plan);
+  const auto [fullOutput, fullKinds] = run(every, plan);
+  const auto [output, kinds] = run(lanes, plan);
   const bool fullBitwise = fullOutput == allOutput && fullKinds == allKinds;
   if (!fullBitwise) fail("lanes that hold every row are not bitwise the all-rows run");
 
@@ -2067,6 +2077,8 @@ int laneRowsRoute(MetalBackend &backend, const std::string &name, uint32_t rows,
       continue;
     }
     ++expected;
+    if (!gathered.empty() && !std::equal(at(output), at(output) + kHidden, at(gathered)))
+      fail("lane row " + std::to_string(row) + " differs from the gathered step's");
     const auto routeKinds = kinds.begin() + uint64_t{row} * kRoutes;
     if (!std::equal(routeKinds, routeKinds + kRoutes, allKinds.begin() + uint64_t{row} * kRoutes)) continue;
     ++compared;
@@ -2194,6 +2206,8 @@ int main(int argc, const char *argv[]) {
                            laneRowsRoute(backend, "a narrow step of 8 rows, lanes of 5/2", 8, {{0, 5}, {6, 2}}) +
                            laneRowsRoute(backend, "a narrow step of 16 rows, lanes of 2/4/3", 16,
                                          {{0, 2}, {5, 4}, {13, 3}}) +
+                           laneRowsRoute(backend, "a narrow step of 16 rows on 16-row tiles, lanes of 2/4/3", 16,
+                                         {{0, 2}, {5, 4}, {13, 3}}, MoeExpertTile::M16) +
                            chunkedSlots(backend) + int8Experts(backend) + stagedTiles(backend, argv[1]);
       if (failures) {
         std::cerr << "gguf_moe_test: " << failures << " failures\n";
