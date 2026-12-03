@@ -473,11 +473,9 @@ public:
   // (inputRows) whose routes' rows it stores, the bits of the gathered rows'
   // (a row's sums are the same bits on every tile's matmul), so the step runs
   // no gather: one dependent dispatch and the copy of its routed rows fewer
-  // (MoE::addRouted). Only a gated (SwiGLU) block's: an ungated (ReLU^2)
-  // block's up pass reads the gathered rows.
-  [[nodiscard]] bool narrow() const noexcept {
-    return rows_ <= config_.narrowRows && shape_.activation == MoeActivation::SwiGlu;
-  }
+  // (MoE::addRouted). An ungated (ReLU^2) block's up pass reads them so
+  // too (MoeGgufUpParams).
+  [[nodiscard]] bool narrow() const noexcept { return rows_ <= config_.narrowRows; }
   // The rows of the input the plan reads: its rows, or the rows of a narrow
   // step's in-place matmul (moe_matmul_rows), past its rows those of no
   // route, whose sums it discards.

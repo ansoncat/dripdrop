@@ -221,6 +221,20 @@ struct MoeGgufExpertParams {
 static_assert(sizeof(MoeGgufExpertParams) == 32,
               "MoE GGUF expert parameters are 32 bytes on both sides");
 
+// The up pass alone of ungated (ReLU^2) experts (moe_expert_gguf_m<rows>_up_s0):
+// the pass's parameters, and a narrow step's (ops::MoePlan::narrow) input_rows
+// rows it reads in place, grouped row g the row of route grouped_routes[g],
+// route / routes_per_row, as MoeGgufGateUpParams; input_rows is 0 for a pass
+// that reads the grouped rows the gather wrote.
+struct MoeGgufUpParams {
+  MoeGgufExpertParams expert;
+  uint32_t input_rows;
+  uint32_t routes_per_row;
+};
+
+static_assert(sizeof(MoeGgufUpParams) == 40,
+              "MoE GGUF up parameters are 40 bytes on both sides");
+
 // An int8 expert pass of a prefill chunk (kernels/shared/moe_int8.metal,
 // ops/MoE.cpp): the grouped rows' int8 codes and scales (the dense prefill's
 // rule, per row and 64 inputs, kernels/common/int8_activations.h), a row per

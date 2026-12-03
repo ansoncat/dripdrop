@@ -142,7 +142,8 @@ std::array<uint32_t, Count> passFormats(std::array<uint32_t, Count> formats) {
 // gather writes into groupedInput or, a narrow step's (MoePlan::narrow), from
 // its input rows in place through the grouped routes (MoeGgufGateUpParams),
 // or for ReluSquared experts the up pass alone (moe_expert_gguf_m<rows>_up,
-// from the grouped rows) and ReLU^2 there (over every tile); then down to
+// from the grouped rows or a narrow step's in place, MoeGgufUpParams) and
+// ReLU^2 there (over every tile); then down to
 // expertOutput (moe_expert_gguf_m<rows>_down), each times its experts' scales
 // (BlockMoeWeights::expertScales).
 void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const BlockMoeWeights &weights,
@@ -197,10 +198,12 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
   } else {
     // Up alone, projection 1, into expertIntermediate, then ReLU^2 there.
     graph.add(kernel(gateUpPartitions) + "_up" + slices,
-              {scratch.groupedInput, scratch.tileDescriptors, scratch.tileCount, up.shared.plane0,
-               up.shared.plane1Slot(), up.shared.meta, scratch.expertIntermediate, slots, weights.expertScales},
-              MoeGgufExpertParams{hidden, intermediate, shape.experts, up.routed.formatId, up.shared.formatId,
-                                  floorSlots, chunkSlots, range},
+              {plan.narrow() ? buffers.input : scratch.groupedInput, scratch.tileDescriptors, scratch.tileCount,
+               up.shared.plane0, up.shared.plane1Slot(), up.shared.meta, scratch.expertIntermediate, slots,
+               weights.expertScales, scratch.groupedRoutes},
+              MoeGgufUpParams{{hidden, intermediate, shape.experts, up.routed.formatId, up.shared.formatId,
+                               floorSlots, chunkSlots, range},
+                              plan.narrow() ? plan.rows() : 0, shape.routesPerToken()},
               {group.gate_up_columns, tiles, 1}, gateUpGrid, {GGUF_STAGED_THREADS * gateUpPartitions, 1, 1});
     graph.specialize(passFormats<2>({up.routed.formatId, up.shared.formatId}));
     graph.addresses(weights.chunks.planes());

@@ -736,9 +736,11 @@ std::string_view withoutSlices(std::string_view name) {
 // the passes' parameters live in `passes`. A narrow step's gate/up pass reads
 // its rows in place (MoeGgufGateUpParams::input_rows): its two passes read
 // the tiles' grouped rows, which a gather (moe_gather_rows, of `gathers`)
-// writes into `grouped` before them.
+// writes into `grouped` before them; a narrow step's ungated up pass so too,
+// on the gathered rows (its parameters in `ups`).
 std::vector<ComputeDispatch> fullGridsTwoPasses(const CommandGraph &graph, const MetalBuffer &gate,
-                                                std::deque<MoeGgufExpertParams> &passes, CommandGraph &gathers,
+                                                std::deque<MoeGgufExpertParams> &passes,
+                                                std::deque<MoeGgufUpParams> &ups, CommandGraph &gathers,
                                                 const MetalBuffer &grouped) {
   constexpr std::string_view kMerged = "moe_expert_gguf_m";
   std::vector<ComputeDispatch> dispatches;
@@ -746,6 +748,26 @@ std::vector<ComputeDispatch> fullGridsTwoPasses(const CommandGraph &graph, const
     dispatch.indirectThreadgroups = {};
     const size_t merged = dispatch.pipelineName.rfind("_gate_up");
     if (merged == std::string::npos) {
+      // An ungated block's up pass (input, tiles, tile count, shared planes,
+      // output, slot table, expert scales, grouped routes, parameters): a
+      // narrow step's reads its rows in place, the reference the gathered
+      // rows, through the same kernel.
+      if (dispatch.pipelineName.ends_with("_up_s0")) {
+        MoeGgufUpParams up;
+        std::memcpy(&up, dispatch.bytes[0].data, sizeof(up));
+        if (up.input_rows) {
+          gathers.add("moe_gather_rows",
+                      {dispatch.buffers[0].buffer, dispatch.buffers[9].buffer, dispatch.buffers[1].buffer,
+                       dispatch.buffers[2].buffer, grouped},
+                      MoeGatherParams{up.expert.input_size, up.routes_per_row},
+                      {dispatch.threadgroups.y, up.expert.input_size / 256, 1});
+          dispatches.push_back(gathers.dispatches().back());
+          dispatch.buffers[0].buffer = grouped;
+          up.input_rows = 0;
+          const MoeGgufUpParams &gathered = ups.emplace_back(up);
+          dispatch.bytes[0] = {dispatch.bytes[0].index, &gathered, sizeof(gathered)};
+        }
+      }
       dispatches.push_back(std::move(dispatch));
       continue;
     }
@@ -1221,12 +1243,13 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
   }
   if (!twoPasses) return result;
   std::deque<MoeGgufExpertParams> passes;
+  std::deque<MoeGgufUpParams> ups;
   const MetalBuffer gate = zeros(backend, b.moe.scratch.expertIntermediate.sizeBytes(), "moe-two-pass-gate");
   // The grouped rows of the steps' tiles, as many as a gather writes into a grouped input.
   const MetalBuffer grouped = zeros(backend, b.moe.scratch.expertIntermediate.sizeBytes() / kIntermediate * kHidden,
                                     "moe-two-pass-grouped");
   CommandGraph gathers;
-  const std::vector<ComputeDispatch> reference = fullGridsTwoPasses(graph, gate, passes, gathers, grouped);
+  const std::vector<ComputeDispatch> reference = fullGridsTwoPasses(graph, gate, passes, ups, gathers, grouped);
   std::memset(b.moe.output.contents(), 0, b.moe.output.sizeBytes());
   static_cast<void>(backend.submitCommandAsync(reference).wait());
   require(!std::memcmp(result.output.data(), output, result.output.size() * 2),

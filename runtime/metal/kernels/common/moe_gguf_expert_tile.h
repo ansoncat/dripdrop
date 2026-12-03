@@ -3,6 +3,11 @@
 #include "metal/kernels/common/gguf_staged_tile.h"
 #include "metal/kernels/common/moe_expert_slab.h"
 
+// The input rows of a column tile's live rows, a narrow step's rows in place (moe_gguf_expert_tile's input_rows).
+struct MoeExpertRows {
+  device bfloat *row[GGUF_COLUMN_ROWS];
+};
+
 // The column tile of an expert pass (moe_column_tile below): each lane's sums of one column over the live rows, in
 // the run-time format `format` among those `formats` switches to. Out of line, as the gate/up pass's moe_gate_up_column
 // is: inlined beside the staged tile, a 10-core M4 (Apple9) under shader validation summed one element of the down
@@ -15,6 +20,21 @@ __attribute__((noinline)) void moe_expert_column(uint format, device bfloat *x, 
                                                  Formats formats) {
   column_dot_any<GGUF_COLUMN_ROWS>(format, x, rows, input_size, w0, w1, meta, column, g_begin, g_end, tl,
                                    thread_index, threads, sums, formats);
+}
+
+// moe_expert_column over the rows `row_at` gives (a narrow step's rows in place), out of line as it is.
+template <class Formats>
+__attribute__((noinline)) void moe_expert_column_rows(uint format, MoeExpertRows x, uint rows, uint input_size,
+                                                      device uchar *w0, device uchar *w1, device uchar *meta,
+                                                      uint column, uint g_begin, uint g_end, threadgroup half2 *tl,
+                                                      uint thread_index, uint threads,
+                                                      thread float (&sums)[GGUF_COLUMN_ROWS], Formats formats) {
+  formats(format, [&](auto f) {
+    typedef decltype(f) F;
+    quant_pair_table<F>(tl, thread_index, threads);
+    column_dot_rows<F, GGUF_COLUMN_ROWS>([&](uint r) { return x.row[r]; }, rows, input_size, w0, w1, meta, column,
+                                         g_begin, g_end, tl, sums);
+  });
 }
 
 // A tile's K partitions (MoeConfig::gateUpPartitions, downPartitions): a threadgroup of 2 * Partitions simdgroups, simdgroup s summing
@@ -59,7 +79,9 @@ inline void moe_gguf_expert_tile(device bfloat *input, device const MoeTileDescr
                                  device uchar *smeta, device const uint *slots, device const float *expert_scales,
                                  constant MoeGgufExpertParams &p, constant ulong *chunks, uint2 group,
                                  uint simd_lane, uint simd_group, threadgroup half *stage, threadgroup half2 *tl,
-                                 Store store, Formats formats = Formats(), bool column_tiles = true) {
+                                 Store store, Formats formats = Formats(), bool column_tiles = true,
+                                 uint input_rows = 0, device const uint *grouped_routes = nullptr,
+                                 uint routes_per_row = 1) {
   const uint t = moe_first_tile(tile_count, p.tiles) + group.y;
   if (t >= moe_end_tile(tile_count, p.tiles)) return;
   const MoeTileDescriptor tile = tiles[t];
@@ -67,7 +89,13 @@ inline void moe_gguf_expert_tile(device bfloat *input, device const MoeTileDescr
       moe_gguf_segment<Shared>(tile.expert, p.experts, p.input_size, p.output_size, p.routed_format, p.shared_format,
                                slots, chunks, p.floor_slots, p.chunk_slots, Projection, sw0, sw1, smeta);
   const float scale = moe_expert_scale(expert_scales, tile.expert, p.experts, Projection);
-  device bfloat *x = input + ulong(tile.first_row) * p.input_size;
+  // A narrow step's pass (input_rows, ops::MoePlan::narrow) reads its rows in place, the tile's live row `row` the
+  // step's row of its route, as the gate/up pass does (moe_expert_gguf_gate_up): every live-row matmul gives a row the
+  // same bits, so its output is the gathered pass's.
+  const auto input_row = [&](uint row) -> uint {
+    return input_rows ? grouped_routes[tile.first_row + row] / routes_per_row : tile.first_row + row;
+  };
+  device bfloat *x = input + (input_rows ? 0 : ulong(tile.first_row) * p.input_size);
   const ulong out = ulong(tile.first_row) * p.output_size;
   const uint half_index = simd_group % 2, partition = simd_group / 2;
   const uint origin = group.x * GGUF_TILE_COLUMNS + half_index * GGUF_STAGED_COLUMNS;
@@ -77,8 +105,16 @@ inline void moe_gguf_expert_tile(device bfloat *input, device const MoeTileDescr
   threadgroup float *parked = reinterpret_cast<threadgroup float *>(my);
   if (column_tiles && moe_column_tile(tiles, t)) {
     float sums[GGUF_COLUMN_ROWS];
-    moe_expert_column(s.format, x, tile.rows, p.input_size, s.w0, s.w1, s.meta, origin + simd_lane, first, last, tl,
-                      simd_group * 32 + simd_lane, Partitions * GGUF_STAGED_THREADS, sums, formats);
+    if (input_rows) {
+      MoeExpertRows rows;
+      for (uint row = 0; row < GGUF_COLUMN_ROWS; ++row)
+        rows.row[row] = input + ulong(input_row(min(row, tile.rows - 1))) * p.input_size;
+      moe_expert_column_rows(s.format, rows, tile.rows, p.input_size, s.w0, s.w1, s.meta, origin + simd_lane, first,
+                             last, tl, simd_group * 32 + simd_lane, Partitions * GGUF_STAGED_THREADS, sums, formats);
+    } else {
+      moe_expert_column(s.format, x, tile.rows, p.input_size, s.w0, s.w1, s.meta, origin + simd_lane, first, last,
+                        tl, simd_group * 32 + simd_lane, Partitions * GGUF_STAGED_THREADS, sums, formats);
+    }
     if constexpr (Partitions > 1) {
       for (uint row = 0; row < tile.rows; ++row) parked[row * GGUF_STAGED_COLUMNS + simd_lane] = sums[row];
       threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -92,6 +128,7 @@ inline void moe_gguf_expert_tile(device bfloat *input, device const MoeTileDescr
       store(out + ulong(row) * p.output_size + origin + simd_lane, sums[row] * scale);
     return;
   }
+  const auto at = [&](uint row) { return input_rows ? input_row(row) : row; };
   const auto run = [&](auto rows) {
     constexpr ushort R = decltype(rows)::value;
     auto acc = staged_accumulator<R, GGUF_STAGED_COLUMNS, GGUF_STAGED_STEP>(x, p.input_size, my);
@@ -107,7 +144,7 @@ inline void moe_gguf_expert_tile(device bfloat *input, device const MoeTileDescr
       if (partition == 0)
         for (uint row = 0; row < tile.rows; ++row)
           store(out + ulong(row) * p.output_size + origin + simd_lane,
-                moe_partition_total<Partitions>(stage, half_index, row, simd_lane) * scale);
+                moe_partition_total<Partitions>(stage, half_index, at(row), simd_lane) * scale);
       return;
     }
     // A tile of R live rows stores its sums as they are. A partial tile parks
@@ -115,7 +152,7 @@ inline void moe_gguf_expert_tile(device bfloat *input, device const MoeTileDescr
     // and each lane stores its column of the live rows. On the down pass of a
     // 35B 2048-row chunk (16-core M5 Pro), a guard on each element's row took
     // 17% more time, and parking every tile 2%.
-    if (tile.rows == R) {
+    if (!input_rows && tile.rows == R) {
       gguf_elements(acc, [&](uint row, uint column, float v) {
         store(out + ulong(row) * p.output_size + origin + column, v * scale);
       });
@@ -129,7 +166,11 @@ inline void moe_gguf_expert_tile(device bfloat *input, device const MoeTileDescr
     });
     simdgroup_barrier(mem_flags::mem_threadgroup);
     for (uint row = 0; row < tile.rows; ++row)
-      store(out + ulong(row) * p.output_size + origin + simd_lane, float(park[row * GGUF_STAGED_COLUMNS + simd_lane]));
+      store(out + ulong(row) * p.output_size + origin + simd_lane,
+            float(park[at(row) * GGUF_STAGED_COLUMNS + simd_lane]));
   };
-  moe_live_rows<Rows>(tile.rows, run);
+  if (input_rows)
+    moe_live_rows<(Rows > MOE_NARROW_ROWS ? Rows : MOE_NARROW_ROWS)>(input_rows, run);
+  else
+    moe_live_rows<Rows>(tile.rows, run);
 }
