@@ -1008,7 +1008,8 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
   const uint32_t rows = plan.rows();
   allocate(backend, b, plan);
   std::memset(b.moe.output.contents(), 0, b.moe.output.sizeBytes());
-  for (const MetalBuffer *buffer : {&b.moe.scratch.groupedRoutes, &b.moe.scratch.groupedInput})
+  for (const MetalBuffer *buffer :
+       {&b.moe.scratch.groupedRoutes, &b.moe.scratch.groupedInput, &b.moe.scratch.expertIntermediate})
     std::memset(buffer->contents(), kCanary, buffer->sizeBytes());
   CommandGraph graph;
   splash::test::addMoeStep(graph, b.moe, m.weights, plan);
@@ -1024,7 +1025,7 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
   checkGrouping(b.moe.scratch, plan, label);
   // Each expert pass runs the live tiles of its column tiles; gate and up run
   // in one pass (_gate_up, _gate_up_mixed where their formats differ), then
-  // down; ungated experts run up (_up), relu_squared, then down.
+  // down; ungated experts fuse ReLU^2 into up (_up), then down.
   uint32_t gateUpPasses = 0, upPasses = 0, reluPasses = 0, downPasses = 0, int8Passes = 0;
   for (const ComputeDispatch &dispatch : graph.dispatches()) {
     const uint32_t *grid = nullptr;
@@ -1048,8 +1049,8 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
     require(gateUpPasses == 1 && !upPasses && !reluPasses && downPasses == 1,
             label + ": gate and up do not run in one pass before down");
   else
-    require(!gateUpPasses && upPasses == 1 && reluPasses == 1 && downPasses == 1,
-            label + ": the ungated experts do not run up, relu_squared, then down");
+    require(!gateUpPasses && upPasses == 1 && !reluPasses && downPasses == 1,
+            label + ": the ungated experts do not run fused up then down");
   for (uint32_t r = 0; r < rows; ++r) {
     const float *x = b.input.data() + uint64_t{r} * kHidden;
     // Routes: the fp64 top-k by descending key, ascending id, the key the

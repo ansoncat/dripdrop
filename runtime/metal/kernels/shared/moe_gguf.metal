@@ -73,7 +73,8 @@ template [[host_name("moe_expert_gguf_m8k2_down_s0")]] kernel MoeExpertGgufKerne
 template [[host_name("moe_expert_gguf_m64_down")]] kernel MoeExpertGgufKernel moe_expert_gguf_down<64, 1, 1>;
 template [[host_name("moe_expert_gguf_m64_down_s0")]] kernel MoeExpertGgufKernel moe_expert_gguf_down<64, 0, 1>;
 // Without a shared expert, the ungated (ReLU^2) experts' up pass, projection 1 over the hidden rows times their up
-// scales, of the same tiles and partitions as the down pass: from the grouped rows the gather writes, or a narrow
+// scales with ReLU^2 fused into the store (bf16(max(float(bf16(v)), 0)^2), bitwise the separate relu_squared pass),
+// of the same tiles and partitions as the down pass: from the grouped rows the gather writes, or a narrow
 // step's (MoeGgufUpParams::input_rows) from its rows in place through the grouped routes, as the gate/up pass reads
 // them (moe_expert_gguf_gate_up).
 template <ushort Rows, ushort Partitions>
@@ -88,10 +89,14 @@ kernel void moe_expert_gguf_up(device bfloat *input [[buffer(0)]], device const 
                                uint simd_lane [[thread_index_in_simdgroup]],
                                uint simd_group [[simdgroup_index_in_threadgroup]]) {
   threadgroup half stage[Partitions * kStagedStages]; threadgroup half2 tl[kQuantPairTableEntries];
-  moe_gguf_expert_tile<Rows, 0, 1, Partitions>(input, tiles, tile_count, sw0, sw1, smeta, slots, expert_scales,
-                                               p.expert, chunks, group, simd_lane, simd_group, stage, tl,
-                                               [&](ulong o, float v) { output[o] = bfloat(v); }, moe_formats<2>(),
-                                               kMoeColumnTiles, p.input_rows, grouped_routes, p.routes_per_row);
+  moe_gguf_expert_tile<Rows, 0, 1, Partitions>(
+      input, tiles, tile_count, sw0, sw1, smeta, slots, expert_scales, p.expert, chunks, group, simd_lane, simd_group,
+      stage, tl,
+      [&](ulong o, float v) {
+        const float x = max(float(bfloat(v)), 0.0f);
+        output[o] = bfloat(x * x);
+      },
+      moe_formats<2>(), kMoeColumnTiles, p.input_rows, grouped_routes, p.routes_per_row);
 }
 using MoeExpertGgufUpKernel = void(device bfloat *, device const MoeTileDescriptor *, device const uint *,
                                    device uchar *, device uchar *, device uchar *, device bfloat *, device const uint *,

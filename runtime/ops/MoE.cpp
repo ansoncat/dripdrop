@@ -196,7 +196,7 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
     graph.specialize(passFormats<4>({gate.routed.formatId, gate.shared.formatId, up.routed.formatId, up.shared.formatId}));
     graph.addresses(weights.chunks.planes());
   } else {
-    // Up alone, projection 1, into expertIntermediate, then ReLU^2 there.
+    // Up alone, projection 1, with ReLU^2 fused into its store into expertIntermediate.
     graph.add(kernel(gateUpPartitions) + "_up" + slices,
               {plan.narrow() ? buffers.input : scratch.groupedInput, scratch.tileDescriptors, scratch.tileCount,
                up.shared.plane0, up.shared.plane1Slot(), up.shared.meta, scratch.expertIntermediate, slots,
@@ -207,10 +207,6 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
               {group.gate_up_columns, tiles, 1}, gateUpGrid, {GGUF_STAGED_THREADS * gateUpPartitions, 1, 1});
     graph.specialize(passFormats<2>({up.routed.formatId, up.shared.formatId}));
     graph.addresses(weights.chunks.planes());
-    // The routes' rows, grouped one per route (workspaceFor), in whole
-    // 256-value groups: within the tileRows - 1 rows past them.
-    const uint64_t routes = uint64_t{plan.rows()} * shape.routesPerToken();
-    MoE::addReluSquared(graph, scratch.expertIntermediate, (routes * intermediate + 255) / 256 * 256);
   }
   // Down, projection 2 of the routed experts, which it reaches in the chunks.
   graph.add(kernel(downPartitions) + "_down" + slices,
