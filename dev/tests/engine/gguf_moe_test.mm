@@ -752,7 +752,8 @@ std::vector<ComputeDispatch> fullGridsTwoPasses(const CommandGraph &graph, const
       // output, slot table, expert scales, grouped routes, parameters): a
       // narrow step's reads its rows in place, the reference the gathered
       // rows, through the same kernel.
-      if (dispatch.pipelineName.ends_with("_up_s0")) {
+      if (dispatch.pipelineName.starts_with("moe_expert_gguf_") &&
+          dispatch.pipelineName.find("_up_s") != std::string::npos) {
         MoeGgufUpParams up;
         std::memcpy(&up, dispatch.bytes[0].data, sizeof(up));
         if (up.input_rows) {
@@ -1929,7 +1930,10 @@ int chunkedSlots(MetalBackend &backend) {
 // lanes of 8, 5, 2, 1, 7, 3, 8 and 1 rows packed from row 0 of a step of 64,
 // its last 29 rows of no lane; and lanes of 6, 2, 3, 1, 4, 5, 1 and 7 rows at
 // rows 2, 10, 18, 21, 26, 33, 40 and 50 of a step of 60, the rows around them
-// of no lane.
+// of no lane; and two narrow steps (MoePlan::narrow), lanes of 5 and 2 rows at
+// rows 0 and 6 of 8, and of 2, 4 and 3 rows at rows 0, 5 and 13 of 16, whose
+// passes read the lanes' rows in place: the 16-row step's second 8-row tile of
+// the shared experts holds row 15 alone, read past the first 8 rows.
 int laneRowsRoute(MetalBackend &backend, const std::string &name, uint32_t rows,
                   const std::vector<SplashLaneRows> &lanes) {
   const MoeShape shape = kShape;
@@ -1953,6 +1957,12 @@ int laneRowsRoute(MetalBackend &backend, const std::string &name, uint32_t rows,
   }
   const MoePlan plan = MoE::plan(shape, rows, MoeConfig{MoeExpertTile::M8});
   const uint32_t tileRows = plan.tileRows();
+  // A step of at most MOE_NARROW_ROWS rows is narrow: its passes read the
+  // lanes' rows in place.
+  if ((rows <= MOE_NARROW_ROWS) != plan.narrow()) {
+    printf("  %s: a step of %u rows is %snarrow FAIL\n", name.c_str(), rows, plan.narrow() ? "" : "not ");
+    ++failures;
+  }
   // Each row's lane, or none.
   constexpr uint32_t kNoLane = UINT32_MAX;
   std::vector<uint32_t> laneOf(rows, kNoLane);
@@ -2181,6 +2191,9 @@ int main(int argc, const char *argv[]) {
                                          {{0, 8}, {8, 5}, {13, 2}, {15, 1}, {16, 7}, {23, 3}, {26, 8}, {34, 1}}) +
                            laneRowsRoute(backend, "rows of no lane around lanes of 6/2/3/1/4/5/1/7", 60,
                                          {{2, 6}, {10, 2}, {18, 3}, {21, 1}, {26, 4}, {33, 5}, {40, 1}, {50, 7}}) +
+                           laneRowsRoute(backend, "a narrow step of 8 rows, lanes of 5/2", 8, {{0, 5}, {6, 2}}) +
+                           laneRowsRoute(backend, "a narrow step of 16 rows, lanes of 2/4/3", 16,
+                                         {{0, 2}, {5, 4}, {13, 3}}) +
                            chunkedSlots(backend) + int8Experts(backend) + stagedTiles(backend, argv[1]);
       if (failures) {
         std::cerr << "gguf_moe_test: " << failures << " failures\n";
