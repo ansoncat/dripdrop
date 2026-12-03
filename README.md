@@ -361,9 +361,21 @@ backend doesn't run them in NVFP4; Splash runs the official GGUF.
 > **Streamed experts before 1.7.4-nemotron.1**: chunks of a streamed prefill
 > group shared one latent buffer, so on Bolt and Super a prompt prefilled in
 > groups of two or more 2,048-token chunks was prefilled wrong. Resident runs
-> weren't affected. 1.7.4-nemotron.1 fixes this. The streamed figures in this
-> section (Bolt at `20G` and `38G`, Super `UD-IQ3_XXS` and NVFP4; speed and
-> quality) were measured before the fix and haven't been rerun.
+> weren't affected. 1.7.4-nemotron.1 fixes this. On streamed Super
+> `UD-IQ3_XXS`, the fix took agentic coding through Claude Code from 0 to 8 of
+> 9 runs passed, and answers on a ~33K-token document from 24 to 36 of 36.
+> For the streamed figures below (Bolt at `20G` and `38G`, Super `UD-IQ3_XXS`):
+> - Prefill speed and the time of each decode step don't depend on the bug.
+> - Decode speed on prompts over 2,048 tokens does, through what the model
+>   writes and so how many draft tokens it accepts. After the fix, Super's
+>   decode on such prompts measured 0.80–0.97× the earlier figures (the 32K
+>   figure `40.5` was measured before the fix). Shorter prompts measured
+>   0.95–1.04×.
+> - The HumanEval+, BFCL and Traditional Chinese results come mostly from
+>   prompts under 2,048 tokens and probably weren't affected, but haven't been
+>   rerun.
+>
+> The Super NVFP4 row was measured after the fix.
 
 - **Bolt with streamed experts**, `--max-memory 20G`: about 0.7× the resident
   decode speed, with logits bit-identical to resident on an early build (80 prefixes). This was simulated on the
@@ -385,7 +397,7 @@ backend doesn't run them in NVFP4; Splash runs the official GGUF.
 | Bolt | unsloth UD-Q4_K_XL (46.7 GiB) | resident (or 95% with `--expert-memory 38G`) | 0.82× (1.01× at `38G`) |
 | Super VL | unsloth UD-IQ2_XXS (47.6 GiB) | resident (~46.9 GiB actual) | baseline (0.54–0.75× Bolt) |
 | Super VL | unsloth UD-IQ3_XXS (55.7 GiB) | 80–82% resident, streamed (~47.3 GiB actual) | 0.85× (34–57 tok/s; 32k 40.5) |
-| Super VL | ggml-org NVFP4 (71.6 GiB) | 47% resident, streamed (measured on 1.5) | 0.16–0.29× |
+| Super VL | ggml-org NVFP4 (71.6 GiB) | 52% resident, streamed (83% decode hit rate) | 0.36–0.50× streamed `UD-IQ3_XXS` (13–22 tok/s; 1.7.4-nemotron.1, after the fix) |
 
 On HumanEval+, BFCL and a Traditional Chinese check, Super's `UD-IQ2_XXS` and
 `UD-IQ3_XXS` showed no statistically significant difference (Super's NVFP4

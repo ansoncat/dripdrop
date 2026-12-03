@@ -130,7 +130,15 @@ SSD 專家串流 staging 上限壓在 320 MiB（Super 1,296 → 319 MiB；Super 
   使用 Bolt 官方 NVFP4 與 Super `UD-IQ3_XXS`。
 
 ⚠ **`1.7.4-nemotron.1` 之前的專家串流有錯**：Bolt 與 Super 同一組 prefill chunk 共用一份 latent 緩衝，一組有兩個以上
-2,048 token chunk 的 prompt 沒有算對；專家全常駐不受影響。`1.7.4-nemotron.1` 已修。本節的串流數字（Bolt `38G`、
-Super `UD-IQ3_XXS`；速度與品質）都是修正前量的，還沒重跑。
+2,048 token chunk 的 prompt 沒有算對；專家全常駐不受影響。`1.7.4-nemotron.1` 已修。串流 Super `UD-IQ3_XXS` 修正後，
+經 Claude Code 的 agentic 寫程式從 9 次過 0 次變成 8 次，約 33K token 長文件問答從 24／36 變成 36／36。本節的串流數字
+（Bolt `38G`、Super `UD-IQ3_XXS`）：
+
+- prefill 速度和每個 decode 步的時間與這個錯無關。
+- 超過 2,048 token 的 prompt，decode 速度會受影響：輸出內容不同，草稿接受數也不同。修正後 Super 在這類 prompt 上的
+  decode 是先前數字的 0.80–0.97×（32k 的 `40.5 tok/s` 是修正前量的）；較短的 prompt 為 0.95–1.04×。
+- HumanEval+、BFCL、繁中洩漏的結果大多來自 2,048 token 以下的 prompt，應該不受影響，但沒有重跑。
+- Super 官方 NVFP4 在修正後（`1.7.4-nemotron.1`）實測：專家常駐 52%（decode 命中 83%），decode 13–22 tok/s，約是串流
+  `UD-IQ3_XXS` 的 0.36–0.50×。
 
 其他數字（Super、expert 串流、各量化版）見 [README 的 Performance 段](README.md#nemotron-35-on-this-fork)。
