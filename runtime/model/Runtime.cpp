@@ -2870,13 +2870,16 @@ struct Runtime::Impl {
       // whose tokens the target selects (proposeForcedChain); a constrained
       // lane's grammar finds each row's mask along the row's path
       // (ConstrainedDecodeTicket).
-      // Nemotron-H's Mamba-2 scans a chain alone (ops::Mamba2::addDecode): a
-      // lane takes its draft's one best child a row and no host chain beside
-      // it, which would branch.
-      // ponytail: chains alone; a tree-aware Mamba-2 scan to verify trees.
-      const bool chains = geometry.target.singleBlockLayers();
+      // SPLASH_NEMOTRON_TREE=1 unlocks branching trees on Nemotron-H while
+      // keeping host lookup chains off until pure tree verify is validated.
+      static const bool nemotronTree = [] {
+        const char *value = std::getenv("SPLASH_NEMOTRON_TREE");
+        return value && std::string_view(value) == "1";
+      }();
+      const bool singleBlock = geometry.target.singleBlockLayers();
+      const bool chains = singleBlock && !nemotronTree;
       tree.children = proposals[lane].forced ? 0 : chains ? 1 : SPLASH_TREE_CHILDREN;
-      tree.chain = chains && !proposals[lane].forced ? 0 : std::min(proposals[lane].chain, tree.depth);
+      tree.chain = singleBlock && !proposals[lane].forced ? 0 : std::min(proposals[lane].chain, tree.depth);
       entry.lookupChain.resize(std::min<size_t>(entry.lookupChain.size(), tree.chain));
       // Its draft steps' estimates are its policy's acceptance model's, a
       // sampled lane's learned from its verify rows' rejection sampling. A

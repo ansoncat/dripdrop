@@ -29,7 +29,9 @@ template <uint P, uint N> struct Mamba2DecodeShared {
   float x[SPLASH_TARGET_VERIFY_ROWS * P];
   float decay[SPLASH_TARGET_VERIFY_ROWS];
   float dt[SPLASH_TARGET_VERIFY_ROWS];
+  uint paths[SPLASH_TARGET_VERIFY_ROWS];
 };
+static_assert(sizeof(Mamba2DecodeShared<64, 128>) <= 32768, "Mamba-2 decode shared fits threadgroup memory");
 
 // One layer's tape of one lane's step (metal/abi/Mamba2.h).
 struct Mamba2Tape {
@@ -49,6 +51,16 @@ inline Mamba2Tape mamba2_tape(device uchar *tape, ulong offset) {
           reinterpret_cast<device float *>(layer + mamba2_tape_dt_offset(ConvDim, BxWidth, Heads))};
 }
 
+// Causal convolution over a token's taps (chain or tree ancestor path), then
+// its bias and SiLU, in ggml's order.
+inline float mamba2_conv_silu(GdnConvTaps taps, device const float *weights, device const float *bias, uint channel) {
+  constexpr uint Taps = SPLASH_GDN_CONVOLUTION_TAPS;
+  float value = 0.0f;
+  for (uint tap = 0; tap < Taps; ++tap) value += float(taps.row_of[tap][channel]) * weights[channel * Taps + tap];
+  value += bias[channel];
+  return value / (1.0f + precise::exp(-value));
+}
+
 // The causal convolution of conv channel `channel` at one token, then its bias
 // and SiLU, in ggml's order (ssm_conv's tap sum, the bias, silu). Conv
 // channels are the packed row's from `packed_offset` on; the history (the
@@ -56,17 +68,17 @@ inline Mamba2Tape mamba2_tape(device uchar *tape, ulong offset) {
 inline float mamba2_conv_silu(device const bfloat *packed, uint packed_width, uint packed_offset,
                               GdnConvHistory history, device const float *weights,
                               device const float *bias, uint token, uint channel) {
-  constexpr uint Taps = SPLASH_GDN_CONVOLUTION_TAPS, Carried = Taps - 1;
-  float value = 0.0f;
-  for (uint tap = 0; tap < Taps; ++tap) {
-    const uint position = token + tap;
-    const bfloat input = position < Carried
-                             ? history.at(position, channel)
-                             : packed[(position - Carried) * packed_width + packed_offset + channel];
-    value += float(input) * weights[channel * Taps + tap];
-  }
-  value += bias[channel];
-  return value / (1.0f + precise::exp(-value));
+  return mamba2_conv_silu(gdn_conv_taps(packed + packed_offset, packed_width, history, token), weights, bias, channel);
+}
+
+inline uint mamba2_decode_path(device const SplashTreeRow *tree, uint row) {
+  return tree ? (tree[row].ancestors & ((2u << row) - 1u)) : ((2u << row) - 1u);
+}
+
+template <uint P, uint N>
+inline bool mamba2_decode_chain(threadgroup const Mamba2DecodeShared<P, N> &shared, uint rows, uint lane) {
+  const bool own = lane < rows ? shared.paths[lane] == ((2u << lane) - 1u) : true;
+  return simd_all(own);
 }
 
 // Each verify row's convolution, its decay and softplus(dt) for this head,
@@ -79,10 +91,11 @@ template <uint Groups, uint Heads, uint P, uint N, uint ConvDim, uint PackedWidt
           uint DtOffset>
 inline void mamba2_decode_prologue(device const bfloat *packed, device const float *conv_weights,
                                    device const float *conv_bias, GdnConvHistory history,
-                                   device bfloat *conv_state_out, uint rows, Mamba2Tape step_tape,
-                                   device const float *a, device const float *dt_bias,
+                                   device bfloat *conv_state_out, device const SplashTreeRow *tree, uint rows,
+                                   Mamba2Tape step_tape, device const float *a, device const float *dt_bias,
                                    threadgroup Mamba2DecodeShared<P, N> &shared, uint head, uint lane,
                                    uint simd_group) {
+  constexpr uint Taps = SPLASH_GDN_CONVOLUTION_TAPS;
   constexpr uint HeadsPerGroup = Heads / Groups;
   constexpr uint XWidth = Heads * P, BxWidth = Groups * N + XWidth;
   constexpr uint XGroups = P / 32, NGroups = N / 32;
@@ -106,53 +119,62 @@ inline void mamba2_decode_prologue(device const bfloat *packed, device const flo
   }
   // The step's rows, a simdgroup's every eighth.
   for (uint token = simd_group; token < rows; token += kMamba2Simdgroups) {
-  device const bfloat *row = packed + token * PackedWidth;
-  for (uint g = 0; g < XGroups; ++g) {
-    const uint channel = head * P + 32 * g + lane;
-    const float x = mamba2_conv_silu(packed, PackedWidth, XbcOffset, history, conv_weights, conv_bias, token,
-                                     channel);
-    shared.x[token * P + 32 * g + lane] = x;
-    step_tape.bx[token * BxWidth + Groups * N + head * P + 32 * g + lane] = x;
-    step_tape.inputs[token * ConvDim + channel] = row[XbcOffset + channel];
-  }
-  for (uint g = 0; g < NGroups; ++g) {
-    const uint b_channel = XWidth + group * N + 32 * g + lane;
-    const uint c_channel = b_channel + Groups * N;
-    const float b = mamba2_conv_silu(packed, PackedWidth, XbcOffset, history, conv_weights, conv_bias, token,
-                                     b_channel);
-    const float c = mamba2_conv_silu(packed, PackedWidth, XbcOffset, history, conv_weights, conv_bias, token,
-                                     c_channel);
-    shared.b[token * N + 32 * g + lane] = b;
-    shared.c[token * N + 32 * g + lane] = c;
-    if (shared_writer) {
-      step_tape.bx[token * BxWidth + group * N + 32 * g + lane] = b;
-      step_tape.inputs[token * ConvDim + b_channel] = row[XbcOffset + b_channel];
-      step_tape.inputs[token * ConvDim + c_channel] = row[XbcOffset + c_channel];
+    const uint path = mamba2_decode_path(tree, token);
+    uint path_rows[Taps];
+    for (uint tap = Taps, up = path; tap-- > 0;) {
+      path_rows[tap] = up ? 31 - clz(up) : 0;
+      up &= ~(1u << path_rows[tap]);
     }
-  }
-  if (lane == 0) {
-    // ggml_compute_softplus_f32: the input itself above 20.
-    const float raw = float(row[DtOffset + head]) + dt_bias[head];
-    const float dt = raw > 20.0f ? raw : precise::log(1.0f + precise::exp(raw));
-    const float decay = precise::exp(dt * a[head]);
-    shared.dt[token] = dt;
-    shared.decay[token] = decay;
-    step_tape.dt[token * Heads + head] = dt;
-    step_tape.decay[token * Heads + head] = decay;
-  }
+    const GdnConvTaps taps =
+        gdn_conv_taps(packed + XbcOffset, PackedWidth, history, uint(popcount(path)) - 1, path_rows);
+    device const bfloat *row = packed + token * PackedWidth;
+    for (uint g = 0; g < XGroups; ++g) {
+      const uint channel = head * P + 32 * g + lane;
+      const float x = mamba2_conv_silu(taps, conv_weights, conv_bias, channel);
+      shared.x[token * P + 32 * g + lane] = x;
+      step_tape.bx[token * BxWidth + Groups * N + head * P + 32 * g + lane] = x;
+      step_tape.inputs[token * ConvDim + channel] = row[XbcOffset + channel];
+    }
+    for (uint g = 0; g < NGroups; ++g) {
+      const uint b_channel = XWidth + group * N + 32 * g + lane;
+      const uint c_channel = b_channel + Groups * N;
+      const float b = mamba2_conv_silu(taps, conv_weights, conv_bias, b_channel);
+      const float c = mamba2_conv_silu(taps, conv_weights, conv_bias, c_channel);
+      shared.b[token * N + 32 * g + lane] = b;
+      shared.c[token * N + 32 * g + lane] = c;
+      if (shared_writer) {
+        step_tape.bx[token * BxWidth + group * N + 32 * g + lane] = b;
+        step_tape.inputs[token * ConvDim + b_channel] = row[XbcOffset + b_channel];
+        step_tape.inputs[token * ConvDim + c_channel] = row[XbcOffset + c_channel];
+      }
+    }
+    if (lane == 0) {
+      // ggml_compute_softplus_f32: the input itself above 20.
+      const float raw = float(row[DtOffset + head]) + dt_bias[head];
+      const float dt = raw > 20.0f ? raw : precise::log(1.0f + precise::exp(raw));
+      const float decay = precise::exp(dt * a[head]);
+      shared.dt[token] = dt;
+      shared.decay[token] = decay;
+      shared.paths[token] = path;
+      step_tape.dt[token * Heads + head] = dt;
+      step_tape.decay[token * Heads + head] = decay;
+    }
   }
 }
 
 // The scan over the head's P state rows, four fp32 columns a lane,
-// RowsInFlight rows together. The pending rows advance the incoming state to
-// the committed one, which goes to state_out; the step's rows then advance it
-// for their outputs, y = s . C + D x gated by silu(z), which go to `y` in
-// fp32. The next rows' state is loaded before these rows' is stored.
-template <uint Groups, uint Heads, uint P, uint N, uint PackedWidth, uint ZOffset, uint RowsInFlight>
+// RowsInFlight rows together. The pending rows (pending_path) advance the
+// incoming state to the committed one, which goes to state_out; the step's
+// rows then advance it for their outputs, y = s . C + D x gated by silu(z),
+// which go to `y` in fp32: in turn for a chain (Tree false), or replaying each
+// row's ancestor path from the committed state in the same FMA order (Tree
+// true, bitwise an independent chain along each path). The next rows' state is
+// loaded before these rows' is stored.
+template <uint Groups, uint Heads, uint P, uint N, uint PackedWidth, uint ZOffset, uint RowsInFlight, bool Tree>
 inline void mamba2_decode_scan(device const float *state_in, device float *state_out,
                                threadgroup Mamba2DecodeShared<P, N> &shared, Mamba2Tape pending_tape,
-                               uint pending, uint rows, device const bfloat *packed, device const float *d,
-                               device float *y, uint head, uint lane, uint simd_group) {
+                               uint pending_path, uint pending, uint rows, device const bfloat *packed,
+                               device const float *d, device float *y, uint head, uint lane, uint simd_group) {
   constexpr uint BxWidth = Groups * N + Heads * P, HeadsPerGroup = Heads / Groups;
   device const float *pending_b = pending_tape.bx + (head / HeadsPerGroup) * N + lane * 4;
   device const float *pending_x = pending_tape.bx + Groups * N + head * P;
@@ -171,7 +193,8 @@ inline void mamba2_decode_scan(device const float *state_in, device float *state
     for (uint r = 0; r < RowsInFlight; ++r) state_row[r] = (batch + r) * kMamba2Simdgroups + simd_group;
     // The pending rows, from their tape, where the step that left them put
     // their fp32 x, B, decay and dt.
-    for (uint token = 0; token < pending; ++token) {
+    for (uint k = 0; k < pending; ++k) {
+      const uint token = splash_path_row(pending_path, k);
       const float decay = pending_tape.decay[token * Heads + head], dt = pending_tape.dt[token * Heads + head];
       device const float *b = pending_b + token * BxWidth;
       for (uint r = 0; r < RowsInFlight; ++r) {
@@ -187,18 +210,38 @@ inline void mamba2_decode_scan(device const float *state_in, device float *state
     for (uint r = 0; r < RowsInFlight; ++r)
       for (uint i = 0; i < 4; ++i) state_out[base(batch, r) + i] = state[r][i];
     for (uint token = 0; token < rows; ++token) {
-      const float decay = shared.decay[token], dt = shared.dt[token];
-      threadgroup const float *b = shared.b + token * N + lane * 4;
       threadgroup const float *c = shared.c + token * N + lane * 4;
       float result[RowsInFlight];
-      for (uint r = 0; r < RowsInFlight; ++r) {
-        const float x_dt = shared.x[token * P + state_row[r]] * dt;
-        result[r] = 0.0f;
-        for (uint i = 0; i < 4; ++i) {
-          state[r][i] = state[r][i] * decay + b[i] * x_dt;
-          result[r] += state[r][i] * c[i];
+      if constexpr (Tree) {
+        float s[RowsInFlight][4];
+        for (uint r = 0; r < RowsInFlight; ++r)
+          for (uint i = 0; i < 4; ++i) s[r][i] = state[r][i];
+        for (uint path = shared.paths[token]; path != 0; path &= path - 1) {
+          const uint u = ctz(path);
+          const float decay = shared.decay[u], dt = shared.dt[u];
+          threadgroup const float *b = shared.b + u * N + lane * 4;
+          for (uint r = 0; r < RowsInFlight; ++r) {
+            const float x_dt = shared.x[u * P + state_row[r]] * dt;
+            for (uint i = 0; i < 4; ++i) s[r][i] = s[r][i] * decay + b[i] * x_dt;
+          }
         }
-        result[r] = simd_sum(result[r]);
+        for (uint r = 0; r < RowsInFlight; ++r) {
+          result[r] = 0.0f;
+          for (uint i = 0; i < 4; ++i) result[r] += s[r][i] * c[i];
+          result[r] = simd_sum(result[r]);
+        }
+      } else {
+        const float decay = shared.decay[token], dt = shared.dt[token];
+        threadgroup const float *b = shared.b + token * N + lane * 4;
+        for (uint r = 0; r < RowsInFlight; ++r) {
+          const float x_dt = shared.x[token * P + state_row[r]] * dt;
+          result[r] = 0.0f;
+          for (uint i = 0; i < 4; ++i) {
+            state[r][i] = state[r][i] * decay + b[i] * x_dt;
+            result[r] += state[r][i] * c[i];
+          }
+          result[r] = simd_sum(result[r]);
+        }
       }
       if (lane == 0) {
         for (uint r = 0; r < RowsInFlight; ++r) {
@@ -216,27 +259,33 @@ inline void mamba2_decode_scan(device const float *state_in, device float *state
 
 // One lane's step of one layer from its state (the convolution's carried rows
 // and the recurrent state) to the state before its own rows; the pending rows
-// come from the tape at `pending_tape`, the step's rows go to `step_tape`.
+// come from the tape at `pending_tape` along `pending_path`, the step's rows
+// go to `step_tape`.
 template <uint Groups, uint Heads, uint P, uint N, uint ConvDim, uint PackedWidth, uint ZOffset, uint XbcOffset,
           uint DtOffset>
 inline void mamba2_decode_step(device const bfloat *packed, device const float *conv_weights,
                                device const float *conv_bias, device const bfloat *conv_state_in,
                                device bfloat *conv_state_out, device const float *state_in, device float *state_out,
-                               device uchar *tape, ulong pending_offset, ulong step_offset, uint pending,
-                               uint rows, device const float *a, device const float *dt_bias, device const float *d,
-                               device float *y, uint head, uint lane, uint simd_group,
-                               threadgroup Mamba2DecodeShared<P, N> &shared) {
+                               device uchar *tape, ulong pending_offset, ulong step_offset, uint pending_path,
+                               device const SplashTreeRow *tree, uint rows, device const float *a,
+                               device const float *dt_bias, device const float *d, device float *y, uint head,
+                               uint lane, uint simd_group, threadgroup Mamba2DecodeShared<P, N> &shared) {
+  const uint pending = uint(popcount(pending_path));
   const Mamba2Tape pending_tape = mamba2_tape<Groups, Heads, P, N, ConvDim>(tape, pending_offset);
   const Mamba2Tape step_tape = mamba2_tape<Groups, Heads, P, N, ConvDim>(tape, step_offset);
-  const GdnConvHistory history = gdn_conv_history(conv_state_in, pending_tape.inputs, ConvDim, ConvDim, pending);
+  const GdnConvHistory history =
+      gdn_conv_history(conv_state_in, pending_tape.inputs, ConvDim, ConvDim, pending, pending_path);
 
   mamba2_decode_prologue<Groups, Heads, P, N, ConvDim, PackedWidth, XbcOffset, DtOffset>(
-      packed, conv_weights, conv_bias, history, conv_state_out, rows, step_tape, a, dt_bias, shared, head, lane,
+      packed, conv_weights, conv_bias, history, conv_state_out, tree, rows, step_tape, a, dt_bias, shared, head, lane,
       simd_group);
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  mamba2_decode_scan<Groups, Heads, P, N, PackedWidth, ZOffset, 2>(state_in, state_out, shared, pending_tape,
-                                                                   pending, rows, packed, d, y, head, lane,
-                                                                   simd_group);
+  if (!tree || mamba2_decode_chain(shared, rows, lane))
+    mamba2_decode_scan<Groups, Heads, P, N, PackedWidth, ZOffset, 2, false>(
+        state_in, state_out, shared, pending_tape, pending_path, pending, rows, packed, d, y, head, lane, simd_group);
+  else
+    mamba2_decode_scan<Groups, Heads, P, N, PackedWidth, ZOffset, 2, true>(
+        state_in, state_out, shared, pending_tape, pending_path, pending, rows, packed, d, y, head, lane, simd_group);
 }
 
 // Grid {heads, lanes}.
@@ -250,7 +299,7 @@ inline void mamba2_decode_batch_phase(
     device uchar *next2, device uchar *next3, device uchar *next4, device uchar *next5, device uchar *next6,
     device uchar *next7, device uchar *tape, device const float *a, device const float *dt_bias,
     device const float *d, device float *y, device const SplashLaneRows *lane_rows,
-    constant GDNDecodeBatchParams &params, uint2 group, uint lane, uint simd_group,
+    device const SplashTreeRow *tree, constant GDNDecodeBatchParams &params, uint2 group, uint lane, uint simd_group,
     threadgroup Mamba2DecodeShared<P, N> &shared) {
   const uint batch = group.y;
   const SplashLaneRows rows = lane_rows[batch];
@@ -264,7 +313,7 @@ inline void mamba2_decode_batch_phase(
                                              ulong(params.layer) * params.recurrent_layer_bytes),
       reinterpret_cast<device float *>(next + params.convolution_state_bytes +
                                        ulong(params.layer) * params.recurrent_layer_bytes),
-      tape, params.pending_tape[batch], params.step_tape[batch], uint(popcount(params.pending_path[batch])),
+      tape, params.pending_tape[batch], params.step_tape[batch], params.pending_path[batch], tree + rows.first,
       min(rows.rows, uint(SPLASH_TARGET_VERIFY_ROWS)), a, dt_bias, d, y + ulong(rows.first) * Heads * P, group.x,
       lane, simd_group, shared);
 }
@@ -283,14 +332,15 @@ inline void mamba2_decode_batch_phase(
                    device const float *a [[buffer(20)]], device const float *dt_bias [[buffer(21)]],           \
                    device const float *d [[buffer(22)]], device float *y [[buffer(23)]],                       \
                    device const SplashLaneRows *lane_rows [[buffer(24)]],                                      \
-                   constant GDNDecodeBatchParams &params [[buffer(25)]],                                       \
+                   device const SplashTreeRow *tree [[buffer(25)]],                                            \
+                   constant GDNDecodeBatchParams &params [[buffer(26)]],                                       \
                    uint2 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],      \
                    uint simd_group [[simdgroup_index_in_threadgroup]]) {                                       \
     threadgroup Mamba2DecodeShared<P, N> shared;                                                               \
     mamba2_decode_batch_phase<Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, DtOffset>(        \
         packed, conv_weights, conv_bias, current0, current1, current2, current3, current4, current5, current6,   \
         current7, next0, next1, next2, next3, next4, next5, next6, next7,                                     \
-        tape, a, dt_bias, d, y, lane_rows, params, group, lane, simd_group, shared);                                      \
+        tape, a, dt_bias, d, y, lane_rows, tree, params, group, lane, simd_group, shared);                    \
   }
 
 // The compiled geometries (ops/Mamba2.cpp, kCompiledMamba2), named for their
@@ -315,8 +365,8 @@ MAMBA2_DECODE_KERNEL(verify_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 81
     threadgroup Mamba2DecodeShared<P, N> shared;                                                               \
     mamba2_decode_step<Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, DtOffset>(               \
         packed, conv_weights, conv_bias, conv_state_in, conv_state_out, state_in, state_out, tape,             \
-        params.pending_tape[0], params.step_tape[0], uint(popcount(params.pending_path[0])),                   \
-        SPLASH_TARGET_VERIFY_ROWS, a, dt_bias, d, y, group.x, lane, simd_group, shared);                                                                                   \
+        params.pending_tape[0], params.step_tape[0], params.pending_path[0], nullptr,                          \
+        SPLASH_TARGET_VERIFY_ROWS, a, dt_bias, d, y, group.x, lane, simd_group, shared);                       \
   }
 MAMBA2_PREFILL_KERNEL(prefill_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 8192, 18432)
 #undef MAMBA2_PREFILL_KERNEL

@@ -1,6 +1,7 @@
 #include "ops/Mamba2.hpp"
 
 #include "metal/abi/Mamba2.h"
+#include "metal/abi/VerifyTree.h"
 #include "ops/BufferExtent.hpp"
 #include "ops/LaneBindings.hpp"
 
@@ -56,8 +57,8 @@ uint64_t mamba2TapeLayerBytes(const Mamba2Shape &shape) {
 void Mamba2::addDecode(metal::CommandGraph &graph, metal::MetalBuffer packed, const Mamba2Weights &weights,
                        std::span<const metal::MetalBuffer> currentStates,
                        std::span<const metal::MetalBuffer> nextStates, metal::MetalBuffer tape,
-                       std::span<const GdnTapeLane> tapeLanes, metal::MetalBuffer laneRows, uint32_t rows,
-                       metal::MetalBuffer y, Mamba2Shape shape, uint32_t layer, GdnStateStrides state) {
+                       std::span<const GdnTapeLane> tapeLanes, metal::MetalBuffer laneRows, metal::MetalBuffer tree,
+                       uint32_t rows, metal::MetalBuffer y, Mamba2Shape shape, uint32_t layer, GdnStateStrides state) {
   const std::string_view suffix = suffixOf(shape);
   const auto lanes = uint32_t(tapeLanes.size());
   if (!lanes || lanes > SPLASH_MAXIMUM_BATCH_WIDTH) throw std::invalid_argument("invalid Mamba-2 decode batch width");
@@ -68,14 +69,13 @@ void Mamba2::addDecode(metal::CommandGraph &graph, metal::MetalBuffer packed, co
   requireBytes(packed, uint64_t{rows} * shape.packedWidth() * 2, "Mamba-2 packed rows");
   requireBytes(y, uint64_t{rows} * shape.innerSize() * 4, "Mamba-2 gated rows");
   requireBytes(laneRows, uint64_t{lanes} * sizeof(SplashLaneRows), "Mamba-2 lane rows");
+  requireBytes(tree, uint64_t{rows} * sizeof(SplashTreeRow), "Mamba-2 tree rows");
   const uint64_t tapeBytes = mamba2TapeLayerBytes(shape);
   GDNDecodeBatchParams params{0, layer, state.convolutionLayerBytes, state.recurrentLayerBytes,
                               state.convolutionStateBytes, {}, {}, {}};
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     const GdnTapeLane &t = tapeLanes[lane];
-    // The scan folds a chain's rows: a path of the previous step's first rows.
-    if (t.pendingPath & (t.pendingPath + 1) || t.pendingPath >> kRows)
-      throw std::invalid_argument("Mamba-2 folds a chain's rows alone");
+    if (t.pendingPath >> kRows) throw std::invalid_argument("invalid Mamba-2 pending path");
     params.pending_tape[lane] = t.pendingSlot + layer * tapeBytes;
     params.step_tape[lane] = t.stepSlot + layer * tapeBytes;
     params.pending_path[lane] = t.pendingPath;
@@ -83,8 +83,8 @@ void Mamba2::addDecode(metal::CommandGraph &graph, metal::MetalBuffer packed, co
   }
   metal::BufferList bindings{std::move(packed), weights.convolution, weights.convolutionBias};
   appendLaneBindings(bindings, currentStates, nextStates);
-  bindings.insert(bindings.end(),
-                  {std::move(tape), weights.a, weights.dtBias, weights.d, std::move(y), std::move(laneRows)});
+  bindings.insert(bindings.end(), {std::move(tape), weights.a, weights.dtBias, weights.d, std::move(y),
+                                   std::move(laneRows), std::move(tree)});
   graph.add("verify_mamba2" + std::string(suffix), std::move(bindings), params, {shape.heads, lanes, 1});
 }
 
