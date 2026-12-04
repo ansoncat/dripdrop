@@ -1008,9 +1008,11 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
   const uint32_t rows = plan.rows();
   allocate(backend, b, plan);
   std::memset(b.moe.output.contents(), 0, b.moe.output.sizeBytes());
-  for (const MetalBuffer *buffer :
-       {&b.moe.scratch.groupedRoutes, &b.moe.scratch.groupedInput, &b.moe.scratch.expertIntermediate})
+  for (const MetalBuffer *buffer : {&b.moe.scratch.groupedRoutes, &b.moe.scratch.groupedInput})
     std::memset(buffer->contents(), kCanary, buffer->sizeBytes());
+  // Fill expertIntermediate with 0xFF (bf16 NaN) so any leak from padding rows
+  // into live down outputs fails immediately, and verify the tail stays intact.
+  std::memset(b.moe.scratch.expertIntermediate.contents(), 0xff, b.moe.scratch.expertIntermediate.sizeBytes());
   CommandGraph graph;
   splash::test::addMoeStep(graph, b.moe, m.weights, plan);
   static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
@@ -1023,6 +1025,13 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
   const uint32_t tiles = *static_cast<const uint32_t *>(b.moe.scratch.tileCount.contents());
   require(tiles <= plan.maximumTiles(), label + ": tile count exceeds its bound");
   checkGrouping(b.moe.scratch, plan, label);
+  if (!kGated) {
+    const uint64_t liveBytes = uint64_t{rows} * kShape.routesPerToken() * kIntermediate * sizeof(__bf16);
+    const auto *tail = static_cast<const uint8_t *>(b.moe.scratch.expertIntermediate.contents()) + liveBytes;
+    const uint64_t tailBytes = b.moe.scratch.expertIntermediate.sizeBytes() - liveBytes;
+    require(std::all_of(tail, tail + tailBytes, [](uint8_t byte) { return byte == 0xff; }),
+            label + ": expertIntermediate padding tail was overwritten");
+  }
   // Each expert pass runs the live tiles of its column tiles; gate and up run
   // in one pass (_gate_up, _gate_up_mixed where their formats differ), then
   // down; ungated experts fuse ReLU^2 into up (_up), then down.
