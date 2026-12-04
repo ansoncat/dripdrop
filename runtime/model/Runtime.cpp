@@ -855,6 +855,12 @@ struct Runtime::Impl {
     mostStepRows = geometry.target.stepRows();
     if (model.expertStore())
       mostStepRows = std::min(mostStepRows, ExpertStore::cycleRows());
+    if (geometry.target.singleBlockLayers()) {
+      const bool treeOn = nemotronTreeEnabled();
+      std::fprintf(stderr, "Nemotron-H verify tree: %s (%s, children=%u, max_rows=%u)\n",
+                   treeOn ? "on" : "off", model.expertStore() ? "streamed" : "resident",
+                   treeOn ? SPLASH_TREE_CHILDREN : 1u, nemotronMaxVerifyRows());
+    }
     const ops::DecodeRowKernels rowKernels = std::visit([](const auto &layout) {
       return ops::DecodeRowKernels{.messageGates = layout.messageGates(),
                                    .blockResidualMixes = layout.blockResidualMixes(),
@@ -2780,6 +2786,22 @@ struct Runtime::Impl {
   // Lanes of storage a draft step of `lanes` lanes binds (draftStepLanes).
   uint32_t draftStorageLanes(uint32_t lanes) const { return draftStepLanes(geometry, operators, lanes); }
 
+  bool nemotronTreeEnabled() const noexcept {
+    if (!geometry.target.singleBlockLayers()) return false;
+    if (const char *value = std::getenv("SPLASH_NEMOTRON_TREE"); value && *value)
+      return std::string_view(value) == "1";
+    return model.expertStore() == nullptr;
+  }
+
+  uint32_t nemotronMaxVerifyRows() const noexcept {
+    if (!geometry.target.singleBlockLayers()) return kDecodeRows;
+    if (const char *value = std::getenv("SPLASH_NEMOTRON_TREE_MAX_ROWS"); value && *value) {
+      const int parsed = std::atoi(value);
+      if (parsed > 0) return std::min<uint32_t>(uint32_t(parsed), kDecodeRows);
+    }
+    return nemotronTreeEnabled() ? 8u : kDecodeRows;
+  }
+
   // The cycle's step (`step`): each lane's tree of the draft's proposals and
   // its host chain (`proposals`), no deeper than depths[lane], and the rows
   // of the trees it verifies, the best by the acceptance model's estimates
@@ -2870,14 +2892,11 @@ struct Runtime::Impl {
       // whose tokens the target selects (proposeForcedChain); a constrained
       // lane's grammar finds each row's mask along the row's path
       // (ConstrainedDecodeTicket).
-      // SPLASH_NEMOTRON_TREE=1 unlocks branching trees on Nemotron-H while
-      // keeping host lookup chains off until pure tree verify is validated.
-      static const bool nemotronTree = [] {
-        const char *value = std::getenv("SPLASH_NEMOTRON_TREE");
-        return value && std::string_view(value) == "1";
-      }();
+      // Resident Nemotron-H defaults to branching trees (capped at <=8 rows);
+      // streamed experts default to chains. SPLASH_NEMOTRON_TREE=0/1 overrides.
+      // Host lookup chain stays off on Nemotron-H until validated separately.
       const bool singleBlock = geometry.target.singleBlockLayers();
-      const bool chains = singleBlock && !nemotronTree;
+      const bool chains = singleBlock && !nemotronTreeEnabled();
       tree.children = proposals[lane].forced ? 0 : chains ? 1 : SPLASH_TREE_CHILDREN;
       tree.chain = singleBlock && !proposals[lane].forced ? 0 : std::min(proposals[lane].chain, tree.depth);
       entry.lookupChain.resize(std::min<size_t>(entry.lookupChain.size(), tree.chain));
@@ -4371,13 +4390,7 @@ Runtime::decodeAsync(const BatchPlan &plan,
     // rows below propose.
     const ops::SamplingPolicy policy = Impl::samplingPolicy(entry);
     const std::optional<ops::ThinkingCutoff> &cutoff = policy.thinkingCutoff;
-    static const uint32_t nemotronMaxRows = [] {
-      const char *value = std::getenv("SPLASH_NEMOTRON_TREE_MAX_ROWS");
-      if (!value || !*value) return kDecodeRows;
-      const int parsed = std::atoi(value);
-      return parsed > 0 ? std::min<uint32_t>(uint32_t(parsed), kDecodeRows) : kDecodeRows;
-    }();
-    const uint32_t rowCap = impl_->geometry.target.singleBlockLayers() ? nemotronMaxRows : kDecodeRows;
+    const uint32_t rowCap = impl_->nemotronMaxVerifyRows();
     const uint32_t left = impl_->verifyBudget ? remaining : rowCap;
     // Without a draft, the anchor alone.
     depths[lane] = impl_->draftModel
