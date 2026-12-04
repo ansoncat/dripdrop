@@ -15,6 +15,7 @@
 #include "metal/MetalBackend.hpp"
 #include "metal/abi/GDN.h"
 #include "metal/abi/Mamba2.h"
+#include "metal/abi/VerifyTree.h"
 #include "ops/LaneBindings.hpp"
 #include "ops/Mamba2.hpp"
 
@@ -220,21 +221,46 @@ struct Fixture {
   // block's rows at l x kRows).
   std::array<SplashLaneRows, kLanes> laneRows{{{0, kRows}, {kRows, kRows}}};
 
-  void run(const uint32_t pendingSlots[], const uint32_t stepSlots[], const uint32_t pendingRows[]) {
+  static std::vector<SplashTreeRow> chainTree(uint32_t rows) {
+    std::vector<SplashTreeRow> out(rows);
+    for (uint32_t r = 0; r < rows; ++r)
+      out[r] = {(2u << r) - 1u, uint16_t(r ? r - 1 : SPLASH_TREE_ROOT), uint16_t(r)};
+    return out;
+  }
+
+  void runPaths(const uint32_t pendingSlots[], const uint32_t stepSlots[], const uint32_t pendingPaths[],
+                const std::vector<SplashTreeRow> &treeRows) {
     std::array<ops::GdnTapeLane, kLanes> tapes{};
-    // A chain's path: the previous step's first pendingRows rows.
     for (uint32_t l = 0; l < kLanes; ++l)
-      tapes[l] = {slot(pendingSlots[l]), slot(stepSlots[l]), (1u << pendingRows[l]) - 1u};
+      tapes[l] = {slot(pendingSlots[l]), slot(stepSlots[l]), pendingPaths[l]};
     const MetalBuffer laneRows = test::sharedBuffer(backend, kLanes * sizeof(SplashLaneRows));
     std::memcpy(laneRows.contents(), this->laneRows.data(), sizeof(this->laneRows));
-    const auto currentLanes = ops::laneBindings(current), nextLanes = ops::laneBindings(next);
-    CommandGraph graph;
     uint32_t rows = 0;
     for (const SplashLaneRows &lane : this->laneRows) rows = std::max(rows, lane.first + lane.rows);
-    ops::Mamba2::addDecode(graph, packed, mamba2Weights(), currentLanes, nextLanes, tape, tapes, laneRows,
-                           std::max(rows, kLanes), y, kShape, kLayer, kStrides);
+    rows = std::max(rows, kLanes);
+    const MetalBuffer tree = test::sharedBuffer(backend, uint64_t{rows} * sizeof(SplashTreeRow));
+    std::memcpy(tree.contents(), treeRows.data(), std::min<size_t>(treeRows.size(), rows) * sizeof(SplashTreeRow));
+    const auto currentLanes = ops::laneBindings(current), nextLanes = ops::laneBindings(next);
+    CommandGraph graph;
+    ops::Mamba2::addDecode(graph, packed, mamba2Weights(), currentLanes, nextLanes, tape, tapes, laneRows, tree,
+                           rows, y, kShape, kLayer, kStrides);
     ops::Mamba2::addGroupNorm(graph, y, norm, hidden, kEpsilon, kShape, kLanes * kRows);
     (void)backend.submitCommandAsync(graph.dispatches()).wait();
+  }
+
+  void run(const uint32_t pendingSlots[], const uint32_t stepSlots[], const uint32_t pendingRows[]) {
+    uint32_t pendingPaths[kLanes]{};
+    uint32_t rows = 0;
+    for (uint32_t l = 0; l < kLanes; ++l) {
+      pendingPaths[l] = (1u << pendingRows[l]) - 1u;
+      rows = std::max(rows, this->laneRows[l].first + this->laneRows[l].rows);
+    }
+    std::vector<SplashTreeRow> treeRows(std::max(rows, kLanes));
+    for (uint32_t l = 0; l < kLanes; ++l) {
+      const auto chain = chainTree(this->laneRows[l].rows);
+      std::copy(chain.begin(), chain.end(), treeRows.begin() + this->laneRows[l].first);
+    }
+    runPaths(pendingSlots, stepSlots, pendingPaths, treeRows);
   }
 };
 
@@ -475,6 +501,153 @@ void runCase(MetalBackend &backend, const Weights &weights, uint32_t retained, u
                   " pending rows");
 }
 
+// Builds SplashTreeRows from parent indices (SPLASH_TREE_ROOT for row 0).
+std::vector<SplashTreeRow> makeTree(std::initializer_list<uint16_t> parents) {
+  std::vector<SplashTreeRow> out;
+  for (uint16_t parent : parents) {
+    const uint32_t r = uint32_t(out.size());
+    if (r == 0) {
+      out.push_back({1u, SPLASH_TREE_ROOT, 0});
+    } else {
+      out.push_back({out[parent].ancestors | (1u << r), parent, uint16_t(out[parent].depth + 1)});
+    }
+  }
+  return out;
+}
+
+// Verifies tree-aware Mamba-2 decode bitwise against standalone chains:
+// 1. Mixed batch (lane 0: 7-row chain at row 0; lane 1: 16-row branching tree
+//    at row 7): every tree node's y is bitwise identical to running a chain
+//    along its root-to-node ancestor path.
+// 2. Two consecutive verify cycles with non-contiguous pending paths ({0,2,5}
+//    into a chain on lane 0, {0,2,5,11,15} into a branching tree on lane 1):
+//    conv_state_out, state_out, and every live row's y are bitwise identical
+//    to packing the accepted rows contiguously in cycle 1 and folding as a
+//    prefix in cycle 2.
+void checkTreeVerify(MetalBackend &backend, const Weights &weights) {
+  Random random(4242);
+  Fixture f(backend, weights);
+  Fixture ref(backend, weights);
+  for (uint32_t l = 0; l < kLanes; ++l) {
+    uint16_t *carry = f.conv(f.current[l]);
+    for (uint32_t i = 0; i < kCarried * kConv; ++i) carry[i] = floatToBf16(random.unit() * 1.5F);
+    float *state = f.state(f.current[l]);
+    for (size_t i = 0; i < size_t(kHeads) * kP * kN; ++i) state[i] = random.unit() * 0.5F;
+    std::memcpy(ref.conv(ref.current[l]), carry, kConvLayerBytes);
+    std::memcpy(ref.state(ref.current[l]), state, kRecurrentLayerBytes);
+  }
+
+  // Cycle 1: lane 0 is a 7-row branching tree at first=0 (path 0->2->5);
+  // lane 1 is a 16-row branching tree at first=7 (path 0->2->5->11->15).
+  f.laneRows = {{{0, 7}, {7, 16}}};
+  const std::vector<SplashTreeRow> tree0 = makeTree({SPLASH_TREE_ROOT, 0, 0, 1, 1, 2, 2});
+  const std::vector<SplashTreeRow> tree1 = makeTree(
+      {SPLASH_TREE_ROOT, 0, 0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 7, 8, 11});
+  std::vector<SplashTreeRow> cycle1Tree(23);
+  std::copy(tree0.begin(), tree0.end(), cycle1Tree.begin());
+  std::copy(tree1.begin(), tree1.end(), cycle1Tree.begin() + 7);
+
+  auto *packed = static_cast<uint16_t *>(f.packed.contents());
+  for (uint32_t t = 0; t < 23; ++t)
+    for (uint32_t c = 0; c < kPacked; ++c) {
+      const float scale = c < kXWidth ? 2.0F : c < kDt ? 1.5F : 3.0F;
+      packed[t * kPacked + c] = floatToBf16(random.unit() * scale);
+    }
+  const std::vector<uint16_t> cycle1Packed(packed, packed + size_t(23) * kPacked);
+
+  const uint32_t none[kLanes] = {0, 0};
+  const uint32_t step1[kLanes] = {1, 2};
+  const uint32_t zeroPath[kLanes] = {0, 0};
+  f.runPaths(none, step1, zeroPath, cycle1Tree);
+
+  // Check every node of both lane 0 (7-row branching tree) and lane 1 (16-row
+  // branching tree) bitwise against a standalone chain containing only that
+  // node's ancestor rows.
+  const std::array<const std::vector<SplashTreeRow> *, kLanes> trees = {&tree0, &tree1};
+  for (uint32_t l = 0; l < kLanes; ++l) {
+    const uint32_t firstRow = f.laneRows[l].first;
+    const auto *treeY = static_cast<const float *>(f.y.contents()) + uint64_t{firstRow} * kXWidth;
+    for (uint32_t node = 0; node < trees[l]->size(); ++node) {
+      std::vector<uint32_t> path;
+      for (uint32_t mask = (*trees[l])[node].ancestors; mask; mask &= mask - 1)
+        path.push_back(uint32_t(__builtin_ctz(mask)));
+      ref.laneRows = {{{0, uint32_t(path.size())}, {uint32_t(path.size()), 1}}};
+      auto *rp = static_cast<uint16_t *>(ref.packed.contents());
+      for (uint32_t d = 0; d < path.size(); ++d)
+        std::memcpy(rp + size_t(d) * kPacked, cycle1Packed.data() + size_t(firstRow + path[d]) * kPacked, kPacked * 2);
+      std::memcpy(rp + path.size() * kPacked, cycle1Packed.data(), kPacked * 2);
+      std::memcpy(ref.conv(ref.current[0]), f.conv(f.current[l]), kConvLayerBytes);
+      std::memcpy(ref.state(ref.current[0]), f.state(f.current[l]), kRecurrentLayerBytes);
+      const uint32_t zeroRows[kLanes] = {0, 0};
+      ref.run(none, step1, zeroRows);
+      const auto *chainY = static_cast<const float *>(ref.y.contents()) + uint64_t{path.size() - 1} * kXWidth;
+      check(!std::memcmp(treeY + uint64_t{node} * kXWidth, chainY, kXWidth * sizeof(float)),
+            "tree verify cycle 1 lane " + std::to_string(l) + " node " + std::to_string(node) +
+                " differs from standalone chain");
+    }
+  }
+
+  // Cycle 2: fold non-contiguous pending paths {0,2,5} into a 5-row chain on
+  // lane 0, and {0,2,5,11,15} into a 6-row branching tree on lane 1.
+  std::swap(f.current, f.next);
+  f.laneRows = {{{0, 5}, {5, 6}}};
+  const std::vector<SplashTreeRow> cycle2Tree0 = Fixture::chainTree(5);
+  const std::vector<SplashTreeRow> cycle2Tree1 = makeTree({SPLASH_TREE_ROOT, 0, 0, 1, 2, 4});
+  std::vector<SplashTreeRow> cycle2Tree(11);
+  std::copy(cycle2Tree0.begin(), cycle2Tree0.end(), cycle2Tree.begin());
+  std::copy(cycle2Tree1.begin(), cycle2Tree1.end(), cycle2Tree.begin() + 5);
+
+  for (uint32_t t = 0; t < 11; ++t)
+    for (uint32_t c = 0; c < kPacked; ++c) {
+      const float scale = c < kXWidth ? 2.0F : c < kDt ? 1.5F : 3.0F;
+      packed[t * kPacked + c] = floatToBf16(random.unit() * scale);
+    }
+  const std::vector<uint16_t> cycle2Packed(packed, packed + size_t(11) * kPacked);
+
+  const uint32_t pendingMasks[kLanes] = {(1u << 0) | (1u << 2) | (1u << 5),
+                                         (1u << 0) | (1u << 2) | (1u << 5) | (1u << 11) | (1u << 15)};
+  const uint32_t step2[kLanes] = {3, 0};
+  f.runPaths(step1, step2, pendingMasks, cycle2Tree);
+
+  // Reference: replay the accepted tokens contiguously in cycle 1, then fold as
+  // contiguous prefixes in cycle 2.
+  const std::array<std::vector<uint32_t>, kLanes> accepted = {
+      {{0, 2, 5}, {0, 2, 5, 11, 15}}};
+  const std::array<uint32_t, kLanes> cycle1Base = {0, 7};
+  ref.laneRows = {{{0, uint32_t(accepted[0].size())},
+                   {uint32_t(accepted[0].size()), uint32_t(accepted[1].size())}}};
+  auto *rp = static_cast<uint16_t *>(ref.packed.contents());
+  for (uint32_t l = 0; l < kLanes; ++l) {
+    // f.next holds cycle 1's input (before cycle 2 overwrote it? No, f.current was swapped to f.next, so f.current is
+    // cycle 1's state_out == cycle 1's state_in since cycle 1 had pending=0!).
+    std::memcpy(ref.conv(ref.current[l]), f.conv(f.current[l]), kConvLayerBytes);
+    std::memcpy(ref.state(ref.current[l]), f.state(f.current[l]), kRecurrentLayerBytes);
+    for (uint32_t d = 0; d < accepted[l].size(); ++d)
+      std::memcpy(rp + size_t(ref.laneRows[l].first + d) * kPacked,
+                  cycle1Packed.data() + size_t(cycle1Base[l] + accepted[l][d]) * kPacked, kPacked * 2);
+  }
+  const uint32_t zeroRows[kLanes] = {0, 0};
+  ref.run(none, step1, zeroRows);
+  std::swap(ref.current, ref.next);
+  ref.laneRows = f.laneRows;
+  std::memcpy(rp, cycle2Packed.data(), cycle2Packed.size() * 2);
+  const uint32_t refPendingMasks[kLanes] = {(1u << accepted[0].size()) - 1u, (1u << accepted[1].size()) - 1u};
+  ref.runPaths(step1, step2, refPendingMasks, cycle2Tree);
+
+  for (uint32_t l = 0; l < kLanes; ++l) {
+    check(!std::memcmp(f.conv(f.next[l]), ref.conv(ref.next[l]), kConvLayerBytes),
+          "tree verify cycle 2 lane " + std::to_string(l) + " conv_state_out differs");
+    check(!std::memcmp(f.state(f.next[l]), ref.state(ref.next[l]), kRecurrentLayerBytes),
+          "tree verify cycle 2 lane " + std::to_string(l) + " state_out differs");
+    const uint64_t offset = uint64_t{f.laneRows[l].first} * kXWidth;
+    const uint64_t bytes = uint64_t{f.laneRows[l].rows} * kXWidth * sizeof(float);
+    check(!std::memcmp(static_cast<const float *>(f.y.contents()) + offset,
+                       static_cast<const float *>(ref.y.contents()) + offset, bytes),
+          "tree verify cycle 2 lane " + std::to_string(l) + " y differs");
+  }
+  std::printf("tree verify: 16-row branching tree and 2-cycle non-contiguous pending paths bit for bit ok\n");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -486,6 +659,7 @@ int main(int argc, char **argv) {
     checkRefusals(backend);
     for (const uint32_t retained : {0U, 3U, 8U, kRows}) runCase(backend, weights, retained, 1000 + retained);
     runCase(backend, weights, 3, 2003, true);
+    checkTreeVerify(backend, weights);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "error: %s\n", error.what());
     return 1;

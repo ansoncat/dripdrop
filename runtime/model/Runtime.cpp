@@ -792,6 +792,8 @@ struct Runtime::Impl {
   // request (RuntimeInstrumentation::redrawTree).
   std::unordered_map<uint64_t, std::pair<float, uint64_t>> treeDraws;
 #endif
+  bool nemotronTree = false;
+  uint32_t nemotronMaxRows = kDecodeRows;
   explicit Impl(RuntimeContext value)
       : backend(value.backend),
         model(value.model),
@@ -855,6 +857,27 @@ struct Runtime::Impl {
     mostStepRows = geometry.target.stepRows();
     if (model.expertStore())
       mostStepRows = std::min(mostStepRows, ExpertStore::cycleRows());
+    if (geometry.target.singleBlockLayers()) {
+      nemotronTree = model.expertStore() == nullptr;
+      if (const char *v = std::getenv("SPLASH_NEMOTRON_TREE"); v && *v) {
+        const std::string_view sv(v);
+        if (sv == "1") {
+          nemotronTree = true;
+        } else if (sv == "0") {
+          nemotronTree = false;
+        } else {
+          std::fprintf(stderr, "warning: ignoring invalid SPLASH_NEMOTRON_TREE=%s (expected 0 or 1)\n", v);
+        }
+      }
+      nemotronMaxRows = nemotronTree ? 8u : kDecodeRows;
+      if (const char *v = std::getenv("SPLASH_NEMOTRON_TREE_MAX_ROWS"); v && *v) {
+        const int parsed = std::atoi(v);
+        if (parsed > 0) nemotronMaxRows = std::min<uint32_t>(uint32_t(parsed), kDecodeRows);
+      }
+      std::fprintf(stderr, "Nemotron-H verify tree: %s (%s, children=%u, max_rows=%u)\n",
+                   nemotronTree ? "on" : "off", model.expertStore() ? "streamed" : "resident",
+                   nemotronTree ? SPLASH_TREE_CHILDREN : 1u, nemotronMaxRows);
+    }
     const ops::DecodeRowKernels rowKernels = std::visit([](const auto &layout) {
       return ops::DecodeRowKernels{.messageGates = layout.messageGates(),
                                    .blockResidualMixes = layout.blockResidualMixes(),
@@ -2870,13 +2893,13 @@ struct Runtime::Impl {
       // whose tokens the target selects (proposeForcedChain); a constrained
       // lane's grammar finds each row's mask along the row's path
       // (ConstrainedDecodeTicket).
-      // Nemotron-H's Mamba-2 scans a chain alone (ops::Mamba2::addDecode): a
-      // lane takes its draft's one best child a row and no host chain beside
-      // it, which would branch.
-      // ponytail: chains alone; a tree-aware Mamba-2 scan to verify trees.
-      const bool chains = geometry.target.singleBlockLayers();
+      // Resident Nemotron-H defaults to branching trees (capped at <=8 rows);
+      // streamed experts default to chains. SPLASH_NEMOTRON_TREE=0/1 overrides.
+      // Host lookup chain stays off on Nemotron-H until validated separately.
+      const bool singleBlock = geometry.target.singleBlockLayers();
+      const bool chains = singleBlock && !nemotronTree;
       tree.children = proposals[lane].forced ? 0 : chains ? 1 : SPLASH_TREE_CHILDREN;
-      tree.chain = chains && !proposals[lane].forced ? 0 : std::min(proposals[lane].chain, tree.depth);
+      tree.chain = singleBlock && !proposals[lane].forced ? 0 : std::min(proposals[lane].chain, tree.depth);
       entry.lookupChain.resize(std::min<size_t>(entry.lookupChain.size(), tree.chain));
       // Its draft steps' estimates are its policy's acceptance model's, a
       // sampled lane's learned from its verify rows' rejection sampling. A
@@ -4368,10 +4391,11 @@ Runtime::decodeAsync(const BatchPlan &plan,
     // rows below propose.
     const ops::SamplingPolicy policy = Impl::samplingPolicy(entry);
     const std::optional<ops::ThinkingCutoff> &cutoff = policy.thinkingCutoff;
-    const uint32_t left = impl_->verifyBudget ? remaining : kDecodeRows;
+    const uint32_t rowCap = impl_->nemotronMaxRows;
+    const uint32_t left = impl_->verifyBudget ? remaining : rowCap;
     // Without a draft, the anchor alone.
     depths[lane] = impl_->draftModel
-                       ? std::min({left, kDecodeRows, cutoff && cutoff->row ? cutoff->row + 1 : kDecodeRows}) - 1
+                       ? std::min({left, rowCap, cutoff && cutoff->row ? cutoff->row + 1 : rowCap}) - 1
                        : 0;
     proposals[lane] = impl_->proposeChain(entry, lane, policy, depths[lane]);
     curves[lane] = impl_->laneCurve(entry, proposals[lane], depths[lane]);

@@ -250,7 +250,7 @@ void NemotronHTarget::addBlock(PrefillStep &step, const NemotronMambaWeights &bl
   addProjection(step, block.in, b.normalized, packed);
   if (const QwenTargetDecodeBuffers *d = step.decode)
     ops::Mamba2::addDecode(step.graph, packed, block.mixer, d->currentGdnStates, d->nextGdnStates, d->gdnTape,
-                           std::span(d->gdnTapeLanes).first(d->step.lanes), b.laneRows, step.rows, y,
+                           std::span(d->gdnTapeLanes).first(d->step.lanes), b.laneRows, d->tree, step.rows, y,
                            mamba2Shape(geometry_), layer, geometry_.stateLayout.strides());
   else
     for (const QwenTargetPrefillSequence &sequence : step.sequences)
