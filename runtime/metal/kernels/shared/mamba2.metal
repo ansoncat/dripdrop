@@ -173,8 +173,8 @@ inline void mamba2_decode_prologue(device const bfloat *packed, device const flo
 template <uint Groups, uint Heads, uint P, uint N, uint PackedWidth, uint ZOffset, uint RowsInFlight, bool Tree>
 inline void mamba2_decode_scan(device const float *state_in, device float *state_out,
                                threadgroup Mamba2DecodeShared<P, N> &shared, Mamba2Tape pending_tape,
-                               uint pending_path, uint pending, uint rows, device const bfloat *packed,
-                               device const float *d, device float *y, uint head, uint lane, uint simd_group) {
+                               uint pending_path, uint rows, device const bfloat *packed, device const float *d,
+                               device float *y, uint head, uint lane, uint simd_group) {
   constexpr uint BxWidth = Groups * N + Heads * P, HeadsPerGroup = Heads / Groups;
   device const float *pending_b = pending_tape.bx + (head / HeadsPerGroup) * N + lane * 4;
   device const float *pending_x = pending_tape.bx + Groups * N + head * P;
@@ -193,8 +193,8 @@ inline void mamba2_decode_scan(device const float *state_in, device float *state
     for (uint r = 0; r < RowsInFlight; ++r) state_row[r] = (batch + r) * kMamba2Simdgroups + simd_group;
     // The pending rows, from their tape, where the step that left them put
     // their fp32 x, B, decay and dt.
-    for (uint k = 0; k < pending; ++k) {
-      const uint token = splash_path_row(pending_path, k);
+    for (uint mask = pending_path; mask != 0; mask &= mask - 1) {
+      const uint token = ctz(mask);
       const float decay = pending_tape.decay[token * Heads + head], dt = pending_tape.dt[token * Heads + head];
       device const float *b = pending_b + token * BxWidth;
       for (uint r = 0; r < RowsInFlight; ++r) {
@@ -282,10 +282,10 @@ inline void mamba2_decode_step(device const bfloat *packed, device const float *
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (!tree || mamba2_decode_chain(shared, rows, lane))
     mamba2_decode_scan<Groups, Heads, P, N, PackedWidth, ZOffset, 2, false>(
-        state_in, state_out, shared, pending_tape, pending_path, pending, rows, packed, d, y, head, lane, simd_group);
+        state_in, state_out, shared, pending_tape, pending_path, rows, packed, d, y, head, lane, simd_group);
   else
     mamba2_decode_scan<Groups, Heads, P, N, PackedWidth, ZOffset, 2, true>(
-        state_in, state_out, shared, pending_tape, pending_path, pending, rows, packed, d, y, head, lane, simd_group);
+        state_in, state_out, shared, pending_tape, pending_path, rows, packed, d, y, head, lane, simd_group);
 }
 
 // Grid {heads, lanes}.

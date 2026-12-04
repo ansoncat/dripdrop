@@ -560,24 +560,31 @@ void checkTreeVerify(MetalBackend &backend, const Weights &weights) {
   const uint32_t zeroPath[kLanes] = {0, 0};
   f.runPaths(none, step1, zeroPath, cycle1Tree);
 
-  // Check every node of lane 1's 16-row tree bitwise against a standalone chain
-  // containing only that node's ancestor rows.
-  const auto *treeY = static_cast<const float *>(f.y.contents()) + uint64_t{7} * kXWidth;
-  for (uint32_t node = 0; node < 16; ++node) {
-    std::vector<uint32_t> path;
-    for (uint32_t mask = tree1[node].ancestors; mask; mask &= mask - 1) path.push_back(uint32_t(__builtin_ctz(mask)));
-    ref.laneRows = {{{0, uint32_t(path.size())}, {uint32_t(path.size()), 1}}};
-    auto *rp = static_cast<uint16_t *>(ref.packed.contents());
-    for (uint32_t d = 0; d < path.size(); ++d)
-      std::memcpy(rp + size_t(d) * kPacked, cycle1Packed.data() + size_t(7 + path[d]) * kPacked, kPacked * 2);
-    std::memcpy(rp + path.size() * kPacked, cycle1Packed.data(), kPacked * 2);
-    std::memcpy(ref.conv(ref.current[0]), f.conv(f.current[1]), kConvLayerBytes);
-    std::memcpy(ref.state(ref.current[0]), f.state(f.current[1]), kRecurrentLayerBytes);
-    const uint32_t zeroRows[kLanes] = {0, 0};
-    ref.run(none, step1, zeroRows);
-    const auto *chainY = static_cast<const float *>(ref.y.contents()) + uint64_t{path.size() - 1} * kXWidth;
-    check(!std::memcmp(treeY + uint64_t{node} * kXWidth, chainY, kXWidth * sizeof(float)),
-          "tree verify cycle 1 node " + std::to_string(node) + " differs from standalone chain");
+  // Check every node of both lane 0 (7-row branching tree) and lane 1 (16-row
+  // branching tree) bitwise against a standalone chain containing only that
+  // node's ancestor rows.
+  const std::array<const std::vector<SplashTreeRow> *, kLanes> trees = {&tree0, &tree1};
+  for (uint32_t l = 0; l < kLanes; ++l) {
+    const uint32_t firstRow = f.laneRows[l].first;
+    const auto *treeY = static_cast<const float *>(f.y.contents()) + uint64_t{firstRow} * kXWidth;
+    for (uint32_t node = 0; node < trees[l]->size(); ++node) {
+      std::vector<uint32_t> path;
+      for (uint32_t mask = (*trees[l])[node].ancestors; mask; mask &= mask - 1)
+        path.push_back(uint32_t(__builtin_ctz(mask)));
+      ref.laneRows = {{{0, uint32_t(path.size())}, {uint32_t(path.size()), 1}}};
+      auto *rp = static_cast<uint16_t *>(ref.packed.contents());
+      for (uint32_t d = 0; d < path.size(); ++d)
+        std::memcpy(rp + size_t(d) * kPacked, cycle1Packed.data() + size_t(firstRow + path[d]) * kPacked, kPacked * 2);
+      std::memcpy(rp + path.size() * kPacked, cycle1Packed.data(), kPacked * 2);
+      std::memcpy(ref.conv(ref.current[0]), f.conv(f.current[l]), kConvLayerBytes);
+      std::memcpy(ref.state(ref.current[0]), f.state(f.current[l]), kRecurrentLayerBytes);
+      const uint32_t zeroRows[kLanes] = {0, 0};
+      ref.run(none, step1, zeroRows);
+      const auto *chainY = static_cast<const float *>(ref.y.contents()) + uint64_t{path.size() - 1} * kXWidth;
+      check(!std::memcmp(treeY + uint64_t{node} * kXWidth, chainY, kXWidth * sizeof(float)),
+            "tree verify cycle 1 lane " + std::to_string(l) + " node " + std::to_string(node) +
+                " differs from standalone chain");
+    }
   }
 
   // Cycle 2: fold non-contiguous pending paths {0,2,5} into a 5-row chain on
