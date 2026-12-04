@@ -4371,10 +4371,17 @@ Runtime::decodeAsync(const BatchPlan &plan,
     // rows below propose.
     const ops::SamplingPolicy policy = Impl::samplingPolicy(entry);
     const std::optional<ops::ThinkingCutoff> &cutoff = policy.thinkingCutoff;
-    const uint32_t left = impl_->verifyBudget ? remaining : kDecodeRows;
+    static const uint32_t nemotronMaxRows = [] {
+      const char *value = std::getenv("SPLASH_NEMOTRON_TREE_MAX_ROWS");
+      if (!value || !*value) return kDecodeRows;
+      const int parsed = std::atoi(value);
+      return parsed > 0 ? std::min<uint32_t>(uint32_t(parsed), kDecodeRows) : kDecodeRows;
+    }();
+    const uint32_t rowCap = impl_->geometry.target.singleBlockLayers() ? nemotronMaxRows : kDecodeRows;
+    const uint32_t left = impl_->verifyBudget ? remaining : rowCap;
     // Without a draft, the anchor alone.
     depths[lane] = impl_->draftModel
-                       ? std::min({left, kDecodeRows, cutoff && cutoff->row ? cutoff->row + 1 : kDecodeRows}) - 1
+                       ? std::min({left, rowCap, cutoff && cutoff->row ? cutoff->row + 1 : rowCap}) - 1
                        : 0;
     proposals[lane] = impl_->proposeChain(entry, lane, policy, depths[lane]);
     curves[lane] = impl_->laneCurve(entry, proposals[lane], depths[lane]);
