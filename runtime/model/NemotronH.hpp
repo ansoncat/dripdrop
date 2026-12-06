@@ -178,6 +178,7 @@ struct NemotronHLayout final : QwenHybridLayout {
 inline constexpr NemotronHLayout kNemotronSuperLayout{[] {
   QwenHybridLayout family = NemotronHLayout{};
   family.nativeContextTokens = 1'048'576;
+  family.servedContextLimit = kMaximumServedContextTokens;
   family.experts = 512;
   family.expertsPerToken = 22;
   family.expertIntermediateSize = 2688;

@@ -27,6 +27,7 @@ from install import families, hub, models, upstream
 DENSE = families.named("Qwen3.8-27B")
 MOE = families.named("Qwen3.6-35B-A3B")
 FLASH_NEXT = families.named("Qwen3.8-Flash-Next")
+QWEN4 = families.named("Qwen4-35B-A3B")
 FLINT = families.named("Flint")
 INKLING = families.named("Inkling-2-Mini")
 BOLT = families.named("Nemotron-3.5-Bolt")
@@ -35,7 +36,7 @@ SUPER = families.named("Nemotron-3.5-Super")
 # from their GGUF, or the release's where it holds the keys of that one
 # (Inkling 2's); an MLX config.json of one is mlx-config.json. Bolt and
 # Super load from a GGUF only.
-GGUF_CONFIGS = (FLASH_NEXT, FLINT, INKLING, BOLT, SUPER)
+GGUF_CONFIGS = (FLASH_NEXT, QWEN4, FLINT, INKLING, BOLT, SUPER)
 MODEL = "mlx-community/Qwen3.8-27B-4bit"
 # An MLX config.json (of a GGUF_CONFIGS family, the one the installer derives
 # from its GGUF, beside its MLX mlx-config.json), a DFlash2 draft config and,
@@ -139,7 +140,10 @@ def tensor_table(family=MOE, tensors="gguf-tensors.json"):
     are unsloth/Qwen3.6-35B-A3B-GGUF's Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
     (revision a483e9e6cbd595906af30beda3187c2663a1118c), Qwen3.8-Flash-Next's
     the three parts of unsloth/Qwen3.8-Flash-Next-GGUF's UD-IQ3_XXS (revision
-    766911a6b7369840a91dbcd95f9f997acaab6cd6), Nemotron 3.5 Bolt's
+    766911a6b7369840a91dbcd95f9f997acaab6cd6), Qwen4-35B-A3B's the two parts of
+    unsloth/Qwen4-35B-A3B-GGUF's UD-Q4_K_M (revision
+    a1d33fca9a3f7cab8a959f600ff3afb9a02d3aa3), its MTP layer in the first and
+    its n-gram table in the second, Nemotron 3.5 Bolt's
     nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF's, Nemotron 3.5 Super's
     ggml-org's NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4.gguf, whose
     headers alone were read."""

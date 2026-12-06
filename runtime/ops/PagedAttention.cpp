@@ -32,7 +32,7 @@ uint32_t tileParts(uint32_t queryHeads, kv::Layout layout) {
 // kv_path_commit.metal): query heads over KV heads of a head dimension and
 // how they read the pages, and their kernels' name suffix, the path commits'
 // by KV heads, head dimension and the value order of the reader. The sparse
-// kernels read selected blocks of token-major values (Qwen3.8-Flash-Next's);
+// kernels read selected blocks of token-major values (the Qwen4 families');
 // the dense page loop reads every page of dimension-major ones. Each
 // geometry's kernels are compiled for:
 // - gated: projection rows that hold each query head's output gate after its
@@ -69,7 +69,8 @@ constexpr std::array kCompiledAttention{
     CompiledAttention{24, 4, 256, kv::Reads::EveryPage, true, true, false, 32, false, 0, "", ""},
     CompiledAttention{16, 2, 256, kv::Reads::EveryPage, true, true, false, 32, false, 0, "_kv2_g8", "_kv2_g8"},
     CompiledAttention{32, 2, 256, kv::Reads::EveryPage, true, true, false, 32, false, 0, "_kv2_g16", "_kv2_g8"},
-    CompiledAttention{24, 2, 256, kv::Reads::SelectedBlocks, true, true, false, 32, false, 0, "_kv2_g12", "_kv2_vt"},
+    CompiledAttention{24, 2, 256, kv::Reads::SelectedBlocks, true, true, false, 32, false, 0, "_kv2_g12_vt", "_kv2_vt"},
+    CompiledAttention{16, 2, 256, kv::Reads::SelectedBlocks, true, true, false, 32, false, 0, "_kv2_g8_vt", "_kv2_vt"},
     CompiledAttention{32, 4, 128, kv::Reads::EveryPage, false, true, true, 64, true, 512, "_kv4_g8_d128", "_kv4_d128"},
     // Nemotron-H's: ungated, no q/k norms, no sinks, every layer NoPE.
     CompiledAttention{32, 2, 128, kv::Reads::EveryPage, false, false, false, 0, true, 0, "_kv2_g16_d128", "_kv2_d128"},

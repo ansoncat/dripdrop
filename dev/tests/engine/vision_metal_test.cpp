@@ -1,10 +1,11 @@
 // The vision encoder's checks of what it reads, each buffer at its extent and
 // refused one element short: every weight of the tower when the encoder is
-// built, and an image's pixels and embedding rows when it encodes; and the
-// tower's blocks, refused one fewer or one more than its layout names. It
-// checks both towers the kernels compile, Qwen3.5's and RADIO's (prefix tokens,
-// a merger RMS weight, no patch or merger biases). The
-// test only encodes; every tensor is a view of one unwritten buffer.
+// built, and an image's pixels and embedding rows when it encodes; the
+// tower's blocks, refused one fewer or one more than its layout names; and
+// the pipelines a start prepares, which an image of any size encodes with.
+// It checks both towers the kernels compile, Qwen3.5's and RADIO's (prefix
+// tokens, a merger RMS weight, no patch or merger biases). The test only
+// encodes; every tensor is a view of one unwritten buffer.
 //
 // It also runs EVS (ops::VideoPruning) on three small tubelets with ties and
 // checks the span's rows against the processor's order computed here.
@@ -153,6 +154,23 @@ void run(metal::MetalBackend &backend, const ops::VisionLayout &layout, bool rad
                 [&](metal::CommandGraph &graph, const metal::MetalBuffer &view) {
                   encode(graph, model, pixels, view);
                 });
+
+  // Once a start prepared them (ImageEncoder::preparePipelines), an image
+  // creates no pipeline while serving: neither one of the fewest patches nor
+  // one of 64 x 64, whose projections take the other tiles (DenseLinear::add).
+  ops::ImageEncoder::preparePipelines(backend, model);
+  backend.beginServing();
+  for (const ops::ImageGrid grid : {kGrid, ops::ImageGrid{64, 64}}) {
+    const ops::Vision vision(backend, model, static_cast<uint32_t>(grid.patches()));
+    metal::CommandGraph graph;
+    vision.encode(graph, grid, test::sharedBuffer(backend, grid.pixelBytes(layout.patchSize)),
+                  test::sharedBuffer(backend, uint64_t{radio ? ops::Vision::embeddingRows(grid) : grid.mergedTokens()} *
+                                                  layout.outputHiddenSize * kBf16Bytes));
+    backend.preparePipelines(graph.dispatches());
+  }
+  test::require(!backend.pipelinesCreatedWhileServing(),
+                "an image created " + std::to_string(backend.pipelinesCreatedWhileServing()) +
+                    " pipelines the start did not prepare");
 }
 
 // Round to bf16, to nearest even, as Metal's bfloat conversion does.
@@ -254,7 +272,10 @@ int main(int argc, char **argv) {
     run(backend, ops::VisionLayout{.outputHiddenSize = model::Qwen3_8Layout{}.hiddenSize}, false);
     ops::VisionLayout radio = ops::kRadioVisionLayout;
     radio.outputHiddenSize = model::NemotronHLayout{}.hiddenSize;
-    run(backend, radio, true);
+    // A backend of its own: the Qwen tower's run began serving on the first,
+    // which would count RADIO's warmup as pipelines created while serving.
+    metal::MetalBackend radioBackend(argv[1]);
+    run(radioBackend, radio, true);
     pruning(backend, 7);
     pruning(backend, 11);
     pruning(backend, 7, true);

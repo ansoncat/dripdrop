@@ -21,6 +21,10 @@ LAUNCHER_ARGS = ["serve", "--model", "owner/repo"]
 PARSERS = ((api.parse_args, SERVER_ARGS), (launcher.parse_args, LAUNCHER_ARGS))
 
 
+# Looped-Qwen4-35B-A3B's adapter manifest (mlx/default_t3), as released.
+LOOP_ADAPTER = Path(__file__).resolve().parents[1] / "fixtures" / "loop-adapter"
+
+
 def values(flag, accepted, refused, repeatable=False):
     """Arguments that give `flag` each accepted value, with the value both
     parsers parse it to, and arguments that give it each refused value."""
@@ -34,8 +38,8 @@ def values(flag, accepted, refused, repeatable=False):
 
 
 # Up to the native window and past it, where the engine serves the context
-# with YaRN, to the 1010000 tokens Qwen validates; K is 1024 tokens and M a
-# million.
+# with YaRN, up to the most context any family serves (1048576, the runtime's
+# KV ceiling); K is 1024 tokens and M a million.
 ACCEPTED_CONTEXTS = {
     "auto": None,
     "100K": 102400,
@@ -47,9 +51,12 @@ ACCEPTED_CONTEXTS = {
     "1m": 1000000,
     "1000000": 1000000,
     "1010000": 1010000,
+    "987K": 1010688,
+    "1024K": 1048576,
+    "1048576": 1048576,
 }
-# Past 1010000 tokens (987K is 1010688), or no count of tokens.
-REFUSED_CONTEXTS = ("0", "-1", "1010001", "987K", "2M", "1.5M", "M", "bad")
+# Past 1048576 tokens (1025K is 1049600), or no count of tokens.
+REFUSED_CONTEXTS = ("0", "-1", "1048577", "1025K", "2M", "1.5M", "M", "bad")
 # Every shared option: accepted arguments with the value they parse to, and
 # refused arguments.
 OPTIONS = {
@@ -82,10 +89,12 @@ OPTIONS = {
         [["--announce-served-name"]],
     ),
     "--reasoning-effort": (
-        [([f"--reasoning-effort={effort}"], effort) for effort in REASONING_EFFORTS],
+        [([f"--reasoning-effort={effort}"], effort) for effort in REASONING_EFFORTS]
+        # Qwen4's template's and SGLang's name for none.
+        + [(["--reasoning-effort=off"], "none")],
         [
             ["--reasoning-effort="],
-            ["--reasoning-effort=off"],
+            ["--reasoning-effort=OFF"],
             ["--reasoning-effort=XHIGH"],
             # It leaves no request for a default effort to set.
             ["--reasoning-effort=none", "--default-reasoning-effort=low"],
@@ -93,7 +102,7 @@ OPTIONS = {
     ),
     "--default-reasoning-effort": values(
         "--default-reasoning-effort",
-        {effort: effort for effort in REASONING_EFFORTS},
+        {**{effort: effort for effort in REASONING_EFFORTS}, "off": "none"},
         ("", "turbo", "XHIGH"),
     ),
     "--thinking-token-budget": values(
@@ -111,6 +120,11 @@ OPTIONS = {
             "~/template.jinja": Path.home() / "template.jinja",
         },
         ("", " "),
+    ),
+    "--loop-adapter": values(
+        "--loop-adapter",
+        {str(LOOP_ADAPTER): LOOP_ADAPTER},
+        ("", str(LOOP_ADAPTER.parent)),
     ),
     "--weights": values(
         "--weights",
@@ -409,6 +423,12 @@ class ServeOptionsTests(unittest.TestCase):
                 "SPLASH_DEFAULT_REASONING_EFFORT",
                 "low",
                 "low",
+                "--default-reasoning-effort",
+            ),
+            (
+                "SPLASH_DEFAULT_REASONING_EFFORT",
+                "off",
+                "none",
                 "--default-reasoning-effort",
             ),
             ("SPLASH_THINKING_TOKEN_BUDGET", "4096", 4096, "--thinking-token-budget"),
