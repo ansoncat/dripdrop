@@ -752,7 +752,8 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
   if (slidingWindow != ExecutionLimits::draftContextTokens && slidingWindow != 1024)
     throw std::invalid_argument("draft config sliding_window is neither " +
                                 std::to_string(ExecutionLimits::draftContextTokens) + " nor 1024");
-  const bool attentionSinks = [draft[@"attention_sink_bias"] isEqual:@YES];
+  const bool attentionSinks =
+      stated(draft, @"attention_sink_bias") && requireBoolean(draft, @"attention_sink_bias", "draft config attention_sink_bias");
   // Its attention heads, a pair the kernels are built for (draftLayout
   // refuses another), and whether its block rows attend causally
   // (is_causal): RadixArk's Qwen4-35B-A3B draft's do, the incoai drafts'
@@ -761,6 +762,12 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
       .query = requireWhole(draft[@"num_attention_heads"], "draft config num_attention_heads"),
       .kv = requireWhole(draft[@"num_key_value_heads"], "draft config num_key_value_heads"),
       .causal = requireBoolean(draft, @"is_causal", "draft config is_causal")};
+  // The kernels' sinks reduce runs 32 query over 8 KV heads alone, and their
+  // 1024-position window sees the whole block (no causal variant).
+  if (attentionSinks && (heads.query != 32 || heads.kv != 8))
+    throw std::invalid_argument("draft config attention_sink_bias needs 32 query heads over 8 KV heads");
+  if (slidingWindow == 1024 && heads.causal)
+    throw std::invalid_argument("draft config sliding_window 1024 runs no causal attention");
   requireBooleans(draft, "draft config",
                   {{"attention_bias", false},
                    {"tie_word_embeddings", false}});

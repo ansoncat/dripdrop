@@ -4829,7 +4829,11 @@ WarmupStepResult Runtime::warmupPrefill(uint32_t rows) {
     // image created its tower's pipelines while serving. So each prefill
     // warmup of a model with vision also creates, encoding none, those an
     // image of any size encodes with.
-    if (impl_->model.descriptor.hasVision())
+    // The fork loads a tower's weights on demand (ModelFactory): released,
+    // they bind no memory a prepare may validate, so its first image still
+    // creates them (about 1 ms in all).
+    if (impl_->model.descriptor.hasVision() &&
+        !(impl_->model.visionImages && impl_->model.visionImages->released()))
       ops::ImageEncoder::preparePipelines(impl_->backend, impl_->model.vision.tensors);
     end(id);
   } catch (...) {
