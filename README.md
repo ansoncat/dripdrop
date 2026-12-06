@@ -410,6 +410,49 @@ trailed Super `UD-IQ3_XXS` on BFCL parallel (69% vs 81%, p = 0.0022) at the same
 ~53.5 GiB wired footprint. The maintainer runs Bolt's NVFP4 and Super's
 `UD-IQ3_XXS`.
 
+#### Choosing a quantization (December 2026)
+
+NVIDIA's 24 GB Bolt GGUF, called NVFP4 above, isn't NVFP4 throughout: its
+routed and shared experts are IQ2_XXS (2.06 bits per weight), recovered with
+quantization-aware distillation (QAD) from the BF16 model. Only the Mamba layers
+are NVFP4, and the embedding and output Q8_0. Decode reads every active
+expert's bytes, so it decodes faster than unsloth's larger quantizations.
+
+KL against unsloth's Q8_0 (experts streamed), teacher-forced on the 2,011
+assistant positions of three agentic shell conversations of 12,288 tokens in
+Bolt's chat template, on 1.7.5-nemotron.1 with BF16 activations and KV. Decode
+and wired memory come from a separate interleaved run with the default int8 KV,
+the median of nine prompts against the official GGUF:
+
+| Bolt GGUF | Size | KL mean | Top-1 | NLL (Q8_0: 1.4109) | Decode | Wired |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NVIDIA 24 GB | 22.0 GB | 0.065 | 89.7% | 1.4816 | 1.00× | 25.9 GiB |
+| unsloth UD-IQ2_XXS | 22.0 GB | 0.0525 | 91.0% | 1.4523 | | |
+| unsloth UD-IQ2_M | 24.6 GB | 0.042 | 91.6% | 1.4321 | | |
+| unsloth UD-Q2_K_XL | 28.8 GB | 0.026 | 94.4% | 1.4128 | 0.95× | 32.6 GiB |
+| unsloth UD-IQ3_XXS | 31.6 GB | 0.020 | 94.3% | 1.4126 | 0.92× | 36.3 GiB |
+| unsloth UD-Q3_K_XL | 39.0 GB | 0.0094 | 95.9% | 1.4099 | 0.87× | 43.6 GiB |
+| unsloth UD-Q4_K_XL | 50.2 GB | 0.0050 | 97.1% | 1.4125 | 0.81× | 52.4 GiB |
+
+- Splitting the same prefill at other points moved Q8_0's own logits by a KL
+  of 0.0018 on the positions it touched, so the ranking holds; Q3_K_XL and
+  Q4_K_XL are the closest pair.
+- The tasks didn't follow the KL. BFCL multi_turn_miss_param (20 questions,
+  thinking on) scored 10, 10, 9, 10 and 9 for the NVIDIA GGUF, Q2_K_XL,
+  IQ3_XXS, Q3_K_XL and Q4_K_XL, and every one scored 17 of 20 on irrelevance.
+  Simplified Chinese in Traditional Chinese answers (12 prompts, 3 times each)
+  was 5.69% for the NVIDIA GGUF and 5.14% for Q2_K_XL, inside the spread
+  between two runs of one GGUF (2.4–8.1%).
+- NVIDIA's model card puts the 24 GB GGUF 2–5 points under BF16 on most of its
+  benchmarks; 20-question spot checks can't resolve a gap that size.
+
+Super, unsloth `UD-Q3_K_XL` (about half the KL of `UD-IQ3_XXS` on unsloth's
+chart) against `UD-IQ3_XXS`, both streamed under `--max-memory 44G`: decode
+0.84× (median of six prompts), BFCL multi_turn_miss_param 10 against 14 of 20,
+irrelevance 18 against 17, Simplified Chinese 0.00% against 0.10%.
+
+The maintainer keeps Bolt's NVIDIA 24 GB GGUF and Super's `UD-IQ3_XXS`.
+
 Video, Bolt at 1 FPS and up to 128 frames, greedy, EVS pruning off (`0`)
 against the default `0.7`:
 

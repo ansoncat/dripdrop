@@ -141,4 +141,37 @@ SSD 專家串流 staging 上限壓在 320 MiB（Super 1,296 → 319 MiB；Super 
 - Super 官方 NVFP4 在修正後（`1.7.4-nemotron.1`）實測：專家常駐 52%（decode 命中 83%），decode 13–22 tok/s，約是串流
   `UD-IQ3_XXS` 的 0.36–0.50×。
 
+### 量化版選擇：KL 與抽測（2026-12）
+
+Bolt 官方 24 GB 檔（上文稱 NVFP4）其實不是全 NVFP4：routed 與 shared 專家都是 IQ2_XXS（2.06 bpw），
+以 BF16 模型為 teacher 做量化感知蒸餾（QAD）回補；只有 Mamba 層是 NVFP4，embedding／output 是 Q8_0。
+decode 要讀每個啟用專家的位元組，所以它比 unsloth 較大的量化版快。
+
+對 unsloth Q8_0（專家串流）的 teacher-forced KL：三段 agentic shell 對話（各 12,288 token，Bolt 自己的
+chat template）中 2,011 個 assistant 位置，`1.7.5-nemotron.1`，activation 與 KV 都是 BF16。decode 與 wired
+另跑同場次交錯（KV 為預設 int8），九題中位、對官方檔：
+
+| Bolt GGUF | 大小 | KL 平均 | top-1 | NLL（Q8_0 1.4109） | decode | wired |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NVIDIA 24 GB | 22.0 GB | 0.065 | 89.7% | 1.4816 | 1.00× | 25.9 GiB |
+| unsloth UD-IQ2_XXS | 22.0 GB | 0.0525 | 91.0% | 1.4523 | | |
+| unsloth UD-IQ2_M | 24.6 GB | 0.042 | 91.6% | 1.4321 | | |
+| unsloth UD-Q2_K_XL | 28.8 GB | 0.026 | 94.4% | 1.4128 | 0.95× | 32.6 GiB |
+| unsloth UD-IQ3_XXS | 31.6 GB | 0.020 | 94.3% | 1.4126 | 0.92× | 36.3 GiB |
+| unsloth UD-Q3_K_XL | 39.0 GB | 0.0094 | 95.9% | 1.4099 | 0.87× | 43.6 GiB |
+| unsloth UD-Q4_K_XL | 50.2 GB | 0.0050 | 97.1% | 1.4125 | 0.81× | 52.4 GiB |
+
+- 同一段 prefill 換切點，Q8_0 自己的 logits 在受影響的位置上 KL 動了 0.0018，所以排序可信；Q3_K_XL 和
+  Q4_K_XL 之間最接近。
+- 任務沒有跟著 KL 走：BFCL multi_turn_miss_param（20 題、thinking 開）官方／Q2_K_XL／IQ3_XXS／Q3_K_XL／
+  Q4_K_XL 為 10／10／9／10／9，irrelevance 全部 17／20。繁中回答裡的簡體字（12 題各 3 次）官方 5.69%、
+  Q2_K_XL 5.14%，落在同一顆兩輪之間的差距內（2.4–8.1%）。
+- NVIDIA 的 model card 顯示 24 GB 檔在多數項目比 BF16 低 2–5 分；20 題級的抽測分辨不出這麼小的差距。
+
+Super：unsloth `UD-Q3_K_XL`（unsloth 的圖上 KL 約是 `UD-IQ3_XXS` 的一半）對 `UD-IQ3_XXS`，兩邊都在
+`--max-memory 44G` 下串流：decode 0.84×（六題中位），BFCL multi_turn_miss_param 10 對 14／20，
+irrelevance 18 對 17，簡體字 0.00% 對 0.10%。
+
+維護者維持 Bolt 官方 24 GB 檔與 Super `UD-IQ3_XXS`。
+
 其他數字（Super、expert 串流、各量化版）見 [README 的 Performance 段](README.md#nemotron-35-on-this-fork)。
