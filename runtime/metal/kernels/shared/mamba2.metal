@@ -464,26 +464,32 @@ inline void mamba2_prefill_scan(device const bfloat *packed, device const bfloat
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint t = 0; t < count; ++t) {
       const float decay = gates[t], dt = gates[Block + t];
-      threadgroup const float *b = b_block + t * N + lane * 4;
-      threadgroup const float *c = c_block + t * N + lane * 4;
+      const float4 bv = *((threadgroup const float4 *)(b_block + t * N + lane * 4));
+      const float4 cv = *((threadgroup const float4 *)(c_block + t * N + lane * 4));
       float result[R];
+      float x_val[R];
       for (uint r = 0; r < R; ++r) {
-        const float x_dt = x_block[t * TgRows + r * kMamba2Simdgroups + simd_group] * dt;
+        x_val[r] = x_block[t * TgRows + r * kMamba2Simdgroups + simd_group];
+        const float x_dt = x_val[r] * dt;
         result[r] = 0.0f;
         for (uint i = 0; i < 4; ++i) {
-          state[r][i] = state[r][i] * decay + b[i] * x_dt;
-          result[r] += state[r][i] * c[i];
+          state[r][i] = state[r][i] * decay + bv[i] * x_dt;
+          result[r] += state[r][i] * cv[i];
         }
         result[r] = simd_sum(result[r]);
       }
+      simdgroup_barrier(mem_flags::mem_threadgroup);
       if (lane == 0) {
-        for (uint r = 0; r < R; ++r) {
-          const uint column = head * P + row_base + r * kMamba2Simdgroups + simd_group;
-          const float z = float(packed[ulong(start + t) * PackedWidth + ZOffset + column]);
-          const float out = result[r] + x_block[t * TgRows + r * kMamba2Simdgroups + simd_group] * skip;
-          y[ulong(start + t) * XWidth + column] = out * (z / (1.0f + precise::exp(-z)));
-        }
+        for (uint r = 0; r < R; ++r)
+          x_block[t * TgRows + r * kMamba2Simdgroups + simd_group] = result[r] + x_val[r] * skip;
       }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint e = thread_index; e < count * TgRows; e += 256) {
+      const uint t = e / TgRows, row_in_tg = e % TgRows;
+      const uint column = head * P + row_base + row_in_tg;
+      const float z = float(packed[ulong(start + t) * PackedWidth + ZOffset + column]);
+      y[ulong(start + t) * XWidth + column] = x_block[e] * (z / (1.0f + precise::exp(-z)));
     }
   }
   for (uint r = 0; r < R; ++r)
@@ -516,7 +522,8 @@ inline void mamba2_prefill_scan(device const bfloat *packed, device const bfloat
                    uint group [[threadgroup_position_in_grid]], uint groups [[threadgroups_per_grid]],            \
                    uint thread_index [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],    \
                    uint simd_group [[simdgroup_index_in_threadgroup]]) {                                          \
-    threadgroup float b_block[Mamba2ScanBlock * N], c_block[Mamba2ScanBlock * N];                               \
+    alignas(16) threadgroup float b_block[Mamba2ScanBlock * N];                                                 \
+    alignas(16) threadgroup float c_block[Mamba2ScanBlock * N];                                                 \
     threadgroup float x_block[Mamba2ScanBlock * kMamba2Simdgroups * R], gates[2 * Mamba2ScanBlock];              \
     mamba2_prefill_scan<Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, R>(                       \
         packed, conv_state_in, conv_state_out, state_in, state_out, inputs, d, y, params.rows, group,           \
