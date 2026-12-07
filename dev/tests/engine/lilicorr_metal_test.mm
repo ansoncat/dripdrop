@@ -19,6 +19,8 @@
 #include "metal/abi/QuantFormat.h"
 #include "metal/abi/Sampling.h"
 #include "metal/abi/VerifyTree.h"
+#include "model/DFlashDraft.hpp"
+#include "ops/ExecutionPlans.hpp"
 #include "ops/LiLiCorr.hpp"
 
 #import <Foundation/Foundation.h>
@@ -367,7 +369,7 @@ LaneReference reference(const LiLiCorrWeights &w, const EmbeddingWeights &embedd
 // Everything one selection binds.
 struct Fixture final {
   Fixture(MetalBackend &backend, uint32_t lanes, uint64_t seed)
-      : lanes(lanes), random(seed), linear(backend.capabilities(), Int8Activations::Off, StepKind::Prefill), selector(kVocabulary) {
+      : lanes(lanes), random(seed), linear(backend.capabilities(), Int8Activations::Off, StepKind::Decode), selector(kVocabulary) {
     Weights weights(backend, seed * 31 + 7);
     w = weights.lilicorr();
     embedding = EmbeddingWeights(kVocabulary, kHidden,
@@ -535,6 +537,54 @@ void invalidRequests(MetalBackend &backend) {
   require(graph.empty(), "a hidden width of 300 encoded a dispatch");
 }
 
+// Regression: DFlashDraft::addSelection must use draftDecodeLinear() (Decode +
+// Int8Activations::Off), so B2 (112 rows <= 128) keeps the BF16 decode tile
+// even when the target enables int8 activations, instead of falling into
+// GgufPrefill / GgufPrefillInt8.
+void selectionDecodePlan(MetalBackend &backend) {
+  Fixture f(backend, 2, 0x2b2);
+  const auto af4 = [&](uint32_t n, uint32_t k) {
+    const MetalBuffer dummy = zeroed(backend, uint64_t{n} * k);
+    return Projection(n, k, BlockWeights{{QuantizedSegment::planes(GGUF_FMT_AF4G64, n, k, dummy, dummy, dummy)}});
+  };
+  LiLiCorrWeights w = f.w;
+  w.tokenProjection = af4(kWidth, kHidden);
+  w.passProjection = af4(kWidth, kHidden);
+  w.contextProjection = af4(kWidth, kHidden);
+  w.featureDown = af4(kWidth, kWidth);
+  w.factorProjection = af4(kWidth, 3 * kWidth);
+  w.outHead = af4(kWidth, kWidth);
+  w.inHead = af4(kWidth, kWidth);
+  w.anchorOutHead = af4(kWidth, kWidth);
+  for (LiLiCorrLayerWeights &layer : w.layers) {
+    layer.inProjection = af4(3 * kWidth, kWidth);
+    layer.outProjection = af4(kWidth, kWidth);
+    layer.upProjection = af4(SPLASH_LILICORR_MLP, kWidth);
+    layer.downProjection = af4(kWidth, SPLASH_LILICORR_MLP);
+  }
+  const std::array<uint32_t, 1> targetLayers{0};
+  splash::model::DFlashDraftWeights dw;
+  dw.layout = splash::model::draftLayout(kHidden, kVocabulary, 1, 64, 10000.0F, targetLayers);
+  dw.layout.lilicorr = true;
+  dw.lilicorr = std::move(w);
+  const Projection head = af4(kVocabulary, kHidden);
+  const ExecutionPlans operators(backend.capabilities(), Int8Activations::On);
+  const splash::model::DFlashDraft draft(dw, backend, operators, head, {}, {.tokens = kVocabulary}, {});
+  CommandGraph graph;
+  splash::model::DFlashDraftStep step{};
+  step.lanes = f.trees;
+  draft.addSelection(graph, f.buffers, step, f.finalHidden, &f.embedding, f.anchorRows);
+  bool sawDecodeTile = false;
+  for (const splash::metal::ComputeDispatch &d : graph.dispatches()) {
+    require(d.pipelineName.find("prefill") == std::string::npos && d.pipelineName.find("int8") == std::string::npos,
+            "B2 LiLiCorr selection fell into prefill/int8 pipeline: " + d.pipelineName);
+    if (d.pipelineName.rfind("gguf_matrix", 0) == 0 || d.pipelineName.rfind("gguf_staged", 0) == 0 ||
+        d.pipelineName.rfind("gguf_register", 0) == 0)
+      sawDecodeTile = true;
+  }
+  require(sawDecodeTile, "B2 LiLiCorr selection encoded no quantized decode tile");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -542,9 +592,11 @@ int main(int argc, char **argv) {
     if (argc != 2) throw std::invalid_argument("usage: lilicorr METALLIB");
     MetalBackend backend(argv[1]);
     invalidRequests(backend);
+    selectionDecodePlan(backend);
     // The fewest and most shards a row's top-16 takes (DraftSelector::shards).
     for (const uint32_t shards : {2u, 8u, kMostShards}) {
       runCase(backend, 1, shards);
+      runCase(backend, 2, shards);
       runCase(backend, kLanes, shards);
     }
     std::cout << "lilicorr_metal_test: PASS\n";

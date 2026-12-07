@@ -202,7 +202,7 @@ void DFlashDraft::addSelection(metal::CommandGraph &graph, const ops::DraftSelec
                                std::span<const metal::MetalBuffer> anchorRows) const {
   if (weights_.lilicorr) {
     if (!tokenEmbedding) throw std::invalid_argument("a LiLiCorr draft's selection reads the target's token table");
-    ops::LiLiCorr::add(graph, operators_.linear(), selector_, buffers, *weights_.lilicorr, *lilicorr_,
+    ops::LiLiCorr::add(graph, operators_.draftDecodeLinear(), selector_, buffers, *weights_.lilicorr, *lilicorr_,
                        {finalHidden, *tokenEmbedding, anchorRows}, step.vocabulary, step.lanes,
                        weights_.layout.hiddenSize, head(step.vocabulary).outputSize,
                        operators_.draftSelectorShards(static_cast<uint32_t>(step.lanes.size())));
@@ -474,7 +474,7 @@ namespace {
 ops::LinearScratchSize liLiCorrLinear(const ops::LiLiCorrWeights &weights, const ops::ExecutionPlans &operators) {
   ops::LinearScratchSize size;
   for (const ops::Projection *p : weights.projections())
-    size.include(operators.linear().scratchSize(p->shape(), ops::LiLiCorr::maximumRows()));
+    size.include(operators.draftDecodeLinear().scratchSize(p->shape(), ops::LiLiCorr::maximumRows()));
   return size;
 }
 
