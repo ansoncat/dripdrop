@@ -143,12 +143,16 @@ void requireDeepSeek41Layout(const DeepSeek41Layout &layout) {
 
 DeepSeek41EngramTables deepSeek41EngramTables(const GgufFile &target, const DeepSeek41Layout &layout) {
   const DeepSeek41Dimensions &d = layout.deepseek;
-  DeepSeek41EngramTables result{.table = {.name = "engram", .rowBytes = d.engramHeadDimension / 32 * 18},
-                                .format = GGUF_FMT_IQ4NL};
   const GgufTensor &table = target.require("per_layer_token_embd.weight");
-  if (table.type != ggml::kIQ4_NL || table.columns() != d.engramHeadDimension ||
-      table.bytes != table.rows() * result.table.rowBytes)
-    throw WeightStoreError("the Engram's tables are no IQ4_NL rows of the Engram's head width");
+  const uint32_t format = gguf_format_of(table.type);
+  const uint64_t rowBytes = (format >= GGUF_FMT_COUNT || quant_loader_format(format))
+                                ? 0
+                                : quant_stored_row_bytes(format, d.engramHeadDimension);
+  if (!rowBytes || rowBytes > UINT32_MAX || table.columns() != d.engramHeadDimension ||
+      table.bytes != table.rows() * rowBytes)
+    throw WeightStoreError("the Engram's tables have an unsupported format or shape for the Engram's head width");
+  DeepSeek41EngramTables result{.table = {.name = "engram", .rowBytes = static_cast<uint32_t>(rowBytes)},
+                                .format = format};
   result.file = table.file;
   result.table.offset = target.source(table.file).dataOffset() + table.offset;
   result.table.rows = table.rows();
