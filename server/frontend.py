@@ -30,6 +30,7 @@ from .documents import render_files
 from .errors import (
     APIError,
     ContextLengthError,
+    FrameSizeError,
     RequestValidationError,
     field_error,
     remaining_request_time,
@@ -220,6 +221,7 @@ class Frontend:
         default_thinking_token_budget=None,
         sampling_defaults=None,
         control_vector_key=None,
+        strict_thinking=False,
     ):
         # What the engine serves, from its Ready (backend.runtime.capabilities):
         # the context follows the latest engine (max_context); its lanes are
@@ -278,6 +280,9 @@ class Frontend:
         # The engine's --control-vector as control_vector_key gives it; None
         # without one.
         self.control_vector_key = control_vector_key
+        # Whether a thinking request's thinking ends only at its close, never
+        # at a stop token (--strict-thinking).
+        self.strict_thinking = strict_thinking
         # The served family's published sampling, by field: what a request
         # gets for each of these it leaves out. Each is a value a request may
         # send, so a request that leaves it out is never refused for it.
@@ -481,7 +486,7 @@ class Frontend:
             + 4 * wire.MAX_THINKING_END_TOKENS
         )
         if frame_bytes > wire.MAX_FRAME_PAYLOAD_BYTES:
-            raise APIError(400, "images exceed the request size limit")
+            raise FrameSizeError()
 
     def _video_source(self, source):
         """The template `source` with each video placeholder it writes as
@@ -911,7 +916,11 @@ class Frontend:
             template_kwargs.pop("reasoning_effort", None)
         template_effort = template_kwargs.get("reasoning_effort")
         messages, system_tools, later = _declarations(
-            normalize_messages(body.get("messages"), vision=self.vision)
+            normalize_messages(
+                body.get("messages"),
+                vision=self.vision,
+                frames_text_parts=self.chat_templates.frames_text_parts,
+            )
         )
         # Every declaration's tools share one name space, tool_choice and
         # grammar with the top-level ones.
@@ -1196,6 +1205,15 @@ class Frontend:
                 else "max_tokens"
             )
         max_new = self._output_budget(requested, prompt_tokens, output_field)
+        # Output a grammar ends, or that ignores its stop tokens, thinks as
+        # the model does.
+        if (
+            self.strict_thinking
+            and thinking
+            and constraint is None
+            and not options.ignore_eos
+        ):
+            flags |= wire.RequestFlag.STRICT_THINKING
         return self._generation_job(
             options,
             prompt_tokens,

@@ -674,7 +674,6 @@ class LauncherTests(unittest.TestCase):
             "--draft-revision",
             "--mmproj",
             "--chat-template-file",
-            "--loop-adapter",
             "--reasoning-effort",
             # CLI-only video options, which the desktop app does not offer.
             "--video-fps",

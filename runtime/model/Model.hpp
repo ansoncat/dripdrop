@@ -63,12 +63,20 @@ enum RequestFlag : uint32_t {
   // Never select the model's stop tokens, so generation runs to its output
   // limit. Only unconstrained generation can carry it.
   RequestIgnoreEndOfSequence = 1U << 0,
+  // While its thinking is open, never select the model's stop tokens: the
+  // thinking ends only at its thinking budget's close or alsoEnds. A step
+  // whose path selects either retains none of its rows past it, so no row
+  // selected without the stop tokens after the thinking ended is kept. Only
+  // unconstrained generation with a thinking budget can carry it (the native
+  // protocol's bit 1 is kReturnProgressFlag).
+  RequestStrictThinking = 1U << 2,
   // Leave the target's control vector (ControlVector) out of the request's
-  // rows. Bit 1 is the frame's own (engine::kReturnProgressFlag).
-  RequestSkipControlVector = 1U << 2,
+  // rows. A fork bit, high so upstream's next bits stay free.
+  RequestSkipControlVector = 1U << 24,
 };
 
-inline constexpr uint32_t kRequestFlagBits = RequestIgnoreEndOfSequence | RequestSkipControlVector;
+inline constexpr uint32_t kRequestFlagBits =
+    RequestIgnoreEndOfSequence | RequestStrictThinking | RequestSkipControlVector;
 
 namespace model {
 // --control-vector: the controlvector GGUF whose direction.N a Flash-Next
