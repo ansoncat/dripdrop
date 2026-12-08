@@ -86,10 +86,12 @@ struct LatentAttentionKeysParams {
   // the ones it verifies) has no keys.
   uint32_t limited;
   uint32_t lane;
+  // Minimum window key position (CED replay floor; 0 = unbounded).
+  uint32_t floor;
 };
 
-static_assert(sizeof(LatentAttentionKeysParams) == 40,
-              "latent attention key list parameters are 40 bytes on both sides");
+static_assert(sizeof(LatentAttentionKeysParams) == 44,
+              "latent attention key list parameters are 44 bytes on both sides");
 
 // A sequence's ring of its window's last latents after a step
 // (latent_ring_update): each slot s of `ring` holds the latent of the last

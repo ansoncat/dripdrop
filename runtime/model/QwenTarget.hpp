@@ -340,6 +340,9 @@ struct QwenTargetPrefillChunk final {
   std::span<const QwenTargetPrefillSequence> sequences;
   uint32_t rows = 0;
   const QwenTargetDecodeBuffers *decode = nullptr;
+  bool cedStateOnly = false;
+  bool cedCanTrim = false;
+  uint32_t cedWindowFloor = 0;
 };
 
 // The layers [first, end) of a prefill command one of its passes runs
@@ -551,6 +554,7 @@ public:
   // (RuntimeInstrumentation::lastTableRows); none for a target that reads no
   // table.
   [[nodiscard]] virtual std::vector<uint32_t> verifyTableRows(const ops::LaneRows &rows) const;
+  [[nodiscard]] virtual bool cedPrefillEnabled() const noexcept { return false; }
 
 protected:
   QwenTarget(const QwenTargetWeightsBase &weights, const QwenTargetGeometry &geometry, metal::MetalBackend &backend,

@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -70,6 +72,8 @@ struct DeepSeek41Target::Rows {
   // A decode step's row count of each lane (a uint32 per lane), past which
   // its rows attend nothing; none for a prefill's.
   metal::MetalBuffer verifyRows;
+  // Minimum window key position (CED replay floor; 0 = unbounded).
+  uint32_t floor = 0;
 };
 
 // A step's scratch: what lives across a chunk's layers, its own; a layer's
@@ -220,6 +224,14 @@ DeepSeek41Target::DeepSeek41Target(const DeepSeek41Weights &weights, const QwenT
     }
   if (sources_.size() != geometry_.kvLayout.attentionLayers)
     throw std::invalid_argument("DeepSeek-V4.1 KV sources do not match its pages");
+  if (const char *ced = std::getenv("SPLASH_DS41_CED"); ced && ced[0] == '1' && ced[1] == '\0' && !sources_.empty() &&
+      ratioOf(static_cast<uint32_t>(sources_.size() - 1)) == 1) {
+    const uint32_t split = sources_.back();
+    bool capturesAbove = true;
+    for (uint32_t i = 0; i < geometry_.captureLayerCount; ++i)
+      if (geometry_.captureLayerValues[i] < split) capturesAbove = false;
+    if (split > 0 && split < layout.layers && (d_.engramLayers >> split) == 0 && capturesAbove) cedSplit_ = split;
+  }
   const auto allocate = [&](uint64_t &total) {
     return [&](uint64_t bytes, const char *label) {
       total += std::max<uint64_t>(bytes, 16);
@@ -440,7 +452,7 @@ void DeepSeek41Target::addAttention(metal::CommandGraph &graph, const Scratch &s
                                     bool decode, uint32_t index, std::span<const Rows> sequences,
                                     uint32_t rows, const metal::MetalBuffer &normalized,
                                     const metal::MetalBuffer &previousMixes,
-                                    std::span<const SplashKvLayer> kvLayers) const {
+                                    std::span<const SplashKvLayer> kvLayers, bool runCompressor) const {
   const DeepSeek41Layout &layout = weights_.layout;
   const DeepSeek41LayerWeights &layer = weights_.layers[index];
   const bool compressed = DeepSeek41Dimensions::has(d_.compressedLayers, index);
@@ -460,7 +472,7 @@ void DeepSeek41Target::addAttention(metal::CommandGraph &graph, const Scratch &s
   project(graph, normalized, layer.kv, s.latentsRaw, rows, linear);
   ops::LatentRotation::add(graph, s.latentsRaw, false, layer.kvNorm.buffer, freqs, s.positions, latents,
                            {1, kLatent, pairs, false, ops::LatentRounding::Fp8, true, d_.normEpsilon}, rows);
-  if (layer.compressor)
+  if (runCompressor && layer.compressor)
     for (const Rows &sequence : sequences) addSourceGroups(graph, s, index, sequence, normalized, kvLayers);
   const uint32_t tile = decode ? rows : kLayerTile;
   const float scale = 1.0F / std::sqrt(float(kLatent));
@@ -490,7 +502,8 @@ void DeepSeek41Target::addAttention(metal::CommandGraph &graph, const Scratch &s
       ops::LatentAttention::addKeys(
           graph, rowPositions, groups ? rowsOf<uint32_t>(s.selected, first, count, topK) : rowPositions, keyIndices,
           keyCounts,
-          {window, window, sequence.committed, groups ? ratioOf(source) : 0, sequence.verifyRows, sequence.lane},
+          {window, window, sequence.committed, groups ? ratioOf(source) : 0, sequence.verifyRows, sequence.lane,
+           sequence.floor},
           selectedStride, keyStride,
           count);
       ops::LatentAttention::add(
@@ -622,51 +635,174 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addPrefill(metal::CommandGraph
   if (begins) readAhead(chunks);
   std::vector<ops::MoeLoadPart> parts;
   for (uint32_t c = 0; c < chunks.size(); ++c) parts.push_back({&ffn[c], &plans[c]});
-  for (uint32_t index = layers.first; index < layers.end; ++index) {
-    const DeepSeek41LayerWeights &layer = weights_.layers[index];
+  const bool cedActive = cedSplit_ != UINT32_MAX;
+  const bool cedLog = cedActive && std::getenv("SPLASH_DS41_CED_LOG") != nullptr &&
+                      std::getenv("SPLASH_DS41_CED_LOG")[0] == '1';
+  const bool cedAllStateOnly =
+      cedActive &&
+      std::all_of(chunks.begin(), chunks.end(), [](const QwenTargetPrefillChunk &ch) { return ch.cedStateOnly; });
+  std::vector<Scratch> activeScratch(prefill_.begin(), prefill_.begin() + chunks.size());
+  std::vector<std::vector<QwenTargetStateCapture>> adjustedCaptures(chunks.size());
+  std::vector<uint32_t> chunkRows(chunks.size()), tailOffsets(chunks.size(), 0);
+  std::vector<bool> skipChunk(chunks.size(), false);
+  for (uint32_t c = 0; c < chunks.size(); ++c) chunkRows[c] = chunks[c].rows;
+  uint32_t firstActive = 0;
+  const auto applyCedTailPlan = [&]() {
+    const uint32_t window = layout.slidingWindow;
+    parts.clear();
+    firstActive = UINT32_MAX;
     for (uint32_t c = 0; c < chunks.size(); ++c) {
       const QwenTargetPrefillChunk &chunk = chunks[c];
-      const Scratch &s = prefill_[c];
+      if (chunk.cedCanTrim && chunk.sequences.size() == 1) {
+        const QwenTargetPrefillSequence &seq = chunk.sequences[0];
+        bool shadowed = false;
+        const bool hasDraftCaptures = geometry_.captureLayerCount != 0 && seq.captureCount != 0;
+        if (!hasDraftCaptures && seq.stateCaptures.empty() && seq.endCodes.empty()) {
+          for (uint32_t c2 = c + 1; c2 < chunks.size(); ++c2) {
+            if (!chunks[c2].cedCanTrim) break;
+            if (chunks[c2].sequences.size() == 1 && chunks[c2].sequences[0].lane == seq.lane &&
+                chunks[c2].rows >= window) {
+              shadowed = true;
+              break;
+            }
+          }
+        }
+        if (shadowed) {
+          skipChunk[c] = true;
+          chunkRows[c] = 0;
+          continue;
+        }
+        Rows &r = sequences[c][0];
+        r.floor = chunk.cedWindowFloor;
+        uint32_t keepStart = chunk.rows;
+        if (chunk.cedWindowFloor > r.committed)
+          keepStart = std::min(keepStart, chunk.cedWindowFloor - r.committed);
+        else
+          keepStart = 0;
+        if (geometry_.captureLayerCount != 0)
+          for (uint32_t i = 0; i < seq.captureCount; ++i)
+            keepStart = std::min(keepStart, seq.captures[i].sourceStart);
+        keepStart = std::min(keepStart, chunk.rows > window ? chunk.rows - window : 0u);
+        if (keepStart > 0 && keepStart < chunk.rows) {
+          const uint32_t off = keepStart, keepRows = chunk.rows - off;
+          tailOffsets[c] = off;
+          chunkRows[c] = keepRows;
+          Scratch &ts = activeScratch[c];
+          ts.streams = rowsOf<float>(ts.streams, off, keepRows, MHC_STREAMS * layout.hiddenSize);
+          ts.ffnMixes = rowsOf<float>(ts.ffnMixes, off, keepRows, MHC_MIXES);
+          ts.positions = rowsOf<uint32_t>(ts.positions, off, keepRows, 1);
+          r.rowBegin = 0;
+          r.rows = keepRows;
+          r.committed += off;
+          if (!r.captures.empty()) {
+            adjustedCaptures[c].assign(r.captures.begin(), r.captures.end());
+            for (QwenTargetStateCapture &cap : adjustedCaptures[c]) cap.row -= off;
+            r.captures = adjustedCaptures[c];
+          }
+          plans[c] = operators_.moe(moeShape_, geometry_.moeRouterFormat, keepRows);
+        }
+      }
+      if (firstActive == UINT32_MAX) firstActive = c;
+      parts.push_back({&ffn[c], &plans[c]});
+    }
+  };
+  const auto stateOnlyOutputs = [&]() {
+    std::vector<metal::MetalBuffer> stateOutputs;
+    if (layers.end != layout.layers) return stateOutputs;
+    stateOutputs.reserve(chunks.size());
+    for (uint32_t c = 0; c < chunks.size(); ++c) stateOutputs.push_back(chunks[c].buffers.normalized);
+    return stateOutputs;
+  };
+  if (cedActive && layers.first > cedSplit_) {
+    if (cedAllStateOnly) {
+      ops::RowCopy::add(graph, chunks[0].buffers.normalized, {0, 1, 0}, chunks[0].buffers.hidden[1], {0, 1, 0}, 1, 1);
+      return stateOnlyOutputs();
+    }
+    applyCedTailPlan();
+  }
+  for (uint32_t index = layers.first; index < layers.end; ++index) {
+    if (cedActive && index == cedSplit_) {
+      const DeepSeek41LayerWeights &splitLayer = weights_.layers[cedSplit_];
+      for (uint32_t c = 0; c < chunks.size(); ++c) {
+        const Scratch &s = prefill_[c];
+        ops::ManifoldHyperConnection::addPreNorm(graph, s.streams, s.ffnMixes, splitLayer.attentionNorm.buffer,
+                                                 chunks[c].buffers.normalized, mhc_, chunks[c].rows);
+        for (const Rows &sequence : sequences[c])
+          addSourceGroups(graph, s, cedSplit_, sequence, chunks[c].buffers.normalized, kvLayers);
+      }
+      if (cedAllStateOnly) {
+        if (cedLog) {
+          uint32_t totalRows = 0;
+          for (const QwenTargetPrefillChunk &ch : chunks) totalRows += ch.rows;
+          std::fprintf(stderr, "[ds41-ced] state-only: %u chunks, %u rows (pass %u..%u, skip L%u..%u)\n",
+                       static_cast<uint32_t>(chunks.size()), totalRows, layers.first, layers.end, cedSplit_,
+                       layout.layers - 1);
+        }
+        return stateOnlyOutputs();
+      }
+      applyCedTailPlan();
+      if (cedLog) {
+        uint32_t origTotal = 0, decTotal = 0;
+        for (uint32_t c = 0; c < chunks.size(); ++c) {
+          origTotal += chunks[c].rows;
+          decTotal += chunkRows[c];
+        }
+        std::fprintf(stderr, "[ds41-ced] replay: %u/%u rows into L%u..%u (%u chunks, pass %u..%u, floor=%u)\n",
+                     decTotal, origTotal, cedSplit_, layout.layers - 1, static_cast<uint32_t>(chunks.size()),
+                     layers.first, layers.end, chunks.back().cedWindowFloor);
+      }
+    }
+    const DeepSeek41LayerWeights &layer = weights_.layers[index];
+    const bool runCompressor = !(cedActive && index == cedSplit_);
+    for (uint32_t c = 0; c < chunks.size(); ++c) {
+      if (skipChunk[c]) continue;
+      const QwenTargetPrefillChunk &chunk = chunks[c];
+      const Scratch &s = activeScratch[c];
+      const uint32_t rows = chunkRows[c];
       if (layer.engram)
-        addEngram(graph, s, chunk.buffers.linearScratch, false, index, chunk.rows,
-                  engramLayers * chunk.rows * perToken);
+        addEngram(graph, s, chunk.buffers.linearScratch, false, index, rows, engramLayers * rows * perToken);
       if (const auto slot = geometry_.captureSlot(index))
         for (const QwenTargetPrefillSequence &sequence : chunk.sequences)
           for (uint32_t i = 0; i < sequence.captureCount; ++i) {
             const QwenTargetPrefillCapture &capture = sequence.captures[i];
             addStreamCapture(graph,
-                             rowsOf<float>(s.streams, capture.sourceStart, capture.rows,
+                             rowsOf<float>(s.streams, capture.sourceStart - tailOffsets[c], capture.rows,
                                            MHC_STREAMS * layout.hiddenSize),
                              *slot, chunk.buffers.captured, capture.destinationStart, capture.rows);
           }
-      addAttention(graph, s, chunk.buffers.linearScratch, false, index, sequences[c], chunk.rows,
-                   chunk.buffers.normalized, index ? s.ffnMixes : firstMixes_, kvLayers);
+      addAttention(graph, s, chunk.buffers.linearScratch, false, index, sequences[c], rows, chunk.buffers.normalized,
+                   index ? s.ffnMixes : firstMixes_, kvLayers, runCompressor);
       ops::ManifoldHyperConnection::addMix(graph, s.streams, layer.ffnMix.fn, layer.ffnMix.scale, layer.ffnMix.base,
-                                           s.mixChunks, s.ffnMixes, mhc_, chunk.rows);
+                                           s.mixChunks, s.ffnMixes, mhc_, rows);
       ops::ManifoldHyperConnection::addPreNorm(graph, s.streams, s.attentionMixes, layer.ffnNorm.buffer,
-                                               chunk.buffers.normalized, mhc_, chunk.rows);
+                                               chunk.buffers.normalized, mhc_, rows);
       ops::MoE::addRouting(graph, ffn[c], layer.ffn, plans[c]);
     }
     // A streamed block's load of the union of the chunks' experts, the first
     // chunk's passes over those resident before it running beside it, each
     // later chunk's after the chunk before it's (QwenTarget::addPrefillLayers).
     const bool streams = layer.ffn.stream != nullptr;
-    if (streams)
+    if (streams && !parts.empty())
       layer.ffn.stream->addLoad(graph, parts, layer.ffn.streamBlock,
-                                [&] { ops::MoE::addResident(graph, ffn[0], layer.ffn, plans[0]); });
+                                [&] { ops::MoE::addResident(graph, ffn[firstActive], layer.ffn, plans[firstActive]); });
     for (uint32_t c = 0; c < chunks.size(); ++c) {
-      const Scratch &s = prefill_[c];
-      if (streams && c) ops::MoE::addResident(graph, ffn[c], layer.ffn, plans[c]);
+      if (skipChunk[c]) continue;
+      const Scratch &s = activeScratch[c];
+      if (streams && c != firstActive) ops::MoE::addResident(graph, ffn[c], layer.ffn, plans[c]);
       ops::MoE::addRouted(graph, ffn[c], layer.ffn, plans[c]);
-      ops::ManifoldHyperConnection::addPost(graph, s.streams, s.ffnOut, s.ffnMixes, mhc_, chunks[c].rows);
+      ops::ManifoldHyperConnection::addPost(graph, s.streams, s.ffnOut, s.ffnMixes, mhc_, chunkRows[c]);
     }
   }
   std::vector<metal::MetalBuffer> outputs;
   if (layers.end != layout.layers) return outputs;
   for (uint32_t c = 0; c < chunks.size(); ++c) {
-    ops::ManifoldHyperConnection::addPreNorm(graph, prefill_[c].streams, prefill_[c].ffnMixes,
-                                             weights_.finalNorm.buffer, chunks[c].buffers.hidden[1], mhc_,
-                                             chunks[c].rows);
+    if (!skipChunk[c]) {
+      const metal::MetalBuffer outHidden =
+          tailOffsets[c] ? rowsOf<uint16_t>(chunks[c].buffers.hidden[1], tailOffsets[c], chunkRows[c], layout.hiddenSize)
+                         : chunks[c].buffers.hidden[1];
+      ops::ManifoldHyperConnection::addPreNorm(graph, activeScratch[c].streams, activeScratch[c].ffnMixes,
+                                               weights_.finalNorm.buffer, outHidden, mhc_, chunkRows[c]);
+    }
     outputs.push_back(chunks[c].buffers.hidden[1]);
   }
   return outputs;

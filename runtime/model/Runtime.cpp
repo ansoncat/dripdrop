@@ -2263,12 +2263,43 @@ struct Runtime::Impl {
     inside.reserve(uint64_t{chunks.size()} * kLaneCount);
     std::vector<QwenTargetPrefillChunk> modelChunks;
     modelChunks.reserve(chunks.size());
+    const bool cedOn = targetModel->cedPrefillEnabled() && geometry.target.slidingWindow > 0;
+    bool cedStateOnly = cedOn;
+    for (uint32_t lane = 0; cedStateOnly && lane < lanes; ++lane) {
+      const uint64_t nextEnd = items[lane].logicalPosition + items[lane].tokenCount;
+      if (entries[lane]->replayingGeneration || nextEnd + geometry.target.slidingWindow >= entries[lane]->promptTokens)
+        cedStateOnly = false;
+    }
+    for (uint32_t c = 0; cedStateOnly && c < chunks.size(); ++c)
+      for (const PrefillSequence &sequence : chunks[c].sequences)
+        if (!sequence.stateCaptures.empty() || (drafts() && sequence.captures.size() != 0)) cedStateOnly = false;
     for (uint32_t c = 0; c < chunks.size(); ++c) {
       const PrefillChunk &chunk = chunks[c];
       const auto p = [&](PrefillTensor tensor) { return prefillArena->get(tensor, c); };
       QwenTargetPrefillChunk &model = modelChunks.emplace_back();
       model.buffers = prefillBuffers(*prefillArena, c);
       model.rows = chunk.rows;
+      model.cedStateOnly = cedStateOnly;
+      if (cedOn && chunk.sequences.size() == 1) {
+        const PrefillSequence &seq = chunk.sequences[0];
+        const Request &entry = *seq.entry;
+        const uint32_t win = geometry.target.slidingWindow;
+        if (!entry.replayingGeneration) {
+          uint64_t minBoundary = entry.promptTokens;
+          for (const PrefillStateCapture &cap : seq.stateCaptures)
+            minBoundary = std::min(minBoundary, cap.lengths.targetTokens);
+          if (minBoundary > win) {
+            const uint64_t floorPos = minBoundary - win;
+            if (floorPos >= seq.part.logicalPosition) {
+              model.cedCanTrim = true;
+              model.cedWindowFloor = static_cast<uint32_t>(floorPos);
+            } else if (seq.stateCaptures.empty()) {
+              model.cedCanTrim = true;
+              model.cedWindowFloor = static_cast<uint32_t>(entry.promptTokens - win);
+            }
+          }
+        }
+      }
       if (begins) {
         addRopeTables(graph, p(PrefillTensor::TargetPositions), chunk.rows, p(PrefillTensor::DraftPositions),
                       chunk.capturedRows, model.buffers.ropeCos, model.buffers.ropeSin,
@@ -4187,6 +4218,7 @@ std::shared_ptr<StateReservation> Runtime::reserveState(uint64_t requestId, uint
 }
 
 bool Runtime::capturesInDecode() const noexcept { return impl_->capturesInDecode(); }
+bool Runtime::cedPrefillEnabled() const noexcept { return impl_->targetModel->cedPrefillEnabled(); }
 
 std::shared_ptr<const CompositeState> Runtime::snapshot(uint64_t requestId) {
   const uint32_t lane = residentLane(requestId);

@@ -125,10 +125,12 @@ kernel void latent_attention_keys(device const uint *positions [[buffer(0)]],
     if (tid == 0) counts[row] = 0;
     return;
   }
-  const uint position = positions[row], window = min(p.window, position + 1);
+  const uint position = positions[row];
+  const uint lo = max(p.floor, position + 1 > p.window ? position + 1 - p.window : 0u);
+  const uint window = position + 1 > lo ? position + 1 - lo : 0u;
   device uint *out = indices + ulong(row) * p.key_stride;
   for (uint i = tid; i < window; i += kThreads) {
-    const uint key = position + 1 - window + i;
+    const uint key = lo + i;
     const uint slot = !p.split ? key % p.ring : key < p.committed ? key % p.ring : p.ring + key - p.committed;
     out[i] = slot | LATENT_ATTENTION_WINDOW_KEY;
   }

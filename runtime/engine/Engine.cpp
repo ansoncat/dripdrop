@@ -1258,9 +1258,11 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
   // Plan draft windows before prefill; arbitrary chunk ends do not carry a
   // complete draft state, the point the lane resumes from does. Progress
   // points remain disposable after restoration.
-  for (const uint32_t checkpoint : plannedCheckpoints(
-           stateBoundary, latestReplayBoundary, config_.prefillCheckpointTokens)) {
-    addStateBoundary(active, stateBoundary, checkpoint, true, true);
+  if (!model_.cedPrefillEnabled()) {
+    for (const uint32_t checkpoint : plannedCheckpoints(
+             stateBoundary, latestReplayBoundary, config_.prefillCheckpointTokens)) {
+      addStateBoundary(active, stateBoundary, checkpoint, true, true);
+    }
   }
   if (junctionBoundary >= stateBoundary + kMinimumJunctionGain)
     addStateBoundary(active, stateBoundary, junctionBoundary, false, true);

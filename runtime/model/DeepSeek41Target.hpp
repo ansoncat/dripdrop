@@ -54,6 +54,7 @@ public:
   ~DeepSeek41Target() override;
 
   [[nodiscard]] QwenTargetScratchBytes allocatedScratchBytes() const noexcept override;
+  [[nodiscard]] bool cedPrefillEnabled() const noexcept override { return cedSplit_ != UINT32_MAX; }
   [[nodiscard]] std::vector<metal::MetalBuffer> addPrefill(metal::CommandGraph &graph,
                                                            std::span<const QwenTargetPrefillChunk> chunks,
                                                            const kv::PageStorage &kv, SpilledKvReads &spilled,
@@ -92,7 +93,7 @@ private:
   void addAttention(metal::CommandGraph &graph, const Scratch &s, const ops::LinearScratch &linear, bool decode,
                     uint32_t index, std::span<const Rows> sequences, uint32_t rows,
                     const metal::MetalBuffer &normalized, const metal::MetalBuffer &previousMixes,
-                    std::span<const SplashKvLayer> kvLayers) const;
+                    std::span<const SplashKvLayer> kvLayers, bool runCompressor = true) const;
   // A decode step's forward (addPrefill with a decode chunk).
   [[nodiscard]] std::vector<metal::MetalBuffer> addDecode(metal::CommandGraph &graph,
                                                           const QwenTargetPrefillChunk &chunk,
@@ -134,6 +135,7 @@ private:
   ops::ManifoldHyperShape mhc_{};
   ops::MoeShape moeShape_{};
   uint32_t prefillChunks_ = 0;
+  uint32_t cedSplit_ = UINT32_MAX;
   // The RoPE inverse frequencies of the uncompressed layers and, YaRN's, of
   // the compressed ones; the first mix's weights of a step's rows (stream 0
   // alone); each Engram layer's gate weights (engram_gate, its weights'

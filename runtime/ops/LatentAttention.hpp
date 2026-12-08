@@ -74,6 +74,7 @@ struct LatentAttention final {
     uint32_t ratio = 0;
     metal::MetalBuffer limits{};
     uint32_t lane = 0;
+    uint32_t floor = 0;
   };
   static void addKeys(metal::CommandGraph &graph, metal::MetalBuffer positions, metal::MetalBuffer selected,
                       metal::MetalBuffer indices, metal::MetalBuffer counts, SplitKeys keys, uint32_t selectedStride,
