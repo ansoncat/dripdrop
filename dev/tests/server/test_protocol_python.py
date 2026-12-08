@@ -960,6 +960,23 @@ class ProtocolPythonTests(unittest.TestCase):
         # Unconstrained generation with a thinking budget thinks strictly.
         strict = replace(request, flags=p.RequestFlag.STRICT_THINKING)
         self.assertEqual(decode_client(p.serialize_message(strict)), strict)
+        # The fork's control-vector skip is bit 24 on the wire, alone or with
+        # strict thinking, as the engine reads it.
+        for flags in (
+            p.RequestFlag.SKIP_CONTROL_VECTOR,
+            p.RequestFlag.SKIP_CONTROL_VECTOR | p.RequestFlag.STRICT_THINKING,
+        ):
+            with self.subTest(flags=flags):
+                skip = replace(request, flags=flags)
+                wire = p.serialize_message(skip)
+                self.assertEqual(
+                    struct.unpack_from(
+                        "<I", wire, p.FRAME_HEADER_BYTES + OFFSET["flags"]
+                    )[0],
+                    int(flags),
+                )
+                self.assertTrue(int(flags) & 1 << 24)
+                self.assertEqual(decode_client(wire), skip)
         # An undefined bit, ignoring end-of-sequence where a grammar or
         # scoring decides the output, or thinking strictly there or without a
         # thinking budget, fails the request.
