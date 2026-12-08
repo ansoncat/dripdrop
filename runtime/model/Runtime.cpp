@@ -2110,7 +2110,8 @@ struct Runtime::Impl {
   // older rows its window held (prefillAsync); the lane's window then goes
   // on to rows that overwrite them. A state at the end of the lane's rows
   // takes the lane's window.
-  void addDraftContext(CommandGraph &graph, std::span<const PrefillChunk> chunks, uint32_t index) {
+  void addDraftContext(CommandGraph &graph, std::span<const PrefillChunk> chunks, uint32_t index,
+                       uint32_t clipFloor = 0) {
     const PrefillChunk &chunk = chunks[index];
     if (!chunk.capturedRows || !drafts()) return;
     std::array<DFlashPrefillSpan, kLaneCount * 2> spans{};
@@ -2118,10 +2119,14 @@ struct Runtime::Impl {
     std::vector<DFlashWindowCapture> windowCaptures;
     for (const PrefillSequence &sequence : chunk.sequences) {
       for (const DispatchDraftCaptureSpan &capture : sequence.captures) {
+        if (capture.absoluteEnd <= clipFloor) continue;
+        const uint32_t trim =
+            capture.absoluteBegin < clipFloor ? static_cast<uint32_t>(clipFloor - capture.absoluteBegin) : 0u;
+        const uint64_t begin = capture.absoluteBegin + trim;
         DFlashPrefillSpan &span = spans.at(spanCount++);
-        span.compactRow = sequence.captureBegin + capture.compactDestinationRow;
-        span.rows = capture.absoluteEnd - capture.absoluteBegin;
-        span.startPosition = capture.absoluteBegin;
+        span.compactRow = sequence.captureBegin + capture.compactDestinationRow + trim;
+        span.rows = static_cast<uint32_t>(capture.absoluteEnd - begin);
+        span.startPosition = begin;
         span.ring = states.draft(sequence.entry->stateLane);
         span.window = states.window(sequence.entry->stateLane);
       }
@@ -2131,15 +2136,21 @@ struct Runtime::Impl {
           for (const PrefillStateCapture &state : part.stateCaptures) {
             if (state.atEnd) continue;
             const uint64_t boundary = state.lengths.targetTokens;
-            for (const DispatchDraftCaptureSpan &draft : sequence.captures)
-              if (draft.absoluteBegin < boundary)
+            for (const DispatchDraftCaptureSpan &draft : sequence.captures) {
+              if (draft.absoluteEnd <= clipFloor) continue;
+              const uint32_t trim =
+                  draft.absoluteBegin < clipFloor ? static_cast<uint32_t>(clipFloor - draft.absoluteBegin) : 0u;
+              const uint64_t begin = draft.absoluteBegin + trim;
+              if (begin < boundary)
                 windowCaptures.push_back(
-                    {sequence.captureBegin + draft.compactDestinationRow,
-                     static_cast<uint32_t>(std::min<uint64_t>(draft.absoluteEnd, boundary) - draft.absoluteBegin),
-                     draft.absoluteBegin, state.reservation->buffers().window->buffer()});
+                    {sequence.captureBegin + draft.compactDestinationRow + trim,
+                     static_cast<uint32_t>(std::min<uint64_t>(draft.absoluteEnd, boundary) - begin),
+                     static_cast<uint32_t>(begin), state.reservation->buffers().window->buffer()});
+            }
           }
         }
     }
+    if (!spanCount) return;
     if (dsparkModel)
       dsparkModel->addContextPrefill(graph, draftPrefillBuffers(*prefillArena, index),
                                      prefillArena->get(PrefillTensor::DraftPositions, index), chunk.capturedRows,
@@ -2264,6 +2275,19 @@ struct Runtime::Impl {
     std::vector<QwenTargetPrefillChunk> modelChunks;
     modelChunks.reserve(chunks.size());
     const bool cedOn = targetModel->cedPrefillEnabled() && geometry.target.slidingWindow > 0;
+    // Command-wide per-lane CED floor: min(promptTokens, earliest state capture
+    // across all chunks of that lane) - slidingWindow, so cross-chunk state
+    // captures and DSpark 128-slot rings always retain a full 128-row window.
+    std::array<uint32_t, kLaneCount> cedLaneFloor{};
+    for (uint32_t lane = 0; cedOn && lane < lanes; ++lane) {
+      if (entries[lane]->replayingGeneration) continue;
+      uint64_t minBoundary = entries[lane]->promptTokens;
+      for (const auto [partChunk, partSeq] : parts[lane])
+        for (const PrefillStateCapture &cap : chunks[partChunk].sequences[partSeq].stateCaptures)
+          minBoundary = std::min(minBoundary, cap.lengths.targetTokens);
+      if (minBoundary > geometry.target.slidingWindow)
+        cedLaneFloor[lane] = static_cast<uint32_t>(minBoundary - geometry.target.slidingWindow);
+    }
     bool cedStateOnly = cedOn;
     for (uint32_t lane = 0; cedStateOnly && lane < lanes; ++lane) {
       const uint64_t nextEnd = items[lane].logicalPosition + items[lane].tokenCount;
@@ -2271,8 +2295,20 @@ struct Runtime::Impl {
         cedStateOnly = false;
     }
     for (uint32_t c = 0; cedStateOnly && c < chunks.size(); ++c)
-      for (const PrefillSequence &sequence : chunks[c].sequences)
-        if (!sequence.stateCaptures.empty() || (drafts() && sequence.captures.size() != 0)) cedStateOnly = false;
+      for (const PrefillSequence &sequence : chunks[c].sequences) {
+        if (!sequence.stateCaptures.empty()) {
+          cedStateOnly = false;
+          break;
+        }
+        if (drafts()) {
+          const uint32_t clip = dsparkModel ? cedLaneFloor[sequence.lane] : 0u;
+          for (const DispatchDraftCaptureSpan &cap : sequence.captures)
+            if (cap.absoluteEnd > clip) {
+              cedStateOnly = false;
+              break;
+            }
+        }
+      }
     for (uint32_t c = 0; c < chunks.size(); ++c) {
       const PrefillChunk &chunk = chunks[c];
       const auto p = [&](PrefillTensor tensor) { return prefillArena->get(tensor, c); };
@@ -2282,22 +2318,9 @@ struct Runtime::Impl {
       model.cedStateOnly = cedStateOnly;
       if (cedOn && chunk.sequences.size() == 1) {
         const PrefillSequence &seq = chunk.sequences[0];
-        const Request &entry = *seq.entry;
-        const uint32_t win = geometry.target.slidingWindow;
-        if (!entry.replayingGeneration) {
-          uint64_t minBoundary = entry.promptTokens;
-          for (const PrefillStateCapture &cap : seq.stateCaptures)
-            minBoundary = std::min(minBoundary, cap.lengths.targetTokens);
-          if (minBoundary > win) {
-            const uint64_t floorPos = minBoundary - win;
-            if (floorPos >= seq.part.logicalPosition) {
-              model.cedCanTrim = true;
-              model.cedWindowFloor = static_cast<uint32_t>(floorPos);
-            } else if (seq.stateCaptures.empty()) {
-              model.cedCanTrim = true;
-              model.cedWindowFloor = static_cast<uint32_t>(entry.promptTokens - win);
-            }
-          }
+        if (const uint32_t floorPos = cedLaneFloor[seq.lane]; floorPos > 0) {
+          model.cedCanTrim = true;
+          model.cedWindowFloor = floorPos;
         }
       }
       if (begins) {
@@ -2334,20 +2357,27 @@ struct Runtime::Impl {
         for (const PrefillStateCapture &capture : sequence.stateCaptures)
           if (capture.row == part.tokenCount)
             destination.endCodes = capture.reservation->buffers().gdn->buffers().recurrentLayers;
-        // The rows the draft's context reads.
-        destination.captureCount = static_cast<uint32_t>(sequence.captures.size());
+        // The rows the draft's context reads (clipped to cedWindowFloor for DSpark).
+        const uint32_t clipFloor = (dsparkModel && model.cedCanTrim) ? model.cedWindowFloor : 0u;
+        destination.captureCount = 0;
         for (uint32_t index = 0; index < sequence.captures.size(); ++index) {
           const DispatchDraftCaptureSpan &capture = sequence.captures[index];
-          destination.captures[index] = {
-              sequence.rowBegin + static_cast<uint32_t>(capture.absoluteBegin - part.logicalPosition),
-              sequence.captureBegin + capture.compactDestinationRow, capture.absoluteEnd - capture.absoluteBegin};
+          if (capture.absoluteEnd <= clipFloor) continue;
+          const uint32_t trim =
+              capture.absoluteBegin < clipFloor ? static_cast<uint32_t>(clipFloor - capture.absoluteBegin) : 0u;
+          const uint64_t begin = capture.absoluteBegin + trim;
+          destination.captures[destination.captureCount++] = {
+              sequence.rowBegin + static_cast<uint32_t>(begin - part.logicalPosition),
+              sequence.captureBegin + capture.compactDestinationRow + trim,
+              static_cast<uint32_t>(capture.absoluteEnd - begin)};
         }
       }
       model.sequences = sequences[c];
     }
     const std::vector<MetalBuffer> finalHidden =
         targetModel->addPrefill(graph, modelChunks, kvPages, reads, layers, aneFfn);
-    for (uint32_t c = 0; ends && c < chunks.size(); ++c) addDraftContext(graph, chunks, c);
+    for (uint32_t c = 0; ends && c < chunks.size(); ++c)
+      addDraftContext(graph, chunks, c, (dsparkModel && modelChunks[c].cedCanTrim) ? modelChunks[c].cedWindowFloor : 0u);
 
     PrefillOutputs outputs;
     std::array<InitialSelection, kLaneCount> selections{};
