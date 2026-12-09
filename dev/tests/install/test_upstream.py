@@ -2793,6 +2793,10 @@ class UpstreamTest(unittest.TestCase):
         (draftless / "draft/dspark-Model-Q8_0.gguf").write_bytes(b"")
         (draftless / "config.json").write_text('{"vocab_size": 129280}')
         self.assertEqual(assembly.vocabulary(draftless), 129280)
+        (draftless / "config.json").write_text(
+            '{"text_config": {"vocab_size": 129280}}'
+        )
+        self.assertEqual(assembly.vocabulary(draftless), 129280)
         (draftless / "config.json").write_text("{}")
         with self.assertRaisesRegex(
             models.ModelError, "config.json names no vocabulary"

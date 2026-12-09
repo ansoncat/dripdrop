@@ -325,7 +325,12 @@ def vocabulary(path: Path) -> int:
     name = "draft/config.json"
     if not (Path(path) / name).is_file():
         name = "config.json"
-    size = models.read_json(Path(path) / name).get("vocab_size")
+    config = models.read_json(Path(path) / name)
+    # A target's config may hold its language model's under text_config.
+    text = config.get("text_config")
+    size = config.get(
+        "vocab_size", text.get("vocab_size") if isinstance(text, dict) else None
+    )
     if type(size) is not int or size <= 0:
         raise models.ModelError(f"{path}/{name} names no vocabulary size")
     return size
