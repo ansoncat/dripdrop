@@ -22,7 +22,7 @@ from dev.tests.installer_fixtures import (
     tensor_table,
     write_target,
 )
-from install import assembly, dflash_gguf, hub, models, upstream
+from install import assembly, dflash_gguf, families, hub, models, upstream
 
 F32, F16, Q8_0, BF16, NVFP4 = 0, 1, 8, 30, 40
 HIDDEN = 64
@@ -324,6 +324,23 @@ class DerivedDraftTest(unittest.TestCase):
         self.assertEqual(
             upstream._changes(installed, BOLT, draft), ["the draft converter changed"]
         )
+
+    def test_a_dspark_draft_derives_no_checkpoint(self):
+        # DeepSeek-V4.1's DSpark GGUF in draft/ is the engine's own: no
+        # checkpoint was derived from it, and none is missing.
+        deepseek = families.named("DeepSeek-V4.1-Flash")
+        draft = hub.Repository.local_directory(self.root)
+        installed = {
+            "family": deepseek.name,
+            "target_format": "gguf",
+            "metadata": None,
+            "sources": {"draft": draft.identity()},
+            "quantizable_weights": [],
+            "reasoning": None,
+            "files": {"draft/dspark-Model-Q8_0.gguf": self.records[self.source]},
+        }
+        with mock.patch.object(upstream.assembly, "metadata_key", return_value=None):
+            self.assertEqual(upstream._changes(installed, deepseek, draft), [])
 
 
 if __name__ == "__main__":

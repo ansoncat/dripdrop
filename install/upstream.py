@@ -1421,7 +1421,13 @@ def publish(models_root, link, record, files, *, keep_tower=False):
             )
             files = files | derived
             records |= _file_records(previous, derived.values())
-        derived = assembly.derived_draft(models_root, files, records)
+        # A DSpark draft's GGUF is the engine's own; only a LiLiCorr GGUF
+        # derives a checkpoint.
+        derived = (
+            {}
+            if families.named(record["family"]).dspark
+            else assembly.derived_draft(models_root, files, records)
+        )
         files = files | derived
         records |= _file_records(previous, derived.values())
         record["quantizable_weights"] = _weights_auto_changes(
@@ -1495,7 +1501,7 @@ def _changes(installed, family, draft):
         "metadata"
     ] != assembly.metadata_key(installed["files"]):
         changes.append("the GGUF metadata adapter changed")
-    key = assembly.draft_key(installed["files"])
+    key = None if family.dspark else assembly.draft_key(installed["files"])
     if (
         key
         and f"/.metadata/{key}/" not in installed["files"]["draft/config.json"]["path"]
