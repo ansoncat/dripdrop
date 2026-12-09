@@ -118,8 +118,7 @@ struct RuntimeGeometry final {
     target.lanes = lanes;
     result.draft = draft;
     result.target = std::move(target);
-    result.target.kvLayout = descriptor.targetKvLayout;
-    result.target.kvLayout.format = kvFormat;
+    result.target.kvLayout = descriptor.kvLayout(kvFormat);
     result.target.stateLayout = descriptor.stateLayout.target;
     result.target.stateLayout.format = stateFormat;
     result.target.ropeScaling = descriptor.ropeScaling;
@@ -152,8 +151,11 @@ struct RuntimeGeometry final {
     return result;
   }
 
+  // The pairs of the RoPE tables of a DFlash2 draft's rows; DSpark rotates
+  // its latents itself (ops::LatentRotation), and a model without a draft
+  // has none.
   [[nodiscard]] uint32_t draftRotaryPairs() const noexcept {
-    return draft.attentionHeadDimension / 2;
+    return draft.dflash() ? draft.attentionHeadDimension / 2 : 0;
   }
   [[nodiscard]] uint32_t maskWords() const noexcept {
     return maskWordsPerToken(target.vocabularySize);
@@ -194,8 +196,11 @@ struct RuntimeGeometry final {
 // How far the rows of attention layer `attention` of `target` reach back: a
 // sliding layer's window, the row's own key included (the window's other
 // keys are kv::Layout::windowTokens); a block-sparse target's indexer
-// selection; else every key.
+// selection; DeepSeek-V4.1's window and its indexer's top groups, at any
+// depth; else every key.
 [[nodiscard]] inline AttentionReach attentionReach(const QwenTargetGeometry &target, uint32_t attention) noexcept {
+  if (target.deepseek.present())
+    return {.windowTokens = target.slidingWindow + target.deepseek.indexerTopGroups};
   if (const uint32_t window = target.attentionVariant(attention).windowTokens)
     return {.windowTokens = window + 1};
   if (target.kvLayout.reads == kv::Reads::SelectedBlocks)
@@ -578,7 +583,8 @@ public:
         get(PrefillTensor::TargetInverseFrequencies).contents());
     auto *draft = static_cast<float *>(
         get(PrefillTensor::DraftInverseFrequencies).contents());
-    if ((geometry.target.rotaryPairs && !target) || (!draft && geometry.draft.present()))
+    // A model without a draft has no draft frequencies.
+    if ((geometry.target.rotaryPairs && !target) || (!draft && geometry.draftRotaryPairs()))
       throw std::logic_error("RoPE frequencies are not CPU-visible");
     if (geometry.target.rotaryPairs)
       rotaryInverseFrequencies(geometry.target.rotaryTheta, geometry.target.rotaryPairs,
@@ -927,7 +933,8 @@ public:
     // present), over a step's rows, and the always-dense DFlash draft, over
     // its block's. Sparse target FFNs use their own route-major arena tensors,
     // but must not remove the draft's scratch.
-    const uint64_t draft = geometry.draft.present()
+    // DSpark's experts run on its own.
+    const uint64_t draft = geometry.draft.dflash()
                                ? operators.gateUpWorkspace({geometry.draft.intermediateSize, geometry.draft.hiddenSize},
                                                            geometry.target.lanes * kDraftRows)
                                : 0;

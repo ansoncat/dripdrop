@@ -440,9 +440,11 @@ uint32_t moeRouterFormat(std::span<const BlockMoeWeights *const> blocks) noexcep
 bool moeInt8Experts(const MoeShape &shape, std::span<const BlockMoeWeights *const> blocks) noexcept {
   // moe_int8.metal compiles the passes for a routing of one or two shared
   // slices (slicesSuffix "" and "_s2") whose gate/up applies SiLU (no
-  // activationSuffix), in the formats quant_moe_int8_format takes.
+  // activationSuffix) unclamped (no swigluLimit, which DeepSeek-V4.1's
+  // staged passes apply), in the formats quant_moe_int8_format takes.
   const CompiledMoeRouting *routing = shape.compiledRouting();
-  if (!routing || (routing->sharedSlices != 1 && routing->sharedSlices != 2) || !routing->activationSuffix.empty())
+  if (!routing || (routing->sharedSlices != 1 && routing->sharedSlices != 2) || !routing->activationSuffix.empty() ||
+      shape.swigluLimit > 0.0f)
     return false;
   const auto takes = [](const BlockExpertProjection &p) {
     return p.routed.formatId == p.shared.formatId && quant_moe_int8_format(p.routed.formatId);

@@ -249,6 +249,7 @@ class CallbackStreamer:
         stop_sequences=(),
         on_stop=None,
         tags=(),
+        inline=(),
     ):
         self.tokenizer = tokenizer
         self.callback = callback
@@ -273,6 +274,10 @@ class CallbackStreamer:
         # model wrote a tag where it wrote the tag's token, as quoting keeps
         # a request's spelled tags text (tokenization.added_tokens).
         self.spelled = tuple(tag for tag in tags if tag in self.visible.values())
+        # The tags whose text continues markup that text before them begins
+        # (ChatFormat.inline_tags): the end held before one is the markup's,
+        # sent as written.
+        self.inline = frozenset(inline)
         self.unmarked = ""
         # The tokens of the run since the last tag, and the pieces of text
         # the stream decoded of them, joined at the run's end so that a token
@@ -304,7 +309,7 @@ class CallbackStreamer:
             # tag, which a reader may join to it where it drops the tag (a
             # frame of the answer's text), cannot complete it.
             held, self.unmarked = self.unmarked, ""
-            if held:
+            if held and text not in self.inline:
                 held = held[0] + SPELLED_TAG_MARK + held[1:]
             text = held + text
         else:
@@ -1281,6 +1286,7 @@ class NativeBackend:
             job.stop_sequences,
             stop_matched,
             () if job.chat_format is None else job.chat_format.tags,
+            () if job.chat_format is None else job.chat_format.inline_tags,
         )
         state = _JobState(job, streamer)
         request = self._generation_request(job)

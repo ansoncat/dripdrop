@@ -16,4 +16,6 @@ template <uint GateCap, uint UpCap> struct SoftcappedSwiglu {
     return gate_cap * precise::tanh(gate / gate_cap) * splash_sigmoid(gate) *
            (up_cap * precise::tanh(up / up_cap));
   }
+  // The caps bound it; a routing with them has no SwiGLU limit.
+  static float value(float up, float gate, float) { return value(up, gate); }
 };

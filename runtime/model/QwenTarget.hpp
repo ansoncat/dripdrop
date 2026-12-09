@@ -142,7 +142,9 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
     shape.int8Experts = moeInt8Experts;
     return shape;
   }
-  // The target layer ids whose rows the DFlash2 draft reads, ascending.
+  // The target layer ids whose rows the DFlash2 draft reads, ascending; of
+  // DeepSeek-V4.1, the layers at whose input DSpark reads the mean of the
+  // streams.
   std::array<uint32_t, ExecutionLimits::maximumDraftTargetLayers> captureLayerValues{};
   uint32_t captureLayerCount = 0;
   // The target's KV layout in the format the runtime stores KV in, and its
@@ -159,6 +161,10 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   std::vector<ops::ProjectionShape> prefillProjections;
   std::vector<ops::ProjectionShape> decodeProjections;
   std::vector<ops::ProjectionShape> gateUpProjections;
+  // The scratch of a draft that keeps its own, DSpark's
+  // (DSparkDraft::scratchBytes), where its files planned it before it loads
+  // (plannedTargetGeometry); zero otherwise.
+  uint64_t draftScratchBytes = 0;
 
   void include(const ops::Projection &projection) { decodeProjections.push_back(projection.shape()); }
   void finish(std::span<const ops::BlockMoeWeights *const> moeBlocks, const ops::Projection &logits);
@@ -199,14 +205,22 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   // hyper-connected streams write their output to a branch of the target's
   // own scratch instead (qwenTargetScratchBytes).
   [[nodiscard]] constexpr bool mixersAddToHidden() const noexcept { return !hyperConnections; }
+  // Whether the attention layers run the runtime's paged attention
+  // (ops::PagedAttention) on its arenas' attention tensors; DeepSeek-V4.1's
+  // latent attention runs on its target's own scratch instead, and the
+  // arenas hold none of them.
+  [[nodiscard]] constexpr bool pagedAttention() const noexcept { return !deepseek.present(); }
   [[nodiscard]] constexpr ops::GdnShape gdnShape() const noexcept {
     return {gdnKeyHeads, gdnValueHeads, gdnHeadDimension,
             convolutionDimension, packedGdnWidth, gdnSigmoidGate};
   }
   // The layout itself was checked by requireQwenLayout when the target
-  // loaded. The draft reads 1 to ExecutionLimits::maximumDraftTargetLayers
-  // of its layers, ascending, or its head's rows past them where it reads
-  // layer inputs (draftReadableLayers); Nemotron-H, which has no draft, none.
+  // loaded (DeepSeek-V4.1's by requireDeepSeek41Layout, whose pages hold its
+  // KV sources' compressed groups and its cells its windows alone). The draft
+  // reads 1 to ExecutionLimits::maximumDraftTargetLayers of its layers,
+  // ascending, or its head's rows past them where it reads layer inputs
+  // (draftReadableLayers); Nemotron-H, which has no draft, and a
+  // DeepSeek-V4.1 installed without one, none.
   // A target without GDN layers has no GDN shape.
   // The projection lists hold every projection the weights dispatch, which
   // each have sizes; a target with dense FFNs, a MoE target's leading layers
@@ -218,14 +232,19 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
       });
     };
     const auto captured = [&] {
-      // A target of single-block layers (Nemotron-H) serves without a draft.
-      if (!captureLayerCount) return singleBlockLayers();
+      // A target without a draft (--draft-model none; Nemotron-H's and
+      // DeepSeek-V4.1's releases have none) captures no layers.
+      if (!captureLayerCount) return true;
       if (captureLayerCount > ExecutionLimits::maximumDraftTargetLayers) return false;
       const auto ids = captureLayers();
       return std::ranges::adjacent_find(ids, std::ranges::greater_equal{}) == ids.end() &&
              ids.back() < draftReadableLayers() && (!draftReadsNextMix || hyperConnected());
     };
     const bool dense = intermediateSize && sized(gateUpProjections);
+    if (deepseek.present())
+      return captured() && !stateLayout.layers && kvLayout.attentionLayers == deepseekKvSources() &&
+             kvLayout.kvHeads == 1 && kvLayout.headDimension == attentionHeadDimension && sized(prefillProjections) &&
+             sized(decodeProjections) && moeShape().valid();
     // A target of single-block layers (Nemotron-H) has FFN-only layers and
     // Mamba-2 recurrent layers, whose shape ops::Mamba2 checks.
     const bool mixers = singleBlockLayers()
@@ -387,6 +406,9 @@ struct QwenTargetPrefillChunk final {
   std::span<const QwenTargetPrefillSequence> sequences;
   uint32_t rows = 0;
   const QwenTargetDecodeBuffers *decode = nullptr;
+  bool cedStateOnly = false;
+  bool cedCanTrim = false;
+  uint32_t cedWindowFloor = 0;
 };
 
 // The layers [first, end) of a prefill command one of its passes runs
@@ -627,6 +649,7 @@ public:
   // (RuntimeInstrumentation::lastTableRows); none for a target that reads no
   // table.
   [[nodiscard]] virtual std::vector<uint32_t> verifyTableRows(const ops::LaneRows &rows) const;
+  [[nodiscard]] virtual bool cedPrefillEnabled() const noexcept { return false; }
 
 protected:
   QwenTarget(const QwenTargetWeightsBase &weights, const QwenTargetGeometry &geometry, metal::MetalBackend &backend,
@@ -905,11 +928,13 @@ template <class Layout>
 // chunk's sequence's (StepKind::Prefill) or a decode lane's (StepKind::Decode)
 // partials and statistics, those of the shared attention
 // (ops::PagedAttention), which a family whose attention is its own sizes by
-// its own operator instead.
+// its own operator instead; none for one whose attention keeps its own
+// scratch (QwenTargetGeometry::pagedAttention, DeepSeek-V4.1's).
 template <class Layout>
 [[nodiscard]] ops::AttentionWorkspace qwenTargetAttentionWorkspace(const Layout &, const ops::ExecutionPlans &operators,
                                                                    const QwenTargetGeometry &geometry,
                                                                    ops::StepKind step) {
+  if (!geometry.pagedAttention()) return {};
   return step == ops::StepKind::Decode
              ? operators.laneAttentionWorkspace(geometry.attentionQueryHeads, geometry.kvLayout)
              : operators.sequenceAttentionWorkspace(geometry.attentionQueryHeads, geometry.kvLayout);

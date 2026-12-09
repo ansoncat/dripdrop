@@ -194,8 +194,8 @@ static_assert(sizeof(MoeGatherParams) == 8,
 // meta regions, at z * 3 + 0, 1 and 2; a format without plane1 has its meta
 // region's address in plane1's entry. A region holds its chunk's slots in
 // order, each the projection's rows, so local slot l starts at row l * rows
-// of it. A table holds at most MOE_EXPERT_MAX_CHUNKS chunks, which setBytes
-// passes (4 KiB).
+// of it. A table holds at most
+// MOE_EXPERT_MAX_CHUNKS chunks, which setBytes passes (4 KiB).
 #define MOE_EXPERT_CHUNK_ADDRESSES 9u
 #define MOE_EXPERT_MAX_CHUNKS 48u
 
@@ -203,10 +203,10 @@ static_assert(sizeof(MoeGatherParams) == 8,
 // moe_expert_gguf_m<rows>_down; kernels/common/moe_gguf_expert_tile.h):
 // routed expert e's planes start at row local * output_size of the
 // projection's regions in the chunk that holds slot slots[e] (local is the
-// slot's place in it); the shared expert's slices (ids `experts` on) have a
-// segment of their own, slice s's planes from tile
-// s * output_size / QUANT_TILE_ROWS on. Formats are GGUF_FMT_*
-// (metal/abi/QuantFormat.h).
+// slot's place in it); the
+// shared expert's slices (ids `experts` on) have a segment of their own,
+// slice s's planes from tile s * output_size / QUANT_TILE_ROWS on. Formats
+// are GGUF_FMT_* (metal/abi/QuantFormat.h).
 struct MoeGgufExpertParams {
   uint32_t input_size;
   uint32_t output_size; // per expert
@@ -216,10 +216,13 @@ struct MoeGgufExpertParams {
   uint32_t floor_slots;
   uint32_t chunk_slots;
   uint32_t tiles; // MOE_TILES_*
+  // An up pass's SwiGLU clamp (ops::MoeShape::swigluLimit), 0 for none:
+  // gguf-moe's reference runs the up pass apart; the down pass ignores it.
+  float swiglu_limit;
 };
 
-static_assert(sizeof(MoeGgufExpertParams) == 32,
-              "MoE GGUF expert parameters are 32 bytes on both sides");
+static_assert(sizeof(MoeGgufExpertParams) == 36,
+              "MoE GGUF expert parameters are 36 bytes on both sides");
 
 // The up pass alone of ungated (ReLU^2) experts (moe_expert_gguf_m<rows>_up_s0):
 // the pass's parameters, and a narrow step's (ops::MoePlan::narrow) input_rows
@@ -232,8 +235,8 @@ struct MoeGgufUpParams {
   uint32_t routes_per_row;
 };
 
-static_assert(sizeof(MoeGgufUpParams) == 40,
-              "MoE GGUF up parameters are 40 bytes on both sides");
+static_assert(sizeof(MoeGgufUpParams) == 44,
+              "MoE GGUF up parameters are 44 bytes on both sides");
 
 // An int8 expert pass of a prefill chunk (kernels/shared/moe_int8.metal,
 // ops/MoE.cpp): the grouped rows' int8 codes and scales (the dense prefill's
@@ -287,10 +290,12 @@ struct MoeGgufGateUpParams {
   uint32_t tiles; // MOE_TILES_*
   uint32_t input_rows;
   uint32_t routes_per_row;
+  // The up pass's SwiGLU clamp (ops::MoeShape::swigluLimit), 0 for none.
+  float swiglu_limit;
 };
 
-static_assert(sizeof(MoeGgufGateUpParams) == 48,
-              "MoE GGUF gate/up parameters are 48 bytes on both sides");
+static_assert(sizeof(MoeGgufGateUpParams) == 52,
+              "MoE GGUF gate/up parameters are 52 bytes on both sides");
 
 // One projection (gate, up or down) of the experts a load writes into their
 // slots (moe_expert_load, model/ExpertStore.cpp): rows x columns in `format`,

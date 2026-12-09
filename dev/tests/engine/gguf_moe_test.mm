@@ -162,11 +162,18 @@ using namespace moe_fixture;
 // and hidden 2304.
 #ifndef GGUF_MOE_SELECTION_BIAS
 #define GGUF_MOE_SELECTION_BIAS false
+#endif
+#ifndef GGUF_MOE_GATE_SOFTCAP
 #define GGUF_MOE_GATE_SOFTCAP 0
 #define GGUF_MOE_UP_SOFTCAP 0
 #endif
 #ifndef GGUF_MOE_ROUTED_SCALE
 #define GGUF_MOE_ROUTED_SCALE 1.0f
+#endif
+// gguf-moe-deepseek builds DeepSeek-V4.1's: a biased selection by
+// sqrt(softplus(score)) and the SwiGLU clamped (MoeShape::swigluLimit).
+#ifndef GGUF_MOE_SWIGLU_LIMIT
+#define GGUF_MOE_SWIGLU_LIMIT 0.0f
 #endif
 constexpr uint32_t kHidden = GGUF_MOE_HIDDEN;
 constexpr uint32_t kIntermediate = GGUF_MOE_INTERMEDIATE;
@@ -179,6 +186,7 @@ constexpr MoeShape kShape{.hiddenSize = kHidden,
                           .expertsPerToken = kTopK,
                           .expertIntermediateSize = kIntermediate,
                           .router = splash::ops::MoeRouter::GGUF_MOE_ROUTER,
+                          .swigluLimit = GGUF_MOE_SWIGLU_LIMIT,
                           .sharedSlices = kSharedSlices,
                           .sharedGate = GGUF_MOE_SHARED_GATE,
                           .activation = splash::ops::MoeActivation::GGUF_MOE_ACTIVATION,
@@ -206,6 +214,13 @@ constexpr bool kGated = kShape.activation == splash::ops::MoeActivation::SwiGlu;
 // sigmoid plus the expert's bias.
 constexpr bool kBiasedRouter = kShape.router == splash::ops::MoeRouter::SigmoidBiased;
 constexpr bool kBiased = kBiasedRouter || kShape.selectionBias;
+// DeepSeek-V4.1's router weighs and ranks by sqrt(softplus(score)) in place
+// of the sigmoid, whose slope is at most 0.32.
+constexpr bool kSqrtSoftplus = kShape.router == splash::ops::MoeRouter::SqrtSoftplusNormalized;
+double routerWeight(double score) {
+  return kSqrtSoftplus ? std::sqrt(std::max(score, 0.0) + std::log1p(std::exp(-std::fabs(score))))
+                       : 1.0 / (1.0 + std::exp(-score));
+}
 // Without, the step's output is the routed sum alone (MoeBuffers::residual).
 constexpr bool kResidual = GGUF_MOE_RESIDUAL;
 // The first routed projection ExpertChunks::of checks: an ungated block has no gate.
@@ -226,10 +241,14 @@ constexpr double kSiluArgmin = -1.2784645427610738;
 // The routing's activation of an up value u and a gate value g: the up
 // factor (u, or c tanh(u / c), monotonic) times the gate factor (silu(g), or
 // c tanh(g / c) sigmoid(g)), whose minimum lies at kGateArgmin.
+// A SwiGLU limit clamps u to [-limit, limit] and g to at most limit first
+// (both monotonic; the limit lies above kGateArgmin).
 double upFactor(double u) {
+  if (kShape.swigluLimit > 0) u = std::clamp(u, -double(kShape.swigluLimit), double(kShape.swigluLimit));
   return kShape.upSoftcap ? kShape.upSoftcap * std::tanh(u / kShape.upSoftcap) : u;
 }
 double gateFactor(double g) {
+  if (kShape.swigluLimit > 0) g = std::min(g, double(kShape.swigluLimit));
   return kShape.gateSoftcap ? kShape.gateSoftcap * std::tanh(g / kShape.gateSoftcap) / (1.0 + std::exp(-g)) : silu(g);
 }
 // Found by ternary search; at a gate softcap of 4.
@@ -808,7 +827,8 @@ std::vector<ComputeDispatch> fullGridsTwoPasses(const CommandGraph &graph, const
       // this pass's formats (its projection is its kernel's).
       const MoeGgufExpertParams &params = passes.emplace_back(MoeGgufExpertParams{
           both.input_size, both.output_size, both.experts, up ? both.up_routed_format : both.gate_routed_format,
-          up ? both.up_shared_format : both.gate_shared_format, both.floor_slots, both.chunk_slots, both.tiles});
+          up ? both.up_shared_format : both.gate_shared_format, both.floor_slots, both.chunk_slots, both.tiles,
+          up ? both.swiglu_limit : 0.0f});
       pass.bytes[0] = {10, &params, sizeof(params)};
       pass.addresses.index = 11;
       pass.threadgroups.x = dispatch.threadgroups.x * GGUF_STAGED_COLUMNS / GGUF_TILE_COLUMNS;
@@ -1072,8 +1092,8 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
       const Dot d = dot(routerRow(b, r), m.router.row(e), kRouterInput);
       score[e] = d.value;
       bound[e] = floatBound(d, kRouterInput, plan.configuration().ggufRouterTile);
-      key[e] = kBiased ? sigmoid(score[e]) + m.bias[e] : score[e];
-      keyBound[e] = kBiased ? bound[e] / 4 + std::ldexp(1.0, -22) : bound[e];
+      key[e] = kBiased ? routerWeight(score[e]) + m.bias[e] : score[e];
+      keyBound[e] = kBiased ? bound[e] / (kSqrtSoftplus ? 3 : 4) + std::ldexp(1.0, -22) : bound[e];
     }
     const auto ranked = [](const std::array<double, kExperts> &by) {
       std::array<uint32_t, kExperts> order;
@@ -1103,7 +1123,7 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
     const auto expertAt = [&](uint32_t rank) { return kBiased ? selected[r * kRoutes + rank] : order[rank]; };
     const auto weight = [&](uint32_t rank) {
       return kShape.router == splash::ops::MoeRouter::Softmax ? std::exp(score[order[rank]] - score[order[0]])
-                                                              : sigmoid(score[expertAt(rank)]);
+                                                              : routerWeight(score[expertAt(rank)]);
     };
     double denominator = 0, scoreError = 0;
     for (uint32_t rank = 0; rank < kTopK; ++rank) {
@@ -1416,8 +1436,8 @@ void bufferExtents(MetalBackend &backend) {
 // fixtures of gguf-moe-e512 and gguf-moe-sigmoid (experts of 640 and 512 on a hidden size of 256) run them too.
 int int8Experts(MetalBackend &backend) {
   int failures = 0;
-  // The int8 passes are compiled for the SiLU routings' shared slices alone (moeInt8Experts).
-  if (!kShape.compiledRouting()->activationSuffix.empty()) {
+  // The int8 passes are compiled for the unclamped SiLU routings' shared slices alone (moeInt8Experts).
+  if (!kShape.compiledRouting()->activationSuffix.empty() || kShape.swigluLimit > 0) {
     printf("int8 passes: not compiled for the routing\n");
     return 0;
   }

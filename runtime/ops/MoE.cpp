@@ -191,7 +191,7 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
                scratch.expertIntermediate, slots, weights.expertScales, scratch.groupedRoutes},
               MoeGgufGateUpParams{hidden, intermediate, shape.experts, gate.routed.formatId, gate.shared.formatId,
                                   up.routed.formatId, up.shared.formatId, floorSlots, chunkSlots, range,
-                                  plan.narrow() ? plan.rows() : 0, shape.routesPerToken()},
+                                  plan.narrow() ? plan.rows() : 0, shape.routesPerToken(), shape.swigluLimit},
               {group.gate_up_columns, tiles, 1}, gateUpGrid, {GGUF_STAGED_THREADS * gateUpPartitions, 1, 1});
     graph.specialize(passFormats<4>({gate.routed.formatId, gate.shared.formatId, up.routed.formatId, up.shared.formatId}));
     graph.addresses(weights.chunks.planes());
@@ -202,7 +202,7 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
                up.shared.plane0, up.shared.plane1Slot(), up.shared.meta, scratch.expertIntermediate, slots,
                weights.expertScales, scratch.groupedRoutes},
               MoeGgufUpParams{{hidden, intermediate, shape.experts, up.routed.formatId, up.shared.formatId,
-                               floorSlots, chunkSlots, range},
+                               floorSlots, chunkSlots, range, 0.0f},
                               plan.narrow() ? plan.rows() : 0, shape.routesPerToken()},
               {group.gate_up_columns, tiles, 1}, gateUpGrid, {GGUF_STAGED_THREADS * gateUpPartitions, 1, 1});
     graph.specialize(passFormats<2>({up.routed.formatId, up.shared.formatId}));
@@ -213,7 +213,7 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
             {scratch.expertIntermediate, scratch.tileDescriptors, scratch.tileCount, down.shared.plane0,
              down.shared.plane1Slot(), down.shared.meta, scratch.expertOutput, slots, weights.expertScales},
             MoeGgufExpertParams{intermediate, hidden, shape.experts, down.routed.formatId, down.shared.formatId,
-                                floorSlots, chunkSlots, range},
+                                floorSlots, chunkSlots, range, 0.0f},
             {group.down_columns, tiles, 1}, downGrid, {GGUF_STAGED_THREADS * downPartitions, 1, 1});
   graph.specialize(passFormats<2>({down.routed.formatId, down.shared.formatId}));
   graph.addresses(weights.chunks.planes());

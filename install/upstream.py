@@ -107,11 +107,23 @@ def companion_named(name):
     """Whether a GGUF is named as a file published beside a model rather
     than a model: an MTP head (mtp-*.gguf, as ggml-org publishes one for each
     quant) or an importance matrix (imatrix*.gguf, *-imatrix.gguf, or
-    *.imatrix.gguf as mradermacher names theirs). Neither is a target."""
+    *.imatrix.gguf as mradermacher names theirs), a DSpark draft
+    (dspark*.gguf, upstream.dspark_files) or a shared Engram table at the
+    root (root_table). None is a target."""
     stem = Path(name).stem.lower()
-    return stem.startswith(("mtp-", "imatrix")) or stem.endswith(
-        (".imatrix", "-imatrix")
+    return (
+        stem.startswith(("mtp-", "imatrix", "dspark"))
+        or stem.endswith((".imatrix", "-imatrix"))
+        or root_table(name)
     )
+
+
+def root_table(name):
+    """Whether a root GGUF is the table the split GGUFs beside it share as
+    their last part under a name of its own, as ISTA-DASLab publishes
+    DeepSeek-V4.1-Flash's Engram tables (MODEL-Engram-IQ4_NL.gguf beside
+    MODEL-VARIANT-00001-of-00006.gguf ..., parts 1 to 5)."""
+    return "/" not in name and "-engram" in Path(name).stem.lower()
 
 
 SPLIT_NAME = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
@@ -127,13 +139,17 @@ def shared_table(files):
     """The GGUF of a repository's SHARED_TABLES folder that a root split GGUF
     without its last part takes as that part: its Q8_0 table, which streams
     as fast as a wider one in half the download, else its only one; None
-    without the folder, or with several tables and no Q8_0."""
+    without the folder, or with several tables and no Q8_0. A table at the
+    root under a name of its own (root_table) counts as one."""
     tables = sorted(
         name
         for name in files
-        if name.startswith(SHARED_TABLES)
-        and name.endswith(".gguf")
-        and "/" not in name[len(SHARED_TABLES) :]
+        if name.endswith(".gguf")
+        and (
+            name.startswith(SHARED_TABLES)
+            and "/" not in name[len(SHARED_TABLES) :]
+            or root_table(name)
+        )
     )
     q8_0 = [name for name in tables if Path(name).stem.lower().endswith("-q8_0")]
     if len(q8_0) == 1:
@@ -1377,7 +1393,11 @@ def publish(models_root, link, record, files, *, keep_tower=False):
     starting servers wait for, and its record is taken again under the lock."""
     models_root.mkdir(parents=True, exist_ok=True)
     # One record per linked file, however many assembly paths link it.
-    records = _file_records(assembly.recorded(link), set(files.values()))
+    records = _file_records(
+        assembly.recorded(link),
+        set(files.values()),
+        assembly.recorded_files(models_root),
+    )
     # Everything written under the models root is written under the lock.
     with models.installation_lock(models_root):
         # The record of the assembly the link names, which this one replaces.
@@ -1441,11 +1461,12 @@ def publish(models_root, link, record, files, *, keep_tower=False):
     return published
 
 
-def _file_records(previous, paths):
+def _file_records(previous, paths, known=None):
     """The record of each of paths (assembly.file_record), keeping the
     digest previous, an assembly's record or None, holds of one unchanged
-    since."""
-    recorded = {}
+    since, or else the one another assembly records (`known`, by path:
+    assembly.recorded_files)."""
+    recorded = dict(known or {})
     for entry in previous["files"].values() if previous else ():
         recorded[entry["path"]] = entry
     return {
@@ -1487,6 +1508,25 @@ def _changes(installed, family, draft):
     return changes
 
 
+class NoDraft:
+    """The draft source of an installation without a draft (--draft-model
+    none, or a family no draft is released for), whose cycles verify the
+    host's chains alone: no files, and recorded as the draft repository
+    models.NO_DRAFT."""
+
+    name = models.NO_DRAFT
+    revision = None
+    unreachable_reason = None
+    files = frozenset()
+
+    @staticmethod
+    def identity():
+        return {"repo": models.NO_DRAFT, "revision": None}
+
+
+NO_DRAFT = NoDraft()
+
+
 def _resolve_draft(family, selection, installed, target):
     """The draft's repository, --draft-model or else the family's DFlash2
     release, at the commit of --draft-revision or else of its default
@@ -1494,8 +1534,11 @@ def _resolve_draft(family, selection, installed, target):
     and none for a commit an installation of it records (Repository.resolve).
     Otherwise, or when it cannot be resolved, the installed draft stands in;
     without one, a commit the Hub cache holds, else it fails with the
-    target's reason and class."""
+    target's reason and class. --draft-model none, and a family no draft is
+    released for without --draft-model, install none (NO_DRAFT)."""
     name = selection.draft_model or family.draft_repo
+    if name is None or name == models.NO_DRAFT:
+        return NO_DRAFT
     recorded = installed and installed["sources"]["draft"]
     asked = target.listed
     if recorded and not asked:
@@ -1528,7 +1571,10 @@ def _draft(target, installed, draft, following=0):
     as this start resolved it, when it is not the installed draft, or else
     the installed one, which is kept too when draft cannot be fetched
     (downloaded and checked for the target). following is the bytes of the
-    downloads after it (Repository.download's reserve)."""
+    downloads after it (Repository.download's reserve). An installation
+    without a draft has no files of one."""
+    if draft is NO_DRAFT:
+        return draft, {}
     family = target.family
     recorded = installed and installed["sources"]["draft"]
     if draft.identity() != recorded:
@@ -1551,6 +1597,30 @@ def _at(repo):
     return f"{repo.name}@{repo.revision[:12]}" if repo.revision else repo.name
 
 
+def dspark_files(repo, target, following=0):
+    """The DSpark draft in repo for target's family, downloaded, by assembly
+    path: the one dspark*.gguf file at the root of the repository, or the
+    --draft-model GGUF itself. The engine checks it against the target when
+    the model loads (runtime/model/DSpark.hpp readDSparkLayout)."""
+    found = sorted(
+        name
+        for name in repo.files
+        if "/" not in name
+        and name.lower().startswith("dspark")
+        and name.lower().endswith(".gguf")
+    )
+    if repo.revision is None and len(repo.files) == 1:
+        found = sorted(repo.files)
+    if len(found) != 1:
+        held = f": {', '.join(found)}" if found else ""
+        raise models.ModelError(
+            f"{repo.name} does not hold one DSpark GGUF for {target.family.name}"
+            f" (dspark*.gguf at its root{held})"
+        )
+    downloaded = repo.download(set(found), reserve=following)
+    return {"draft/" + name: path for name, path in downloaded.items()}
+
+
 def draft_files(repo, target, following=0):
     """The DFlash2 draft in repo for target's family, downloaded, by assembly
     path: config.json, the safetensors weights and the mask embedding when
@@ -1559,6 +1629,8 @@ def draft_files(repo, target, following=0):
     target's (check_model); following is the bytes of the downloads after
     them (Repository.download's reserve)."""
     family = target.family
+    if family.dspark:
+        return dspark_files(repo, target, following)
     ggufs = sorted(n for n in repo.files if "/" not in n and n.endswith(".gguf"))
     if "config.json" not in repo.files and len(ggufs) == 1:
         return _gguf_draft(repo, ggufs[0], target, following)

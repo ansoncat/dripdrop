@@ -27,7 +27,9 @@ namespace splash::ops {
 // SigmoidBiased selects by sigmoid(score) plus the block's selection bias
 // (BlockMoeWeights::selectionBias) and weights by each one's sigmoid(score)
 // over the sum of theirs, at least 2^-14, times MoeShape::routedScale.
-enum class MoeRouter : uint8_t { Softmax, SigmoidNormalized, SigmoidBiased };
+// SqrtSoftplusNormalized (DeepSeek-V4.1's) is a biased selection, with a
+// shared expert, by sqrt(softplus(score)) in place of the sigmoid.
+enum class MoeRouter : uint8_t { Softmax, SigmoidNormalized, SigmoidBiased, SqrtSoftplusNormalized };
 
 // The experts' activation: SwiGlu, silu(gate) * up; ReluSquared, relu(up)^2
 // of an expert without a gate projection.
@@ -70,17 +72,22 @@ inline constexpr std::array kCompiledMoeRoutings{
     // block (the model runs its own).
     CompiledMoeRouting{MoeRouter::SigmoidBiased, 0, false, SPLASH_MOE_WIDE_EXPERT_SLOTS, "_sigmoid_bias_s0", "_s0",
                        false, 0, 0, "", MoeActivation::ReluSquared},
+    // DeepSeek-V4.1's: a biased sqrt-softplus selection, and an ungated
+    // shared expert of the routed experts' width.
+    CompiledMoeRouting{MoeRouter::SqrtSoftplusNormalized, 1, false, SPLASH_MOE_WIDE_EXPERT_SLOTS,
+                       "_sqrtsoftplus_s1", "", true},
 };
 
 // A biased selection is the sigmoid router's, of a block without a shared
-// expert (moe_route_select_f32_sigmoid_biased_s0).
+// expert (moe_route_select_f32_sigmoid_biased_s0), or the sqrt-softplus
+// router's, whose shared expert is ungated (moe_route_select_f32_*sqrtsoftplus_s1).
 static_assert(std::ranges::all_of(kCompiledMoeRoutings,
                                   [](const CompiledMoeRouting &compiled) {
-                                    return !compiled.selectionBias ||
-                                           (compiled.router == MoeRouter::SigmoidNormalized &&
-                                            !compiled.sharedSlices && !compiled.sharedGate);
+                                    return (compiled.router == MoeRouter::SqrtSoftplusNormalized) ==
+                                               (compiled.selectionBias && compiled.sharedSlices) &&
+                                           (!compiled.selectionBias || !compiled.sharedGate);
                                   }),
-              "a biased selection is a sigmoid router's without a shared expert");
+              "a biased selection is a sigmoid router's without a shared expert or a sqrt-softplus one's");
 
 // The shared expert is sharedSlices experts every row visits after its
 // routed ones, ids experts to experts + sharedSlices - 1: each has the
@@ -94,6 +101,10 @@ struct MoeShape final {
   uint32_t expertsPerToken = 0;
   uint32_t expertIntermediateSize = 0;
   MoeRouter router = MoeRouter::Softmax;
+  // The SwiGLU clamp of every expert, routed and shared: up to [-limit,
+  // limit] and gate to at most limit before silu(gate) * up (DeepSeek-V4.1's
+  // 10); 0 for none.
+  float swigluLimit = 0.0f;
   uint32_t sharedSlices = 1;
   bool sharedGate = true;
   // The format of the router's rows (QuantizedSegment::rows), which picks its
@@ -111,7 +122,8 @@ struct MoeShape final {
   bool int8Experts = false;
   // A biased selection ranks the experts by sigmoid(score) plus each one's
   // bias (BlockMoeWeights::selectionBias) and scales its weights by
-  // routedScale, as a SigmoidBiased router does; it is 1 for every other.
+  // routedScale, as a SigmoidBiased router does (DeepSeek-V4.1's 1.5, by
+  // sqrt(softplus(score))); it is 1 for every other.
   bool selectionBias = false;
   float routedScale = 1.0f;
   // The softcaps of a SwiGLU's gate factor and up value

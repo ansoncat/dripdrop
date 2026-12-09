@@ -55,10 +55,11 @@ def prepare_local_model(
     one name, the name's whole file before its split parts, beside any
     vision projector named mmproj.
     draft: the directory of a DFlash2 draft (config.json and safetensors
-    weights) trained for the target's family. Without one, the draft
-    released for the family is taken from the Hugging Face cache
-    (HF_HUB_CACHE), at the commit last recorded there for its default
-    branch, as `hf download REPO` and `splash serve` record it.
+    weights) trained for the target's family, or "none" (models.NO_DRAFT)
+    to decode without one, as a family no draft is released for does.
+    Without one, the draft released for the family is taken from the Hugging
+    Face cache (HF_HUB_CACHE), at the commit last recorded there for its
+    default branch, as `hf download REPO` and `splash serve` record it.
     mmproj: a GGUF target's vision projector, a GGUF file, with which it
     serves images; a GGUF target serves text only without one, as one of a
     family without a vision tower (Flint) always does. An MLX target's
@@ -98,7 +99,8 @@ def prepare_local_model(
 def _prepare_paths(target, draft, mmproj, language_only, models_dir):
     """prepare_local_model of an absolute target, whose ModelError gives the
     reason alone."""
-    draft = None if draft is None else _path(draft)
+    if draft is not None and draft != models.NO_DRAFT:
+        draft = _path(draft)
     mmproj = None if mmproj is None else _path(mmproj)
     models_root = Path(models_dir).expanduser().resolve()
     return _prepare(target, draft, mmproj, language_only, models_root)
@@ -111,7 +113,7 @@ def _prepare(target, draft, mmproj, language_only, models_root):
             f"{mmproj} is a vision projector, which a model that serves text "
             "only (language_only) does not load"
         )
-    if draft and not draft.is_dir():
+    if draft and draft != models.NO_DRAFT and not draft.is_dir():
         raise ModelError(
             f"draft {draft} is not a directory: a DFlash2 draft is the "
             "directory of its config.json and safetensors weights"
@@ -127,7 +129,9 @@ def _prepare(target, draft, mmproj, language_only, models_root):
         source, inspected = _inspect(target, mmproj, language_only, Path(scratch))
         inspected = _prepared_tower(target, mmproj, source, inspected, Path(scratch))
         repo = _draft(inspected.family, draft)
-        files = upstream.draft_files(repo, inspected)
+        files = (
+            {} if repo is upstream.NO_DRAFT else upstream.draft_files(repo, inspected)
+        )
     files |= {path: source.paths[name] for path, name in inspected.files.items()}
     record = upstream.assembly_record(str(target), inspected, source, repo)
     return upstream.publish(models_root, link, record, files)
@@ -251,6 +255,9 @@ def _split_parts(target):
     entry = _entry(target, beside)
     for found in upstream.root_targets(beside):
         if found.split and entry in found.files:
+            if found.table:
+                # Its last part a table it shares (upstream.shared_table).
+                return upstream.target_files(found)
             return upstream.split_order(
                 found.files, f"the split GGUF {found.name} in {target.parent}"
             )
@@ -290,7 +297,10 @@ def _draft(family, draft):
     """The draft's files: the directory draft, or else, without one, the
     draft released for family at the commit the Hugging Face cache records
     for its default branch, with no request to the Hub
-    (hub.Repository.resolve)."""
+    (hub.Repository.resolve). "none", and a family no draft is released for
+    without one, install none (upstream.NO_DRAFT)."""
+    if draft == models.NO_DRAFT or (not draft and family.draft_repo is None):
+        return upstream.NO_DRAFT
     if draft:
         return hub.Repository.local_directory(draft)
     try:

@@ -26,7 +26,7 @@ if __name__ == "__main__" and not __package__:
     __package__ = "install"
 
 from server import serve_options
-from server.chat_format import FLINT, INKLING2, NEMOTRON, QWEN, ChatFormat
+from server.chat_format import DEEPSEEK, FLINT, INKLING2, NEMOTRON, QWEN, ChatFormat
 from server.images import INKLING_IMAGES, NEMOTRON_IMAGES, QWEN_IMAGES, ImageFormat
 
 from . import models
@@ -53,6 +53,9 @@ NEMOTRON_SAMPLING = SamplingDefaults(temperature=1.0, top_p=0.95, top_k=0)
 # What Inkling 2's GGUF release states (general.sampling.temp, top_p, top_k):
 # temperature 1.0 over every token.
 INKLING2_SAMPLING = SamplingDefaults(temperature=1.0, top_p=1.0, top_k=0)
+# What DeepSeek publishes with its models: temperature 1.0, top_p 1.0, and no
+# top_k.
+DEEPSEEK_SAMPLING = SamplingDefaults(temperature=1.0, top_p=1.0, top_k=0)
 
 
 @dataclass(frozen=True)
@@ -65,8 +68,8 @@ class ModelFamily:
     # release publishes it (config.json and BF16 safetensors), or as one
     # LiLiCorr GGUF, which installations convert (dflash_gguf.py).
     # Installations follow its default branch as they follow the target's.
-    # None while no draft is released for the family: an installation names
-    # one with --draft-model.
+    # None while no draft is released for the family: an installation decodes
+    # without one unless --draft-model names one.
     draft_repo: str | None
     # How the family's model reasons and calls tools, and the tokens it
     # shares with the engine (server/chat_format.py).
@@ -96,6 +99,10 @@ class ModelFamily:
     text_fallback: bool = False
     # Whether its models run a looped adapter's passes (--loop-adapter).
     loops: bool = False
+    # Whether the family's drafts are DSpark GGUFs, the one dspark*.gguf file
+    # of a repository or a local file (DeepSeek-V4.1-Flash's own drafter),
+    # rather than DFlash2 checkpoints.
+    dspark: bool = False
 
 
 FAMILIES = (
@@ -157,6 +164,17 @@ FAMILIES = (
         NEMOTRON_SAMPLING,
         state_formats=("fp32",),
         image_format=NEMOTRON_IMAGES,
+    ),
+    # Splash serves its text alone, and an installation decodes without its
+    # DSpark drafter unless --draft-model names one (its 8 GB of weights
+    # beside the target's).
+    ModelFamily(
+        "DeepSeek-V4.1-Flash",
+        None,
+        DEEPSEEK,
+        DEEPSEEK_SAMPLING,
+        vision=False,
+        dspark=True,
     ),
 )
 

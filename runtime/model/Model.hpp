@@ -1007,6 +1007,9 @@ public:
   // reach (ModelBatchItem::stateCaptures), which keeps its lanes' draft
   // context windows current for those states to take.
   [[nodiscard]] virtual bool capturesInDecode() const noexcept { return false; }
+  // Whether this model runs Causal Encoder-Decoder (CED) prefill, skipping
+  // decoder layers on state-only chunks and flooring decoder window attention.
+  [[nodiscard]] virtual bool cedPrefillEnabled() const noexcept { return false; }
   // Copies the request's committed state at its current page-aligned
   // boundary into the buffers of a cached state, taken as reserveState()
   // takes them: the state of a boundary its prefill command ended at without

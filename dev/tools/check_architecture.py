@@ -107,6 +107,10 @@ ENGINE_MODEL_BOUNDARY = frozenset(
 # types they define (concrete_model_types).
 CONCRETE_MODEL_HEADERS = (
     "model/DFlashDraft.hpp",
+    "model/DSpark.hpp",
+    "model/DSparkDraft.hpp",
+    "model/DeepSeek41.hpp",
+    "model/DeepSeek41Target.hpp",
     "model/Flint.hpp",
     "model/Inkling2Loop.hpp",
     "model/Inkling2LoopSteps.hpp",
@@ -429,8 +433,10 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # held through its publication, which its lane's retired checkpoint and the
 # room made for it left without units of blocks another writer took over
 # (Cache::TailHold).
-# The Nemotron fork adds 44 on 1.7.8 (35,321): 35,365.
-ENGINE_LINE_BUDGET = 35_365
+# The Nemotron fork adds 44 on 1.7.8 (35,321): 35,365. DeepSeek-V4.1 adds 8:
+# a table that only streams (StreamedPart::streamsOnly), a CED prefill's
+# planned checkpoints left out, and a draftless target's verify rows reported.
+ENGINE_LINE_BUDGET = 35_373
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(
@@ -676,7 +682,8 @@ def identifier_parts(identifier: str) -> list[str]:
 
 def family_names(path: Path) -> list[tuple[str, str]]:
     """The name and the draft's repository of each family the installer
-    serves (FAMILIES in install/families.py)."""
+    serves (FAMILIES in install/families.py), an empty name for a family no
+    draft is released for."""
     families = next(
         node.value
         for node in ast.parse(path.read_text()).body

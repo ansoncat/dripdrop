@@ -653,8 +653,8 @@ std::pair<uint32_t, bool> routerFormatOf(const MoeShape &shape, const std::vecto
 // moeInt8Experts takes the routings the int8 passes compile alone: a block
 // whose six expert tensors, its shared slots' too, are af4g64 takes them
 // under every MoE family's routing but Inkling-2-Mini's (no shared expert, a
-// softcapped SwiGLU) and Nemotron-H's (ungated ReLU^2 experts), and a block of
-// Q8_0 under none.
+// softcapped SwiGLU), Nemotron-H's (ungated ReLU^2 experts) and
+// DeepSeek-V4.1's (a clamped SwiGLU), and a block of Q8_0 under none.
 void int8ExpertRoutings() {
   model::forEachFamily([&](const auto &family) {
     if (family.ffnKind != model::QwenFfnKind::SparseMoe) return;
@@ -668,7 +668,7 @@ void int8ExpertRoutings() {
       block.down = {segment(format, slots * h, n), segment(format, h, n)};
       const BlockMoeWeights *blocks[] = {&block};
       const bool takes = format == GGUF_FMT_AF4G64 && name != "Inkling-2-Mini" &&
-                         shape.activation == ops::MoeActivation::SwiGlu;
+                         shape.activation == ops::MoeActivation::SwiGlu && shape.swigluLimit == 0.0f;
       test::require(moeInt8Experts(shape, blocks) == takes, name + "'s " + formatName(format) + " experts " +
                                                                (takes ? "miss" : "take") + " the int8 passes");
     }
@@ -900,9 +900,20 @@ void attentionPlans(Golden &golden, const std::string &name, const ExecutionPlan
             (lanes <= SPLASH_DEFAULT_LANES ? verify : verifyWide).add(planned(variant + " lanes " + std::to_string(lanes) + " history " + std::to_string(history),
                                [&] { return stepPlan(plans, each, family.attentionQueryHeads, layout, v); }));
           }
-        // The q/k norms of each type the family's loaders store (test::familyNorms).
+        // The q/k norms of each type the family's loaders store (test::familyNorms),
+        // where its layout runs paged attention (not DeepSeek-V4.1's latent
+        // attention, whose plans are refused above).
         const auto ofFamily = [&](const auto &other) { return std::string_view(other.family) == f; };
-        if (library)
+        const bool paged = [&] {
+          try {
+            static_cast<void>(chunkPlan(plans, kAttentionRows[0], kAttentionHistories[0], family.attentionQueryHeads,
+                                        layout, v));
+            return true;
+          } catch (const std::exception &) {
+            return false;
+          }
+        }();
+        if (library && paged)
           for (const bool float32 : test::normsOfFamilies(ofFamily))
             library->queryKeyNorms(name + " " + f + " " + variant + (float32 ? " f32" : " bf16") + " norms",
                                    family.attentionQueryHeads, layout, v, float32);
@@ -1266,8 +1277,13 @@ void warmupCovers(const std::string &name, const ExecutionPlans &plans, std::vec
         check("attention " + f + (format == kv::Format::Int8 ? " int8" : " bf16") + " window " +
                   std::to_string(v.windowTokens) + (v.rotated ? " rope" : " nope"),
               kAttentionHistories, [&](uint32_t rows, uint32_t history) {
-                const AttentionPlan plan = chunkPlan(plans, rows, history, family.attentionQueryHeads, layout, v);
-                return plan.splitPipeline() + " " + plan.reducePipeline();
+                // A layout of no paged attention (DeepSeek-V4.1's latent
+                // attention, whose prefill runs its own kernels) is refused
+                // alike at every chunk, as the golden records it.
+                return attempt([&] {
+                  const AttentionPlan plan = chunkPlan(plans, rows, history, family.attentionQueryHeads, layout, v);
+                  return plan.splitPipeline() + " " + plan.reducePipeline();
+                });
               });
     }
     // Relative attention's kernels as a chunk runs them, a dispatch's direct

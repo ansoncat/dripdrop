@@ -82,6 +82,18 @@ UNUSABLE = {
         "--recalibrate-ane",
         "--loop-adapter",
     },
+    # It serves text alone, in its own KV format and without a recurrent
+    # state.
+    "DeepSeek-V4.1-Flash": {
+        "--language-only",
+        "--state-format",
+        "--cached-states",
+        "--sparse-kv-memory",
+        "--disable-ane",
+        "--recalibrate-ane",
+        "--max-image-pixels",
+        "--loop-adapter",
+    },
 }
 # The context each family's models serve: their native window, and the most
 # past it, with YaRN, which stretches only the Qwen families'. Inkling 2's own
@@ -89,6 +101,7 @@ UNUSABLE = {
 # Qwen4-35B-A3B's native window is the runtime's KV ceiling, without YaRN.
 CONTEXT = {
     "Flint": (262144, 262144),
+    "DeepSeek-V4.1-Flash": (1048576, 1048576),
     "Inkling-2-Mini": (1010000, 1010000),
     "Nemotron-3.5-Bolt": (262144, 262144),
     "Nemotron-3.5-Super": (1048576, 1010000),
@@ -106,7 +119,8 @@ class OptionReportTests(unittest.TestCase):
             {name: set(family["unusable"]) for name, family in report.items()},
             UNUSABLE,
         )
-        # Flint, Inkling 2 and Nemotron serve their native windows alone,
+        # Flint, DeepSeek-V4.1-Flash, Inkling 2 and Nemotron serve their
+        # native windows alone,
         # Super's to the bound below; YaRN stretches the others'.
         self.assertEqual(
             {
