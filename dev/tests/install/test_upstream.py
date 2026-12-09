@@ -2786,6 +2786,18 @@ class UpstreamTest(unittest.TestCase):
                 (broken / "draft/config.json").write_text(config)
                 with self.assertRaises(models.ModelError):
                     assembly.vocabulary(broken)
+        # Without a draft config (DeepSeek-V4.1's DSpark GGUF, or no draft),
+        # the target's config.json's.
+        draftless = self.root / "draftless"
+        (draftless / "draft").mkdir(parents=True)
+        (draftless / "draft/dspark-Model-Q8_0.gguf").write_bytes(b"")
+        (draftless / "config.json").write_text('{"vocab_size": 129280}')
+        self.assertEqual(assembly.vocabulary(draftless), 129280)
+        (draftless / "config.json").write_text("{}")
+        with self.assertRaisesRegex(
+            models.ModelError, "config.json names no vocabulary"
+        ):
+            assembly.vocabulary(draftless)
 
     def test_a_recorded_path_that_climbs_out_of_its_snapshot_is_never_freed(self):
         fake = fake_hub(self, self.cache)
