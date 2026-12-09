@@ -54,7 +54,7 @@ struct DSparkLayout final {
 [[nodiscard]] DFlashDraftLayout dsparkDraftLayout(const DSparkLayout &layout);
 
 // The DSpark GGUF of a model's draft/ directory, if it holds one: the one
-// .gguf file there.
+// .gguf file there, and no config.json of a DFlash2 draft.
 [[nodiscard]] std::optional<std::filesystem::path> findDSparkGguf(const std::filesystem::path &directory);
 
 struct DSparkWeights final {

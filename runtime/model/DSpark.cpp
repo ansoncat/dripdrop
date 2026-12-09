@@ -72,7 +72,9 @@ DFlashDraftLayout dsparkDraftLayout(const DSparkLayout &layout) {
 
 std::optional<std::filesystem::path> findDSparkGguf(const std::filesystem::path &directory) {
   std::optional<std::filesystem::path> found;
-  if (!std::filesystem::is_directory(directory)) return found;
+  // A DFlash2 draft is its config.json and safetensors; a GGUF beside them
+  // (Nemotron-H's LiLiCorr, the source the installer converted) is no DSpark.
+  if (!std::filesystem::is_directory(directory) || std::filesystem::exists(directory / "config.json")) return found;
   for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator(directory)) {
     if (entry.path().extension() != ".gguf") continue;
     if (found) throw GgufError("a draft directory holds more than one GGUF: " + directory.string());

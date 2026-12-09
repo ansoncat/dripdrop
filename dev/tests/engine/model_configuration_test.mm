@@ -84,12 +84,15 @@ constexpr std::string_view kLargeMoeGgufConfig =
     R"("head_dim":256,"num_experts":256,"num_hidden_layers":48,"vocab_size":248320}})";
 
 // The descriptor inspection makes of model's assembly.
-model::ModelDescriptor inspect(const SourceModel &model) {
+// draftGguf, a GGUF the installer leaves beside the draft's config (the
+// LiLiCorr source of Nemotron-H's), named in draft/.
+model::ModelDescriptor inspect(const SourceModel &model, std::string_view draftGguf = {}) {
   const test::TemporaryDirectory root("splash-source-model");
   std::filesystem::create_directory(root.path() / "draft");
   test::writeFile(root.path() / "model.json", model.record);
   test::writeFile(root.path() / "config.json", model.config);
   test::writeFile(root.path() / "draft" / "config.json", model.draft);
+  if (!draftGguf.empty()) test::writeFile(root.path() / "draft" / std::string(draftGguf), "");
   return model::inspectModelRoot(root.path());
 }
 
@@ -145,6 +148,11 @@ void testFamilies(const std::filesystem::path &fixtures) {
               boltDescriptor.targetSource == model::TargetSource::Gguf &&
               boltDescriptor.draft == test::nemotronBoltDraft(),
           "a GGUF Nemotron 3.5 Bolt made another descriptor");
+  // Its LiLiCorr GGUF beside the converted draft is no DSpark draft.
+  require(inspect(mlxModel(fixtures, "nemotron-3.5-bolt").with(&SourceModel::record, R"("mlx-affine")", R"("gguf")"),
+                  "Bolt-LiLiCorr.gguf")
+                  .draft == test::nemotronBoltDraft(),
+          "a GGUF beside a DFlash2 draft's config was read as a DSpark draft");
   // Its KV pages also hold the QSA indexer's pooled keys and its states the
   // PLE convolution's history and the indexer's pending keys, which another
   // family's do not.
