@@ -232,6 +232,34 @@ class DsmlReadingTests(unittest.TestCase):
                     {"days": 3, "note": {"a": [1]}, "other": '{"a": [1]}'},
                 )
 
+    def test_a_value_s_mark_picks_between_a_string_and_another_type(self):
+        # Where its schema allows a string and another type, string="true"
+        # reads the text as the string and string="false" as JSON.
+        def text(mark):
+            return (
+                f'<{DSML} calls>\n<{DSML} invoke name="pick">\n'
+                f'<{DSML} parameter name="x" string="{mark}">3</{DSML} parameter>\n'
+                f"</{DSML} invoke>\n</{DSML} calls>"
+            )
+
+        for schema in (
+            {"type": ["string", "integer"]},
+            {"anyOf": [{"type": "integer"}, {"type": "string"}]},
+        ):
+            schemas = {"pick": {"type": "object", "properties": {"x": schema}}}
+            for mark, value in (("true", "3"), ("false", 3)):
+                for size in (None, 3):
+                    with self.subTest(schema=schema, mark=mark, size=size):
+                        _, calls, _ = project(
+                            text(mark),
+                            tool_policy(schemas),
+                            size=size,
+                            syntax=DEEPSEEK_DSML,
+                        )
+                        self.assertEqual(
+                            json.loads(calls[0]["function"]["arguments"]), {"x": value}
+                        )
+
     def test_the_space_around_the_block_frames_the_calls(self):
         call = ("time", {})
         for text in (
@@ -393,6 +421,43 @@ class DsmlGrammarTests(unittest.TestCase):
                 (dsml_calls(("time", {})), True),
             ],
         )
+
+    def test_a_value_of_a_string_or_another_type_is_generated_either_way(self):
+        # A string and another type, by a type array, a union or an enum of
+        # both in either order: the string marked as text, the other as JSON.
+        for schema in (
+            {"type": ["string", "integer"]},
+            {"anyOf": [{"type": "string"}, {"type": "integer"}]},
+            {"enum": ["3", 3]},
+            {"enum": [3, "3"]},
+        ):
+            parameters = {
+                "type": "object",
+                "properties": {"x": schema},
+                "required": ["x"],
+            }
+            tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "pick",
+                        "parameters": parameters,
+                        "strict": True,
+                    },
+                }
+            ]
+            grammar = self.grammar(
+                tool_schema.normalize_tools(tools, "required", True)[1]
+            )
+            with self.subTest(schema=schema):
+                self.assert_accepts(
+                    grammar,
+                    [
+                        (dsml_calls(("pick", {"x": "3"})), True),
+                        (dsml_calls(("pick", {"x": 3})), True),
+                        (dsml_calls(("pick", {"x": [3]})), False),
+                    ],
+                )
 
     def test_what_the_grammar_writes_reads_back_as_written(self):
         arguments = {"city": "New York", "days": 2, "units": "imperial"}

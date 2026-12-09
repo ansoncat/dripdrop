@@ -625,16 +625,24 @@ class StreamingToolCallProjector:
         self.parameter_count += 1
         return f"{separator}{json_codec.dumps(name)}:"
 
-    def _begin_parameter(self, name, events, marked_json=False):
+    def _begin_parameter(self, name, events, marked_json=None):
         name = name.strip(NAME_SPACE)
         # A repeated parameter keeps its first value, which may have streamed;
         # a parameter without a name keeps none.
         kept = name and name not in self.parameter_names
         self.parameter_names.add(name)
         self.parameter_name = name if kept else None
-        self.value_types = self.parameter_types.get(name, self.other_types)
-        if marked_json and not self.value_types:
-            self.value_types = _MARKED_JSON
+        types = self.parameter_types.get(name, self.other_types)
+        # A template that marks each value as text or JSON (DSML's
+        # string="true" and "false", marked_json) picks between a string and
+        # the schema's other types.
+        if marked_json and not types:
+            types = _MARKED_JSON
+        elif marked_json:
+            types = (set(types) - {"string"}) or types
+        elif marked_json is False and types and "string" in types:
+            types = {"string"}
+        self.value_types = types
         # A value whose schema gives it no type, or the type string alone, is
         # its text and streams as it is written; any other waits for its end
         # to convert.
@@ -909,7 +917,11 @@ class StreamingToolCallProjector:
                     break
                 name, end = found
                 self._begin_parameter(
-                    name, events, end is not None and end == syntax.json_key_close
+                    name,
+                    events,
+                    end == syntax.json_key_close
+                    if end is not None and syntax.json_key_close
+                    else None,
                 )
                 continue
             if self.state == "value":

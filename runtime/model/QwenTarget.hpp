@@ -232,8 +232,8 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
       });
     };
     const auto captured = [&] {
-      // A target without a draft (--draft-model none; Nemotron-H's and
-      // DeepSeek-V4.1's releases have none) captures no layers.
+      // A target installed without a draft (--draft-model none) captures no
+      // layers.
       if (!captureLayerCount) return true;
       if (captureLayerCount > ExecutionLimits::maximumDraftTargetLayers) return false;
       const auto ids = captureLayers();

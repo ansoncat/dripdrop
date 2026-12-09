@@ -730,7 +730,8 @@ def _type_reader(root):
 def _literal_texts(schema, root):
     """The values a parameter of `schema` takes when the schema lists them
     all, as the grammar writes each in a call's value tags: a string as its
-    text, any other value as JSON, each text with whether it is JSON. An enum
+    text, any other value as JSON, each a (text, whether it is JSON) pair, in
+    order, a string and a JSON value of the same text both. An enum
     or const lists its values, a schema whose only type is null or boolean
     lists that type's, a union lists its members' and a local reference its
     target's, narrowed by allOf members that list theirs. None when the
@@ -750,15 +751,16 @@ def _literal_texts(schema, root):
         kind = kind[0] if isinstance(kind, list) and len(kind) == 1 else kind
         members = node.get("anyOf", node.get("oneOf"))
         if values is not None:
-            result = {}
-            for value in values:
-                if isinstance(value, str):
-                    result.setdefault(value, False)
-                else:
-                    result.setdefault(json.dumps(value, separators=(",", ":")), True)
+            result = dict.fromkeys(
+                (value, False)
+                if isinstance(value, str)
+                else (json.dumps(value, separators=(",", ":")), True)
+                for value in values
+            )
         elif kind in ("null", "boolean"):
             result = dict.fromkeys(
-                ["null"] if kind == "null" else ["true", "false"], True
+                (text, True)
+                for text in (["null"] if kind == "null" else ["true", "false"])
             )
         elif isinstance(members, list) and members:
             result = {}
@@ -777,11 +779,7 @@ def _literal_texts(schema, root):
                 result = (
                     member_texts
                     if result is None
-                    else {
-                        text: is_json
-                        for text, is_json in result.items()
-                        if text in member_texts
-                    }
+                    else dict.fromkeys(pair for pair in result if pair in member_texts)
                 )
         texts[id(node)] = result
         return result
@@ -1202,23 +1200,36 @@ def _parameter_rules(rule, opening, value_schema, syntax):
         return None
     # Each choice of value, with whether it is JSON.
     rules, choices, structured = [], [], []
+    # Whether any text may be the value, a string's; the listed ones are
+    # among it.
+    raw = False
     for member in _union_members(value_schema):
         texts = _literal_texts(member, value_schema)
         if texts is None:
             types = schema_types(member, value_schema)
             if types is None or "string" in types:
-                # Any text may be the value; the listed ones are among it. A
-                # value of no type may be marked as JSON too, and reads so.
-                close = text_close
-                if types is None and json_close != text_close:
-                    close = f"({text_close} | {json_close})"
-                return [
-                    f"{rule}: {opening} {close} {rule}_value",
-                    *_raw_value(syntax, f"{rule}_value"),
-                ]
+                # A value of no type may be marked as JSON too, and reads so.
+                if types is None or json_close == text_close:
+                    close = text_close
+                    if types is None and json_close != text_close:
+                        close = f"({text_close} | {json_close})"
+                    return [
+                        f"{rule}: {opening} {close} {rule}_value",
+                        *_raw_value(syntax, f"{rule}_value"),
+                    ]
+                # A template that marks each value as text or JSON (DSML's
+                # string="true" and "false") writes the member's other
+                # types marked as JSON.
+                raw = True
+                kind = member.get("type") if isinstance(member, dict) else None
+                if isinstance(kind, list) and len(others := types - {"string"}):
+                    structured.append(
+                        {**member, "type": [t for t in kind if t in others]}
+                    )
+                continue
             structured.append(member)
             continue
-        for text, is_json in texts.items():
+        for text, is_json in texts:
             if syntax.value_close in text:
                 raise APIError(400, "tool parameter enum contains XML framing")
             if text:
@@ -1241,6 +1252,19 @@ def _parameter_rules(rule, opening, value_schema, syntax):
         )
         schema = _grammar_compatible_schema(schema)
         choices.append((f"%json {json.dumps(schema, separators=(',', ':'))}", True))
+    if raw:
+        # Any text follows the text close; the JSON choices follow theirs.
+        json_values = " | ".join(
+            dict.fromkeys(choice for choice, is_json in choices if is_json)
+        )
+        close = f"{text_close} {rule}_value"
+        if json_values:
+            close = f"({close} | {json_close} ({json_values}) {closing})"
+        return [
+            *rules,
+            f"{rule}: {opening} {close}",
+            *_raw_value(syntax, f"{rule}_value"),
+        ]
     if not choices:
         return None
     if text_close == json_close:
