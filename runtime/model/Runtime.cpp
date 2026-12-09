@@ -4578,8 +4578,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
     const std::optional<ops::ThinkingCutoff> &cutoff = policy.thinkingCutoff;
     const uint32_t rowCap = impl_->nemotronMaxRows;
     const uint32_t left = impl_->verifyBudget ? remaining : rowCap;
-    // Without a draft, the anchor alone.
-    depths[lane] = impl_->draftModel
+    // Without a draft (neither DFlash2 nor DSpark), the anchor alone.
+    depths[lane] = impl_->drafts()
                        ? std::min({left, rowCap, cutoff && cutoff->row ? cutoff->row + 1 : rowCap}) - 1
                        : 0;
     proposals[lane] = impl_->proposeChain(entry, lane, policy, depths[lane]);
