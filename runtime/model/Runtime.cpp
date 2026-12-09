@@ -4958,10 +4958,12 @@ void Runtime::prepareWarmupDecode(uint64_t requestId, uint32_t anchor) {
 
 std::vector<uint32_t> Runtime::prefillRowClasses() const { return impl_->prefillClasses; }
 std::string Runtime::activationsDescription(uint32_t contextTokens) const {
-  // Each attention layer's variant, where they attend through paged attention.
+  // Each attention layer's variant, where they attend through paged attention
+  // (not DeepSeek-V4.1's latent attention).
   std::vector<ops::AttentionVariant> paged;
   const QwenTargetGeometry &target = impl_->geometry.target;
-  for (uint32_t layer = 0; impl_->relativeAttention.empty() && layer < target.kvLayout.attentionLayers; ++layer)
+  for (uint32_t layer = 0;
+       target.pagedAttention() && impl_->relativeAttention.empty() && layer < target.kvLayout.attentionLayers; ++layer)
     if (std::find(paged.begin(), paged.end(), target.attentionVariant(layer)) == paged.end())
       paged.push_back(target.attentionVariant(layer));
   return impl_->operators.activationsDescription(target.kvLayout, target.attentionQueryHeads, contextTokens, paged, impl_->relativeAttention);
