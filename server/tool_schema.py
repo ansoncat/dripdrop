@@ -1221,10 +1221,14 @@ def _parameter_rules(rule, opening, value_schema, syntax):
                 # string="true" and "false") writes the member's other
                 # types marked as JSON.
                 raw = True
-                kind = member.get("type") if isinstance(member, dict) else None
-                if isinstance(kind, list) and len(others := types - {"string"}):
+                if others := types - {"string"}:
+                    kind = member.get("type") if isinstance(member, dict) else None
+                    # A member whose types come by its reference, union or
+                    # allOf keeps them, narrowed to the others.
                     structured.append(
                         {**member, "type": [t for t in kind if t in others]}
+                        if isinstance(kind, list)
+                        else {"allOf": [member], "type": sorted(others)}
                     )
                 continue
             structured.append(member)

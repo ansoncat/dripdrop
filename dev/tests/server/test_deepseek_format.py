@@ -424,17 +424,20 @@ class DsmlGrammarTests(unittest.TestCase):
 
     def test_a_value_of_a_string_or_another_type_is_generated_either_way(self):
         # A string and another type, by a type array, a union or an enum of
-        # both in either order: the string marked as text, the other as JSON.
+        # both in either order, or a reference to a type array: the string
+        # marked as text, the other as JSON.
         for schema in (
             {"type": ["string", "integer"]},
             {"anyOf": [{"type": "string"}, {"type": "integer"}]},
             {"enum": ["3", 3]},
             {"enum": [3, "3"]},
+            {"$ref": "#/$defs/V"},
         ):
             parameters = {
                 "type": "object",
                 "properties": {"x": schema},
                 "required": ["x"],
+                "$defs": {"V": {"type": ["string", "integer"]}},
             }
             tools = [
                 {
