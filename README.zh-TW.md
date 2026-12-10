@@ -37,12 +37,12 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 
 ## 安裝預先編譯版
 
-[1.7.8-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.7.8-dripdrop.1)：
+[1.8.0-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.8.0-dripdrop.1)：
 Apple silicon、macOS 26.4 以上，沒有簽章。裝成 `dripdrop` 指令（在 `~/.local`），不會蓋掉
 Homebrew 的 `splash` 或先前裝的 `splash-nemotron`。
 
 ```bash
-curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.7.8-dripdrop.1/install.sh | sh
+curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.8.0-dripdrop.1/install.sh | sh
 dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 ```
 
