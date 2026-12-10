@@ -6,58 +6,55 @@
 
 **A local inference engine for Apple silicon, built around the model.**
 
-> **This is a fork of [incoai/splash](https://github.com/incoai/splash).** It adds
-> NVIDIA Nemotron 3.5 Bolt (74B-A9B) and Nemotron 3.5 Super VL (120B-A12B), with
-> NVIDIA's LiLiCorr drafts, RADIO vision, and SSD expert streaming for both
-> ([Nemotron 3.5](#nemotron-35-this-fork)), and video input for both.
-> It can also project a control vector out of Qwen3.8-Flash-Next
-> ([control vector](#qwen38-flash-next-control-vector-this-fork)).
-> Everything else is upstream. 中文說明：[README.zh-TW.md](README.zh-TW.md).
+> **DripDrop is a fork of [incoai/splash](https://github.com/incoai/splash)**
+> that adds models and features not (yet) upstream. Everything below this box
+> is upstream's README; the fork's own documentation is
+> [docs/dripdrop.md](docs/dripdrop.md). 中文說明：[README.zh-TW.md](README.zh-TW.md).
 >
-> - `nemotron` (this default branch): all of the fork's changes, merged with
->   upstream's 1.7.5.
-> - `nemotron-1.7.5`: that merge as its own branch; `nemotron-1.7.4`,
->   `nemotron-1.7.3`, `nemotron-1.7.2`, `nemotron-1.7`, `nemotron-1.6.1` and
->   `nemotron-1.6` are the earlier merges with 1.7.4, 1.7.3, 1.7.2, 1.7.0,
->   1.6.1 and 1.6.0.
-> - `main`: tracks upstream unchanged.
-> - Other branches each stack on the one before, on upstream's `main` of
->   October 31 (after 1.5.0), for changes that may be proposed upstream:
->   - `nemotron-3.5-bolt`: Bolt with its LiLiCorr draft and RADIO vision, as
->     proposed in [incoai/splash#633](https://github.com/incoai/splash/issues/633).
->   - `bolt-streaming`: streams Nemotron-H's routed experts from the SSD.
->   - `bench-tight-memory`: `backend-benchmark` warm-up under a tight `--max-memory`.
->   - `super-vl`: Nemotron 3.5 Super VL, and NVFP464 for its official NVFP4 GGUF.
->   - `nemotron-video`: video input with NVIDIA's EVS pruning.
->   - The Flash-Next control vector is only on `nemotron`; it isn't meant for
->     upstream.
+> What the fork adds:
 >
-> The desktop app and Homebrew formula below are upstream's and don't include
-> these changes. Install the fork's prebuilt
-> [1.7.5-nemotron.1](https://github.com/ansoncat/splash-nemotron/releases/tag/1.7.5-nemotron.1)
-> (unsigned; Apple silicon, macOS 26.4 or later) as a `splash-nemotron`
-> command, beside any Homebrew `splash`:
+> - **NVIDIA Nemotron 3.5 Bolt (74B-A9B) and Super VL (120B-A12B)**, with
+>   NVIDIA's LiLiCorr drafts, RADIO vision, SSD expert streaming and video
+>   input ([Nemotron 3.5](docs/dripdrop.md#nemotron-35)).
+> - **DeepSeek-V4.1-Flash with its DSpark drafter**, from
+>   [incoai/splash#619](https://github.com/incoai/splash/pull/619) by
+>   Thomas Zenkel (not merged upstream), ported to 1.7.8 with fixes and an
+>   opt-in CED prefill ([DeepSeek-V4.1](docs/dripdrop.md#deepseek-v41-flash)).
+> - **A Qwen3.8-Flash-Next control vector**
+>   ([control vector](docs/dripdrop.md#qwen38-flash-next-control-vector)).
+>
+> | Branch | What it holds |
+> | --- | --- |
+> | `main` (default) | the fork, verified on real models; releases come from here |
+> | `dev` | merges and development, ahead of `main` |
+> | `splash-official` | upstream's `main`, unchanged |
+> | `nemotron`, `ds41-pr619`, `nemotron-1.x` | frozen earlier lines, kept for reference |
+>
+> The desktop app, Homebrew formula and CI badge below are upstream's and
+> don't include these changes. Install the fork's prebuilt
+> [1.7.8-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.7.8-dripdrop.1)
+> (unsigned; Apple silicon, macOS 26.4 or later) as a `dripdrop` command,
+> beside any Homebrew `splash` or earlier `splash-nemotron`:
 >
 > ```bash
-> curl -fsSL https://github.com/ansoncat/splash-nemotron/releases/download/1.7.5-nemotron.1/install.sh | sh
-> splash-nemotron serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
+> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.7.8-dripdrop.1/install.sh | sh
+> dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 > ```
 >
-> Or build this branch from source. It needs macOS 26.4 or
-> later, Xcode 26 or newer with its Metal Toolchain, and Python 3.12–3.14
+> Or build it from source. It needs macOS 26.4 or later, Xcode 26 or newer
+> with its Metal Toolchain, and Python 3.12–3.14
 > ([build requirements](docs/README.md)):
 >
 > ```bash
-> git clone -b nemotron https://github.com/ansoncat/splash-nemotron.git
-> cd splash-nemotron
+> git clone https://github.com/ansoncat/dripdrop.git
+> cd dripdrop
 > make -j4
 > ./splash serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 > ```
 >
-> The first serve sets up Python dependencies and downloads the model and its
-> draft. Run `./splash` from this checkout wherever upstream's docs say `splash`.
-> If `make` reports a missing Metal Toolchain, install it with
-> `xcodebuild -downloadComponent MetalToolchain`.
+> A source build's command is still `./splash`; use it wherever upstream's
+> docs say `splash`. If `make` reports a missing Metal Toolchain, install it
+> with `xcodebuild -downloadComponent MetalToolchain`.
 
 Splash runs coding agents and OpenAI or Anthropic compatible applications on
 one Mac. It combines [DFlash 2](https://inco.ai/blog/dflash2/) speculative
@@ -183,104 +180,6 @@ reported by the API. Omit `--draft-model` to use the family's draft from the
 Hub cache, or add `--mmproj /models/mmproj-BF16.gguf` for a GGUF's vision.
 See [local model files](docs/models.md#local-model-files) for details.
 
-### Nemotron 3.5 (this fork)
-
-Bolt's draft is NVIDIA's `NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr-GGUF`,
-picked automatically. NVIDIA ships it only as a GGUF, so the installer converts
-it once into a BF16 DFlash2 checkpoint.
-
-```bash
-./splash serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
-```
-
-Super has no automatic draft. Download the target, ggml-org's LiLiCorr draft
-and unsloth's mmproj with the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli)
-(about 54 GB), then serve them as local files:
-
-```bash
-hf download unsloth/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-GGUF \
-  --include 'UD-IQ2_XXS/*' --include mmproj-BF16.gguf --local-dir ~/models/super
-hf download ggml-org/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-GGUF \
-  lilicorr-NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4.gguf --local-dir ~/models/super/lilicorr
-./splash serve --model local/Super \
-  --model-dir ~/models/super/UD-IQ2_XXS/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-UD-IQ2_XXS-00001-of-00003.gguf \
-  --draft-model ~/models/super/lilicorr --mmproj ~/models/super/mmproj-BF16.gguf \
-  --activations bf16
-```
-
-The first serve prepares these files, converting the draft once; later starts
-reuse it.
-
-- Serve Bolt and Super with `--activations bf16`. Since upstream 1.7.2, M5 and
-  newer Macs run Q8_0 prefill with int8 activations by default. On our 64 GB
-  M5 Pro, Bolt decoded about 4% slower (fewer draft tokens accepted) and its
-  prefill didn't get faster, and Super's automatic context with resident
-  experts dropped from 205K to 197K tokens.
-- When the experts don't fit, `--expert-memory auto` streams the routed experts
-  from the SSD, as for the other MoE families.
-- Super's native window is 1,048,576 tokens; Splash serves it up to 1,010,000,
-  the most `--max-context` takes, which is also its `auto` ceiling.
-- Super's official NVFP4 GGUF loads too: its routed down projection has
-  2,688-wide rows, which load as NVFP464
-  ([formats](docs/models.md#gguf-targets)).
-- Both models take video: a `video_url` or `input_video` part with a base64 MP4
-  or QuickTime data URL. Splash samples 1 frame per second, up to 128 frames
-  (`--video-fps`, `--video-max-frames`), and lays the frames out as NVIDIA's
-  processor does, two to a temporal patch, each pair labelled with its
-  timestamps. Like the processor, it prunes 70% of the video's tokens by
-  default (EVS, `--video-pruning`; `0` keeps them all), so a 2-minute video at
-  1 FPS costs about 6.2K tokens instead of 16.8K. Prompt token counts match the
-  processor's. Only the GOPs holding sampled frames are decoded: a
-  30–60-minute video took about 20 s here. A video may be up to 256 MiB and take up
-  to 120 s to decode; its base64 exceeds the default request size above about
-  96 MiB, so serve long videos with `--max-request-size 1G`.
-
-Limits outside this fork:
-
-- Use ggml-org's Super LiLiCorr, not unsloth's: unsloth's doesn't match the
-  official config (2 KV heads, no window, YaRN).
-- Expert streaming was measured on a 64 GB Mac under `--max-memory`, not yet on
-  a 32 GB one.
-
-Not done yet:
-
-- The Mamba-2 state is fp32 only; `--state-format bf16` is refused. A BF16 state
-  needs its own kernels and a check of its error over long conversations.
-- Video frames are decoded in software (the hardware decoder stalls while
-  Super holds most of memory), the track's rotation is ignored, and WebM is
-  refused. Neither model has an audio encoder.
-- The kernels cover these two models' shapes only, as for every family; other
-  Nemotron-H geometries are refused until they get their own variants.
-- Super's draft states its own window of 8,192 tokens; it sees the engine's
-  2,048-token draft context, a compile-time size of every draft kernel. Its
-  acceptance at 33K tokens matches short prompts', so the window stays until a
-  prompt shows a drop. Its other two settings make no difference: its output
-  head is the target's rounded to NVFP4, and its ε of 1e-5 against the
-  kernels' 1e-6 changes its norms by under one part in a million.
-
-### Qwen3.8-Flash-Next control vector (this fork)
-
-`--control-vector` takes a llama.cpp control-vector GGUF and projects its
-directions out of Flash-Next's residual streams, `h -= (h·d)d` after each
-layer, in prefill and verify alike. `--control-vector-layers FIRST-LAST`
-limits it to those layers; direction N applies after layer N, as in llama.cpp.
-
-```bash
-./splash serve --model ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Q2_0 \
-  --control-vector ~/models/cvec/china-v1.gguf --control-vector-layers 4-44
-```
-
-- Every request is projected; send `"control_vector": false` to leave it out
-  for one request ([API](docs/api.md#control-vector)). Projected and plain
-  requests batch together and keep separate prefix caches.
-- Other models refuse the option at startup.
-- With `china-v1.gguf` from `zjj1993/Qwen3.8-Flash-Next-uncensored-china`
-  on layers 4–44, measured here (Q2_0, same session, greedy): answers to
-  24 direct political questions stopped stating the official line (6 → 0)
-  and stopped refusing June 4th; HumanEval+ and BFCL simple and multiple
-  didn't drop, and BFCL parallel went from 38% to 52%. Names and framing
-  inside ordinary tasks didn't change.
-
 ## Settings
 
 Memory and context are sized automatically, up to the model's native context
@@ -354,129 +253,6 @@ That is **2.5–3.2×** as fast on the 35B and **4.5–5.3×** on the 27B
 
 Splash uses BF16 KV and `--disable-ane` in this comparison.
 [Benchmark details](docs/performance.md#gguf-against-llamacpp)
-
-### Nemotron 3.5 on this fork
-
-Measured by the fork's maintainer on an M5 Pro (20-core GPU, 64 GB): greedy,
-thinking off, prefix cache off, runs of each engine interleaved in one session.
-These are not upstream's numbers.
-
-Bolt against llama.cpp (b11681 with its DFlash draft), decode speed in tok/s:
-
-| Prompt | llama.cpp | **Splash** | Ratio |
-| --- | ---: | ---: | ---: |
-| Code | 45–46 | **115–120** | 2.5–2.6× |
-| English prose | 34–40 | **62–68** | 1.6–2.0× |
-| Traditional Chinese prose | 30–32 | **49–55** | 1.6–1.9× |
-| 33K-token document, explained | 30 | **61** | 2.1× |
-
-Time to first token is 1.6× as fast at 2K, 5K and 33K tokens. llama.cpp runs a
-copy of the official GGUF with the Mamba tensors in Q8_0, since its Metal
-backend doesn't run them in NVFP4; Splash runs the official GGUF.
-
-> **Streamed experts before 1.7.4-nemotron.1**: chunks of a streamed prefill
-> group shared one latent buffer, so on Bolt and Super a prompt prefilled in
-> groups of two or more 2,048-token chunks was prefilled wrong. Resident runs
-> weren't affected. 1.7.4-nemotron.1 fixes this. On streamed Super
-> `UD-IQ3_XXS`, the fix took agentic coding through Claude Code from 0 to 8 of
-> 9 runs passed, and answers on a ~33K-token document from 24 to 36 of 36.
-> For the streamed figures below (Bolt at `20G` and `38G`, Super `UD-IQ3_XXS`):
-> - Prefill speed and the time of each decode step don't depend on the bug.
-> - Decode speed on prompts over 2,048 tokens does, through what the model
->   writes and so how many draft tokens it accepts. After the fix, Super's
->   decode on such prompts measured 0.80–0.97× the earlier figures (the 32K
->   figure `40.5` was measured before the fix). Shorter prompts measured
->   0.95–1.04×.
-> - The HumanEval+, BFCL and Traditional Chinese results come mostly from
->   prompts under 2,048 tokens and probably weren't affected, but haven't been
->   rerun.
->
-> The Super NVFP4 row was measured after the fix.
-
-- **Bolt with streamed experts**, `--max-memory 20G`: about 0.7× the resident
-  decode speed, with logits bit-identical to resident on an early build (80 prefixes). This was simulated on the
-  64 GB Mac and hasn't been run on a 32 GB one.
-- **Memory optimizations (1.7.3-nemotron.2)**: fixed Nemotron-H latent MoE
-  prefill scratch sizing, aliased Mamba-2/MoE prefill scratch (−1.28 GiB on
-  Super, −438 MiB on Bolt), deferred RADIO vision weight loading until the first
-  image or video (−1.57 GiB), and capped streamed expert staging at 320 MiB
-  (Super staging 1,296 → 319 MiB; Bolt widest layer 387 → 320 MiB; Super NVFP4 keeps 410 MiB so a long prefill chunk takes at most 8 load rounds per layer and stays within Metal’s 512 command buffers). On 64 GB,
-  Super `UD-IQ2_XXS` now stays 100% resident at 256K context (~46.9 GiB actual),
-  and Super `UD-IQ3_XXS` streams at 80–82% residency (95.5% decode hit rate) at
-  full 256K context with 0.85× `UD-IQ2_XXS` decode speed (up from 0.56–0.70× on
-  1.5).
-
-| Model | GGUF | Experts on 64 GB (256K) | Decode |
-| --- | --- | --- | --- |
-| Bolt | NVIDIA NVFP4 (24 GB) | resident (~25.0 GiB actual) | baseline |
-| Bolt | unsloth UD-IQ2_XXS | resident | 0.94–1.19× |
-| Bolt | unsloth UD-Q4_K_XL (46.7 GiB) | resident (or 95% with `--expert-memory 38G`) | 0.82× (1.01× at `38G`) |
-| Super VL | unsloth UD-IQ2_XXS (47.6 GiB) | resident (~46.9 GiB actual) | baseline (0.54–0.75× Bolt) |
-| Super VL | unsloth UD-IQ3_XXS (55.7 GiB) | 80–82% resident, streamed (~47.3 GiB actual) | 0.85× (34–57 tok/s; 32k 40.5) |
-| Super VL | ggml-org NVFP4 (71.6 GiB) | 52% resident, streamed (83% decode hit rate) | 0.36–0.50× streamed `UD-IQ3_XXS` (13–22 tok/s; 1.7.4-nemotron.1, after the fix) |
-
-On HumanEval+, BFCL and a Traditional Chinese check, Super's `UD-IQ2_XXS` and
-`UD-IQ3_XXS` showed no statistically significant difference (Super's NVFP4
-wasn't measured). Bolt's `UD-Q4_K_XL` improved BFCL multiple over NVIDIA's NVFP4
-(96% vs 91%, p = 0.021), but leaked more Simplified Chinese (5.43% vs 2.31%) and
-trailed Super `UD-IQ3_XXS` on BFCL parallel (69% vs 81%, p = 0.0022) at the same
-~53.5 GiB wired footprint. The maintainer runs Bolt's NVFP4 and Super's
-`UD-IQ3_XXS`.
-
-#### Choosing a quantization (December 2026)
-
-NVIDIA's 24 GB Bolt GGUF, called NVFP4 above, isn't NVFP4 throughout: its
-routed and shared experts are IQ2_XXS (2.06 bits per weight), recovered with
-quantization-aware distillation (QAD) from the BF16 model. Only the Mamba layers
-are NVFP4, and the embedding and output Q8_0. Decode reads every active
-expert's bytes, so it decodes faster than unsloth's larger quantizations.
-
-KL against unsloth's Q8_0 (experts streamed), teacher-forced on the 2,011
-assistant positions of three agentic shell conversations of 12,288 tokens in
-Bolt's chat template, on 1.7.5-nemotron.1 with BF16 activations and KV. Decode
-and wired memory come from a separate interleaved run with the default int8 KV,
-the median of nine prompts against the official GGUF:
-
-| Bolt GGUF | Size | KL mean | Top-1 | NLL (Q8_0: 1.4109) | Decode | Wired |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| NVIDIA 24 GB | 22.0 GB | 0.065 | 89.7% | 1.4816 | 1.00× | 25.9 GiB |
-| unsloth UD-IQ2_XXS | 22.0 GB | 0.0525 | 91.0% | 1.4523 | | |
-| unsloth UD-IQ2_M | 24.6 GB | 0.042 | 91.6% | 1.4321 | | |
-| unsloth UD-Q2_K_XL | 28.8 GB | 0.026 | 94.4% | 1.4128 | 0.95× | 32.6 GiB |
-| unsloth UD-IQ3_XXS | 31.6 GB | 0.020 | 94.3% | 1.4126 | 0.92× | 36.3 GiB |
-| unsloth UD-Q3_K_XL | 39.0 GB | 0.0094 | 95.9% | 1.4099 | 0.87× | 43.6 GiB |
-| unsloth UD-Q4_K_XL | 50.2 GB | 0.0050 | 97.1% | 1.4125 | 0.81× | 52.4 GiB |
-
-- Splitting the same prefill at other points moved Q8_0's own logits by a KL
-  of 0.0018 on the positions it touched, so the ranking holds; Q3_K_XL and
-  Q4_K_XL are the closest pair.
-- The tasks didn't follow the KL. BFCL multi_turn_miss_param (20 questions,
-  thinking on) scored 10, 10, 9, 10 and 9 for the NVIDIA GGUF, Q2_K_XL,
-  IQ3_XXS, Q3_K_XL and Q4_K_XL, and every one scored 17 of 20 on irrelevance.
-  Simplified Chinese in Traditional Chinese answers (12 prompts, 3 times each)
-  was 5.69% for the NVIDIA GGUF and 5.14% for Q2_K_XL, inside the spread
-  between two runs of one GGUF (2.4–8.1%).
-- NVIDIA's model card puts the 24 GB GGUF 2–5 points under BF16 on most of its
-  benchmarks; 20-question spot checks can't resolve a gap that size.
-
-Super, unsloth `UD-Q3_K_XL` (about half the KL of `UD-IQ3_XXS` on unsloth's
-chart) against `UD-IQ3_XXS`, both streamed under `--max-memory 44G`: decode
-0.84× (median of six prompts), BFCL multi_turn_miss_param 10 against 14 of 20,
-irrelevance 18 against 17, Simplified Chinese 0.00% against 0.10%.
-
-The maintainer keeps Bolt's NVIDIA 24 GB GGUF and Super's `UD-IQ3_XXS`.
-
-Video, Bolt at 1 FPS and up to 128 frames, greedy, EVS pruning off (`0`)
-against the default `0.7`:
-
-| Set | Thinking | Questions | Pruning 0 | Pruning 0.7 | Prompt tokens |
-| --- | --- | ---: | ---: | ---: | --- |
-| MVBench, 3 tasks (3–20 s clips) | off | 600 | 58.0% | 57.7% | −57% |
-| Video-MME long (30–60 min) | on | 102 | 41.2% | 45.1% | −61% |
-
-Neither difference is significant (McNemar p 0.89 and 0.45). On Video-MME,
-a third of the answers ran out of their 16,384 tokens while thinking and count
-as wrong, and only videos up to 256 MiB were used.
 
 ## Design
 

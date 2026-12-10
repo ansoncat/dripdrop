@@ -1,53 +1,49 @@
-# Splash Nemotron fork 中文說明
+# DripDrop 中文說明
 
-這是 [incoai/splash](https://github.com/incoai/splash) 的 fork，在 Splash 上加了
-NVIDIA Nemotron 3.5 兩顆模型：
+DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache-2.0，維護者修改），
+加上上游還沒有的模型與功能；其餘和上游相同，上游的使用說明見 [README.md](README.md)。
+英文的完整說明在 [docs/dripdrop.md](docs/dripdrop.md)。
 
-- **Bolt**（74B-A9B）：自動下載 NVIDIA 的 LiLiCorr 草稿模型，支援看圖。
-- **Super VL**（120B-A12B）：要自己下載 target、草稿與 mmproj，支援看圖。
-- 兩顆都能從 SSD 串流 expert（記憶體不夠放全部 expert 時）。
-- Super 原生視窗是 1,048,576 token；Splash 最多開到 1,010,000（`--max-context` 的上限，
-  `auto` 也以此為上限）。
-- 兩顆都能看影片，並照官方做法修剪影片 token（EVS）。
-- Bolt 和 Super 建議加 `--activations bf16` 啟動。上游 1.7.2 起，M5 以後的 Mac 跑 Q8_0 prefill 預設用
-  int8 activation。在我們的 64 GB M5 Pro 上，Bolt decode 約慢 4%（草稿接受數變少）、prefill 也沒變快，
-  Super 常駐 expert 時的自動 context 從 205K 降到 197K token。
+這個 fork 多了：
 
-另外 Qwen3.8-Flash-Next 可以投影掉 control vector（[下面](#flash-next-control-vector)），只在 `nemotron`，不打算送上游。
+- **NVIDIA Nemotron 3.5 Bolt**（74B-A9B）：自動下載 NVIDIA 的 LiLiCorr 草稿模型，支援看圖。
+- **NVIDIA Nemotron 3.5 Super VL**（120B-A12B）：要自己下載 target、草稿與 mmproj，支援看圖。
+  - 兩顆都能從 SSD 串流 expert（記憶體不夠放全部 expert 時），也都能看影片，並照官方做法修剪影片 token（EVS）。
+  - Super 原生視窗是 1,048,576 token；Splash 最多開到 1,010,000（`--max-context` 的上限，`auto` 也以此為上限）。
+  - Bolt 和 Super 建議加 `--activations bf16` 啟動。上游 1.7.2 起，M5 以後的 Mac 跑 Q8_0 prefill 預設用
+    int8 activation。在我們的 64 GB M5 Pro 上，Bolt decode 約慢 4%（草稿接受數變少）、prefill 也沒變快，
+    Super 常駐 expert 時的自動 context 從 205K 降到 197K token。
+- **DeepSeek-V4.1-Flash** 與 DSpark 草稿：來自上游未合併的
+  [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.7.8 並修正（[下面](#deepseek-v41-flash)）。
+- **Qwen3.8-Flash-Next control vector**（[下面](#flash-next-control-vector)），不打算送上游。
 
-其餘功能和上游相同；上游的使用說明見 [README.md](README.md)。`nemotron` 已合併上游
-1.7.5。上游的桌面 App 和 Homebrew 版不含這些改動，請用下面 fork 的預先編譯版，或從原始碼編譯。
+上游的桌面 App、Homebrew 版和 CI badge 都是上游的，不含這些改動；請用下面的預先編譯版，或從原始碼編譯。
 
 ## 分支
 
 | 分支 | 內容 |
 | --- | --- |
-| `nemotron`（預設） | 全部改動＋README，已合併上游 1.7.5 |
-| `nemotron-1.7.5` | 上游 1.7.5 的合併，單獨留一個分支 |
-| `nemotron-1.7.4` | 先前上游 1.7.4 的合併 |
-| `nemotron-1.7.3` | 先前上游 1.7.3 的合併 |
-| `nemotron-1.7.2` | 先前上游 1.7.2 的合併 |
-| `nemotron-1.7` | 先前上游 1.7.0 的合併 |
-| `nemotron-1.6.1` | 先前上游 1.6.1 的合併 |
-| `nemotron-1.6` | 先前上游 1.6.0 的合併 |
-| `main` | 只追上游，不改 |
-| `nemotron-3.5-bolt` | Bolt 與草稿、看圖（[incoai/splash#633](https://github.com/incoai/splash/issues/633)） |
-| `bolt-streaming` | 在前一個之上：SSD 串流 expert |
-| `bench-tight-memory` | 在前一個之上：`backend-benchmark` 小記憶體暖機 |
-| `super-vl` | 在前一個之上：Super VL、官方 NVFP4 GGUF（NVFP464） |
-| `nemotron-video` | 在前一個之上：影片輸入與 EVS 修剪 |
+| `main`（預設） | 實機驗證過的版本；release 從這裡出 |
+| `dev` | 合併與開發，走在 `main` 前面 |
+| `splash-official` | 上游的 `main`，不改 |
+| `nemotron` | Nemotron 線到 1.7.8 為止，凍結 |
+| `ds41-pr619` | PR 619 加上我們在 1.7.0 上的修正，凍結 |
+| `nemotron-1.x` | 先前各次合併上游 release 的分支，凍結 |
+| `nemotron-pr` | 送上游的 Nemotron 改動（[incoai/splash#771](https://github.com/incoai/splash/pull/771)） |
 
-`nemotron-3.5-bolt` 到 `nemotron-video` 這五個分支仍基於上游 10-31 的 `main`（1.5.0 之後）。
+同步上游以上游的 release 為單位：合併進 `dev`、跑測試、用真實權重驗證（Bolt、Super 串流、Flash-Next＋control vector
+要和合併前逐字相同；DeepSeek-V4.1 要有起草、KL 要接近），通過後 `main` 才 fast-forward 過去，並發
+`<上游版號>-dripdrop.<N>`（prerelease）。
 
 ## 安裝預先編譯版
 
-[1.7.5-nemotron.1](https://github.com/ansoncat/splash-nemotron/releases/tag/1.7.5-nemotron.1)：
-Apple silicon、macOS 26.4 以上，沒有簽章。裝成 `splash-nemotron` 指令（在 `~/.local`），不會蓋掉
-Homebrew 的 `splash`。
+[1.7.8-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.7.8-dripdrop.1)：
+Apple silicon、macOS 26.4 以上，沒有簽章。裝成 `dripdrop` 指令（在 `~/.local`），不會蓋掉
+Homebrew 的 `splash` 或先前裝的 `splash-nemotron`。
 
 ```bash
-curl -fsSL https://github.com/ansoncat/splash-nemotron/releases/download/1.7.5-nemotron.1/install.sh | sh
-splash-nemotron serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
+curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.7.8-dripdrop.1/install.sh | sh
+dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 ```
 
 ## 編譯與啟動
@@ -55,15 +51,31 @@ splash-nemotron serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF 
 需要 macOS 26.4 以上、Xcode 26 以上（含 Metal Toolchain）、Python 3.12–3.14。
 
 ```bash
-git clone -b nemotron https://github.com/ansoncat/splash-nemotron.git
-cd splash-nemotron
+git clone https://github.com/ansoncat/dripdrop.git
+cd dripdrop
 make -j4
 ./splash serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 ```
 
-第一次啟動會裝 Python 套件、下載模型與草稿。`make` 若說缺 Metal Toolchain，執行
-`xcodebuild -downloadComponent MetalToolchain`。Super 的下載與啟動指令見
-[README 的 Nemotron 3.5 段](README.md#nemotron-35-this-fork)。
+從原始碼編出來的指令仍叫 `./splash`，只有 release 裝的叫 `dripdrop`。第一次啟動會裝 Python 套件、下載模型與草稿。
+`make` 若說缺 Metal Toolchain，執行 `xcodebuild -downloadComponent MetalToolchain`。Super 的下載與啟動指令見
+[docs/dripdrop.md 的 Nemotron 3.5 段](docs/dripdrop.md#nemotron-35)。
+
+## DeepSeek-V4.1-Flash
+
+```bash
+./splash serve --model unsloth/DeepSeek-V4.1-Flash-1017-GGUF:UD-IQ1_S \
+  --draft-model unsloth/DeepSeek-V4.1-Flash-1017-GGUF --language-only
+```
+
+- 移植到 1.7.8 時修了 DSpark 不起草的問題（沒修的話完全沒有草稿 token）。
+- CED prefill 預設關，要開就在 server 的環境設 `SPLASH_DS41_CED=1`。它算出的頁與狀態跟完整 prefill 不同，所以
+  persistent prefix cache 分開放。
+- `--model-dir` 旁可以用本機的 DSpark GGUF 當 `--draft-model`。
+- 實測（M5 Pro 20 核 GPU、64 GB，維護者自測；權重原始、KV bf16、activation 預設、greedy、thinking 關，跟 PR 619 的版本同場次交錯）：
+  unsloth `UD-IQ1_S` 帶 DSpark，六題（42 到 28K token）decode 17–29 tok/s（中位約 20），約是 PR 619 版本的 1.1×，
+  草稿接受數相近。輸出和 PR 619 版本不完全相同：80 個位置的教師強制 KL 平均 4.8e-3，top-1 有 77 個相同，
+  不同的 3 個都是近似平手（差距 < 0.08 logit）。Bolt、Super、Flash-Next 移植前後逐字相同。
 
 ## 影片
 
@@ -174,4 +186,4 @@ irrelevance 18 對 17，簡體字 0.00% 對 0.10%。
 
 維護者維持 Bolt 官方 24 GB 檔與 Super `UD-IQ3_XXS`。
 
-其他數字（Super、expert 串流、各量化版）見 [README 的 Performance 段](README.md#nemotron-35-on-this-fork)。
+其他數字（Super、expert 串流、各量化版）見 [docs/dripdrop.md 的實測段](docs/dripdrop.md#nemotron-35-measurements)。
