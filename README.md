@@ -20,7 +20,7 @@
 >   input ([Nemotron 3.5](docs/dripdrop.md#nemotron-35)).
 > - **DeepSeek-V4.1-Flash with its DSpark drafter**, from
 >   [incoai/splash#619](https://github.com/incoai/splash/pull/619) by
->   Thomas Zenkel (not merged upstream), ported to 1.7.8 with fixes and an
+>   Thomas Zenkel (not merged upstream), ported to 1.8.0 with fixes and an
 >   opt-in CED prefill ([DeepSeek-V4.1](docs/dripdrop.md#deepseek-v41-flash)).
 > - **A Qwen3.8-Flash-Next control vector**, not proposed upstream
 >   ([control vector](docs/dripdrop.md#qwen38-flash-next-control-vector)).

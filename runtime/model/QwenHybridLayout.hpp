@@ -284,6 +284,8 @@ struct QwenTargetDimensions {
   // The KV formats its starts take (--kv-format, kv::FormatFacts): INT8 and
   // BF16, every family's, and a format its attention was trained with
   // (Qwen4-35B-A3B's NVFP4). Any other start stops (kvFormatRefusal).
+  // DeepSeek-V4.1 keeps both though its pages are BF16 (fixedKvFormat), so a
+  // start with the default INT8 is not refused.
   kv::Formats kvFormats = kv::kElementFormats;
 
   [[nodiscard]] constexpr bool singleBlockLayers() const noexcept {

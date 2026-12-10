@@ -450,8 +450,9 @@ and indexers' projections load as the MoE router does, F32, BF16 or any of
 the linears' quantized formats (not F16) as stored: the published
 quantizations store them as BF16 or, as ggml-org's Q2_K and unsloth's
 UD-Q4_K_XL do, as Q8_0, and orcarouter's abliterated Mix-256G three
-compressor gates as Q5_K. Its Engram tables load as IQ4_NL alone, so
-unsloth's F8_E4M3 Engram part is refused.
+compressor gates as Q5_K. Its Engram tables load in a GGUF quantization the
+engine reads as stored (ISTA-DASLab's IQ4_NL, a Q5_K); one it would convert,
+as unsloth's F8_E4M3 Engram part is, is refused.
 
 BF16 and F16 are formats of the image like the quantized ones, for the tensors
 a quantized file keeps unquantized: UD-Q8_K_XL keeps the 27B's attention
@@ -1556,8 +1557,10 @@ splash serve --model local/qwen \
 `--model` remains required in `OWNER/REPO[:VARIANT]` form as the API's model
 name; it selects no files and makes no Hub request in this mode. Preparation
 never contacts the Hub, whether or not `--offline` is set. `--draft-model`
-must name a local compatible DFlash2 draft directory; without one, the
-family's released draft must already be in the Hub cache at the commit its
+names a local compatible DFlash2 draft directory, DeepSeek-V4.1's local DSpark
+GGUF file, or `none` to decode without a draft; a family no draft is released
+for runs without one. Otherwise the family's released draft must already be
+in the Hub cache at the commit its
 default branch records, as `hf download REPO` or `splash serve` leaves it, or,
 where the cache lacks it or holds only part of it, a draft the family named
 before ([Drafts](#drafts)): `RadixArk/Qwen4-35B-A3B-Dflash2` for

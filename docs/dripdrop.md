@@ -91,7 +91,7 @@ Not done yet:
 
 DeepSeek-V4.1-Flash and its DSpark block drafter come from
 [incoai/splash#619](https://github.com/incoai/splash/pull/619) by Thomas
-Zenkel, which isn't merged upstream. DripDrop ports it from 1.7.0 to 1.7.8,
+Zenkel, which isn't merged upstream. DripDrop ports it from 1.7.0 to 1.8.0,
 with these changes:
 
 - DSpark drafts again on 1.7.8. Without the fix, the port decoded with no
