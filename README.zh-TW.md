@@ -28,7 +28,7 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 | `splash-official` | 上游的 `main`，不改 |
 | `nemotron` | Nemotron 線到 1.7.8 為止，凍結 |
 | `ds41-pr619` | PR 619 加上我們在 1.7.0 上的修正，凍結 |
-| `nemotron-1.x` | 先前各次合併上游 release 的分支，凍結 |
+| `nemotron-1.*` | 先前各次合併上游 release 的分支（`nemotron-1.6` 到 `nemotron-1.7.8`），凍結 |
 | `nemotron-pr` | 送上游的 Nemotron 改動（[incoai/splash#771](https://github.com/incoai/splash/pull/771)） |
 
 同步上游以上游的 release 為單位：合併進 `dev`、跑測試、用真實權重驗證（Bolt、Super 串流、Flash-Next＋control vector
@@ -65,17 +65,20 @@ make -j4
 
 ```bash
 ./splash serve --model unsloth/DeepSeek-V4.1-Flash-1017-GGUF:UD-IQ1_S \
-  --draft-model unsloth/DeepSeek-V4.1-Flash-1017-GGUF --language-only
+  --draft-model unsloth/DeepSeek-V4.1-Flash-1017-GGUF
 ```
 
 - 移植到 1.7.8 時修了 DSpark 不起草的問題（沒修的話完全沒有草稿 token）。
 - CED prefill 預設關，要開就在 server 的環境設 `SPLASH_DS41_CED=1`。它算出的頁與狀態跟完整 prefill 不同，所以
   persistent prefix cache 分開放。
 - `--model-dir` 旁可以用本機的 DSpark GGUF 當 `--draft-model`。
-- 實測（M5 Pro 20 核 GPU、64 GB，維護者自測；權重原始、KV bf16、activation 預設、greedy、thinking 關，跟 PR 619 的版本同場次交錯）：
-  unsloth `UD-IQ1_S` 帶 DSpark，六題（42 到 28K token）decode 17–29 tok/s（中位約 20），約是 PR 619 版本的 1.1×，
-  草稿接受數相近。輸出和 PR 619 版本不完全相同：80 個位置的教師強制 KL 平均 4.8e-3，top-1 有 77 個相同，
-  不同的 3 個都是近似平手（差距 < 0.08 logit）。Bolt、Super、Flash-Next 移植前後逐字相同。
+- 實測（M5 Pro 20 核 GPU、64 GB，維護者自測），對照組是我們加過修正的 1.7.0 PR 619 版本（`ds41-pr619`），同場次交錯：
+  - decode：unsloth `UD-IQ1_S` 帶 DSpark，權重原始、KV bf16、activation 預設（1.7.0 沒有 int8 prefill）、greedy、
+    thinking 關、CED 關、cache 未命中；六題（42 到 28K token）17–29 tok/s，中位 20.0／20.3 對 17.6／18.7，草稿接受數相近。
+    兩邊輸出不同，這是觀察到的吞吐量，不是同工作量的純引擎加速。
+  - 教師強制 logits：80 個位置、冷 prefill、CED 關、activation 與 KV 都是 bf16；KL 平均 4.8e-3（中位 2.6e-4），
+    top-1 有 77 個相同，不同的 3 個都是近似平手（差距 < 0.08 logit）。
+  - 六題 greedy 對照（`--verify-rows all`）中，Bolt、Super `UD-IQ3_XXS` 串流與 Flash-Next＋`china-v1` 都和移植前逐字相同。
 
 ## 影片
 
@@ -114,6 +117,10 @@ Bolt decode 對 llama.cpp（greedy、thinking 關、同場次交錯、關 prefix
 | 程式碼 | 45–46 | 115–120 | 2.5–2.6× |
 | 英文散文 | 34–40 | 62–68 | 1.6–2.0× |
 | 繁中散文 | 30–32 | 49–55 | 1.6–1.9× |
+| 33K token 文件解說 | 30 | 61 | 2.1× |
+
+2K、5K、33K token 的首 token 時間都快 1.6 倍。llama.cpp 跑的是 Mamba 張量改成 Q8_0 的官方 GGUF 副本（它的 Metal
+後端不跑 NVFP4 的 Mamba）；Splash 跑官方 GGUF。
 
 影片修剪 `0` 對 `0.7`（Bolt、greedy）：
 

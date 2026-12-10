@@ -81,7 +81,7 @@ Not done yet:
 - The kernels cover these two models' shapes only, as for every family; other
   Nemotron-H geometries are refused until they get their own variants.
 - Super's draft states its own window of 8,192 tokens; it sees the engine's
-  2,048-token draft context, a compile-time size of every draft kernel. Its
+  2,048-token draft context, a compile-time size of the DFlash2 draft kernels. Its
   acceptance at 33K tokens matches short prompts', so the window stays until a
   prompt shows a drop. Its other two settings make no difference: its output
   head is the target's rounded to NVFP4, and its ε of 1e-5 against the
@@ -103,20 +103,29 @@ with these changes:
 
 ```bash
 ./splash serve --model unsloth/DeepSeek-V4.1-Flash-1017-GGUF:UD-IQ1_S \
-  --draft-model unsloth/DeepSeek-V4.1-Flash-1017-GGUF --language-only
+  --draft-model unsloth/DeepSeek-V4.1-Flash-1017-GGUF
 ```
 
-Measured by the maintainer on an M5 Pro (20-core GPU, 64 GB), with original
-weights, BF16 KV and the default activations, greedy, thinking off, runs
-interleaved in one session against PR 619's build: decode with DSpark was about
-17–29 tokens per second (median about 20) on six prompts of 42 to 28K tokens
-with unsloth's `UD-IQ1_S`, about 1.1× PR 619's build, and accepted about as many
-draft tokens. Its output differs from PR
-619's build: teacher-forced on 80 positions, mean KL 4.8e-3, top-1 the same on
-77, and the three that differ were near ties (gaps under 0.08 logit). Bolt,
-Super and Flash-Next stay word for word the same across the port.
+Measured by the maintainer on an M5 Pro (20-core GPU, 64 GB), against the
+maintainer's own fixes to PR 619 on 1.7.0 (`ds41-pr619`), runs alternated in
+one session:
+
+- Decode with DSpark, unsloth's `UD-IQ1_S`, original weights, BF16 KV, default
+  activations (1.7.0 has no int8 prefill), greedy, thinking off, CED off, no
+  cache hits: 17–29 tokens per second on six prompts of 42 to 28K tokens,
+  medians 20.0 and 20.3 against 17.6 and 18.7, with about as many draft tokens
+  accepted. The outputs differ, so this is the observed throughput, not a
+  same-workload engine speedup.
+- Teacher-forced logits on 80 positions, cold prefill, CED off, BF16
+  activations and KV: mean KL 4.8e-3 (median 2.6e-4), top-1 the same on 77,
+  and the three that differ were near ties (gaps under 0.08 logit).
+- In a six-prompt greedy check (`--verify-rows all`), Bolt, streamed Super
+  `UD-IQ3_XXS` and Flash-Next with `china-v1` matched their pre-port outputs
+  word for word.
 
 ## Qwen3.8-Flash-Next control vector
+
+Not proposed upstream.
 
 `--control-vector` takes a llama.cpp control-vector GGUF and projects its
 directions out of Flash-Next's residual streams, `h -= (h·d)d` after each
@@ -271,7 +280,7 @@ as wrong, and only videos up to 256 MiB were used.
 | `splash-official` | upstream's `main`, unchanged |
 | `nemotron` | the Nemotron line up to 1.7.8, frozen |
 | `ds41-pr619` | PR 619 with the maintainer's fixes on 1.7.0, frozen |
-| `nemotron-1.x` | each earlier merge with an upstream release, frozen |
+| `nemotron-1.*` | each earlier merge with an upstream release (`nemotron-1.6` to `nemotron-1.7.8`), frozen |
 | `nemotron-pr` | the Nemotron changes proposed upstream in [incoai/splash#771](https://github.com/incoai/splash/pull/771) |
 
 DripDrop follows upstream's releases, not each commit. For each release, the

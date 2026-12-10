@@ -17,6 +17,8 @@ These documents run from using Splash to working on it:
 - [Package](package.md): the release archive and bottle, the desktop app, its
   updates and releases, and private test releases.
 - [Performance](performance.md): measurements and how they were made.
+- [DripDrop](dripdrop.md): this fork's additions: Nemotron 3.5, DeepSeek-V4.1-Flash
+  and the Flash-Next control vector, its branches and how it follows upstream.
 
 Building from source needs Apple Silicon with macOS 26.4+, Xcode 26 or newer,
 Python 3.12–3.14, and a Metal 4 compiler with `uint4b_format` tensor support.

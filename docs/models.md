@@ -993,7 +993,7 @@ DeepSeek-V4.1-Flash decodes with its own block drafter, DSpark, when
 `--draft-model` names it: the one `dspark*.gguf` at the root of a repository
 (unsloth's `unsloth/DeepSeek-V4.1-Flash-1017-GGUF` holds
 `dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf`, 8.0 GB), or a local GGUF of any
-name, installed as `draft/<name>.gguf` (`upstream.dspark_files`); without it
+name, with or without `--model-dir`, installed as `draft/<name>.gguf` (`upstream.dspark_files`); without it
 a cycle verifies each lane's anchor and the chain the host proposes for it, if
 any, as under `--draft-model none`. The GGUF (architecture `dflash`,
 `model/DSpark.hpp`) holds three of the family's layers, of window attention

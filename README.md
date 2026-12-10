@@ -7,9 +7,11 @@
 **A local inference engine for Apple silicon, built around the model.**
 
 > **DripDrop is a fork of [incoai/splash](https://github.com/incoai/splash)**
-> that adds models and features not (yet) upstream. Everything below this box
-> is upstream's README; the fork's own documentation is
-> [docs/dripdrop.md](docs/dripdrop.md). 中文說明：[README.zh-TW.md](README.zh-TW.md).
+> that adds models and features not (yet) upstream, under the same Apache-2.0
+> license, modified by its maintainer. Below this box is upstream's README,
+> with the DeepSeek-V4.1 paragraph from PR #619 under Models; the fork's own
+> documentation is [docs/dripdrop.md](docs/dripdrop.md).
+> 中文說明：[README.zh-TW.md](README.zh-TW.md).
 >
 > What the fork adds:
 >
@@ -20,7 +22,7 @@
 >   [incoai/splash#619](https://github.com/incoai/splash/pull/619) by
 >   Thomas Zenkel (not merged upstream), ported to 1.7.8 with fixes and an
 >   opt-in CED prefill ([DeepSeek-V4.1](docs/dripdrop.md#deepseek-v41-flash)).
-> - **A Qwen3.8-Flash-Next control vector**
+> - **A Qwen3.8-Flash-Next control vector**, not proposed upstream
 >   ([control vector](docs/dripdrop.md#qwen38-flash-next-control-vector)).
 >
 > | Branch | What it holds |
@@ -28,7 +30,7 @@
 > | `main` (default) | the fork, verified on real models; releases come from here |
 > | `dev` | merges and development, ahead of `main` |
 > | `splash-official` | upstream's `main`, unchanged |
-> | `nemotron`, `ds41-pr619`, `nemotron-1.x` | frozen earlier lines, kept for reference |
+> | `nemotron`, `ds41-pr619`, `nemotron-1.*` | frozen earlier lines and merges, kept for reference |
 >
 > The desktop app, Homebrew formula and CI badge below are upstream's and
 > don't include these changes. Install the fork's prebuilt
