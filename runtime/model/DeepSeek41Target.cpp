@@ -298,8 +298,10 @@ metal::MetalBuffer DeepSeek41Target::fromRow(const metal::MetalBuffer &buffer, u
 }
 
 void DeepSeek41Target::project(metal::CommandGraph &graph, metal::MetalBuffer input, const ops::Projection &projection,
-                               metal::MetalBuffer output, uint32_t rows, const ops::LinearScratch &linear) const {
-  operators_.linear().addProjection(graph, std::move(input), projection, std::move(output), rows, linear);
+                               metal::MetalBuffer output, uint32_t rows, const ops::LinearScratch &linear,
+                               bool decode) const {
+  (decode ? operators_.decodeLinear() : operators_.linear())
+      .addProjection(graph, std::move(input), projection, std::move(output), rows, linear);
 }
 
 // Each tile of the step's rows: its Engram rows of the layer, gathered from
@@ -318,7 +320,7 @@ void DeepSeek41Target::addEngram(metal::CommandGraph &graph, const Scratch &s, c
     const uint32_t n = std::min(tile, rows - begin);
     ops::Embedding::add(graph, rowsOf<uint32_t>(s.engramSlots, table * rows + begin, n, perToken), stagedRows,
                         s.engramRows, n * perToken);
-    project(graph, s.engramRows, layer.engram->kv, s.engramKv, n, linear);
+    project(graph, s.engramRows, layer.engram->kv, s.engramKv, n, linear, decode);
     ops::Engram::addGate(graph, rowsOf<float>(s.streams, begin, n, MHC_STREAMS * hidden), s.engramKv,
                          engramGates_[table], hidden, d_.normEpsilon, n);
   }
@@ -469,7 +471,7 @@ void DeepSeek41Target::addAttention(metal::CommandGraph &graph, const Scratch &s
   // FP8; a decode step keeps every layer's for its commit.
   const metal::MetalBuffer latents =
       decode ? rowsOf<uint16_t>(s.layerLatents, index * s.rows, s.rows, kLatent) : s.latents;
-  project(graph, normalized, layer.kv, s.latentsRaw, rows, linear);
+  project(graph, normalized, layer.kv, s.latentsRaw, rows, linear, decode);
   ops::LatentRotation::add(graph, s.latentsRaw, false, layer.kvNorm.buffer, freqs, s.positions, latents,
                            {1, kLatent, pairs, false, ops::LatentRounding::Fp8, true, d_.normEpsilon}, rows);
   if (runCompressor && layer.compressor)
@@ -479,10 +481,10 @@ void DeepSeek41Target::addAttention(metal::CommandGraph &graph, const Scratch &s
   for (uint32_t begin = 0; begin < rows; begin += tile) {
     const uint32_t n = std::min(tile, rows - begin);
     const metal::MetalBuffer positions = rowsOf<uint32_t>(s.positions, begin, n, 1);
-    project(graph, decode ? normalized : fromRow(normalized, begin, hidden, 2), layer.queryA, s.qa, n, linear);
+    project(graph, decode ? normalized : fromRow(normalized, begin, hidden, 2), layer.queryA, s.qa, n, linear, decode);
     ops::LatentRotation::add(graph, s.qa, false, layer.queryNorm.buffer, freqs, positions, s.qr,
                              {1, d_.queryRank, 0, false, ops::LatentRounding::None, true, d_.normEpsilon}, n);
-    project(graph, s.qr, layer.queryB, s.q, n, linear);
+    project(graph, s.qr, layer.queryB, s.q, n, linear, decode);
     ops::LatentRotation::add(graph, s.q, false, layer.queryNorm.buffer, freqs, positions, s.qRotated,
                              {heads, kLatent, pairs, false, ops::LatentRounding::None, false, 0.0F}, n);
     for (const Rows &sequence : sequences) {
@@ -518,10 +520,10 @@ void DeepSeek41Target::addAttention(metal::CommandGraph &graph, const Scratch &s
     for (uint32_t group = 0; group < d_.outputGroups; ++group) {
       ops::RowCopy::add(graph, s.rotatedBack, {0, width, group * groupWidth}, s.groupInput, {0, groupWidth, 0}, n,
                         groupWidth);
-      project(graph, s.groupInput, layer.outputA[group], s.groupOutput, n, linear);
+      project(graph, s.groupInput, layer.outputA[group], s.groupOutput, n, linear, decode);
       ops::RowCopy::add(graph, s.groupOutput, {0, rank, 0}, s.joined, {0, joinedWidth, group * rank}, n, rank);
     }
-    project(graph, s.joined, layer.outputB, decode ? s.branch : fromRow(s.branch, begin, hidden, 2), n, linear);
+    project(graph, s.joined, layer.outputB, decode ? s.branch : fromRow(s.branch, begin, hidden, 2), n, linear, decode);
     // A prefill's indexer layer waits for the host after each
     // kIndexerStepRows of a chunk's rows: the work before a wait is a
     // sixteenth of a command's.
@@ -958,14 +960,14 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addDecode(metal::CommandGraph 
                                     std::span(committed).first(lanes), stride, layout.hiddenSize / 2, false);
   // The head computes each row as the plan of the lanes' rows does, as the
   // layers did, whatever rows the packed layout holds.
-  operators_.linear().addProjection(graph, d.finalHidden, weights_.logitsProjection, d.logits, step.rows, linear,
-                                    rows);
+  operators_.decodeLinear().addProjection(graph, d.finalHidden, weights_.logitsProjection, d.logits, step.rows,
+                                          linear, rows);
   return {d.finalHidden};
 }
 
 void DeepSeek41Target::addHeadBatch(metal::CommandGraph &graph, metal::MetalBuffer hidden, metal::MetalBuffer,
                                     metal::MetalBuffer logits, uint32_t rows, ops::LinearScratch scratch) const {
-  project(graph, std::move(hidden), vocabularyProjection(), std::move(logits), rows, scratch);
+  project(graph, std::move(hidden), vocabularyProjection(), std::move(logits), rows, scratch, false);
 }
 
 void DeepSeek41Target::addStateCommit(metal::CommandGraph &graph, QwenTargetCommitBuffers buffers,

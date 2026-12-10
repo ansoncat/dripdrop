@@ -107,9 +107,11 @@ private:
   // file while this one runs (Qwen4Steps::readAhead): each lane's prompt
   // after its last sequence of `chunks`, a command's chunks of rows at most.
   void readAhead(std::span<const QwenTargetPrefillChunk> chunks) const;
-  // The rows' projection through ops::Linear, on the plans of `rows` rows.
+  // The rows' projection through ops::Linear, on the plans of `rows` rows of
+  // a decode step's or a prompt chunk's (ops::StepKind), as the arena sized
+  // their scratch.
   void project(metal::CommandGraph &graph, metal::MetalBuffer input, const ops::Projection &projection,
-               metal::MetalBuffer output, uint32_t rows, const ops::LinearScratch &linear) const;
+               metal::MetalBuffer output, uint32_t rows, const ops::LinearScratch &linear, bool decode) const;
   // The KV source of layer `index`: the last compressor layer at or before
   // it, by its index among them, and its ratio.
   [[nodiscard]] uint32_t sourceOf(uint32_t index) const;
