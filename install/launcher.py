@@ -738,9 +738,9 @@ def parse_args(argv=None):
         "--draft-model",
         type=model_artifacts.parse_draft_model,
         metavar="DRAFT",
-        help="DFlash2 draft repository or local directory, or local DSpark GGUF, "
-        "to use instead of the automatically selected one (a local directory or "
-        "DSpark GGUF with --model-dir), or none to decode without a draft",
+        help="override the family's default draft with a DFlash2 repository or local "
+        "directory containing BF16 draft weights, or a local DSpark GGUF (a local "
+        "directory or DSpark GGUF with --model-dir), or none to decode without a draft",
     )
     model.add_argument(
         "--draft-revision",

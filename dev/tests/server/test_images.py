@@ -586,7 +586,7 @@ class ImageRequestTest(HarnessTestCase):
 
         if videos:
             source = app._video_source(source)
-        rendered = app._apply_chat_template(messages, source, {})
+        rendered, _ = app._apply_chat_template(messages, source, {})
         if videos:
             rendered = app._expand_videos(rendered, videos)
         tokens = app.prompt_tokenizer.encode(rendered)
@@ -730,7 +730,7 @@ class ImageRequestTest(HarnessTestCase):
         self.assertEqual(tokenizer.decode(expanded).count(f"{NEMOTRON.image_open}"), 3)
         with self.assertRaisesRegex(api.APIError, "video count"):
             app._expand_videos(
-                app._apply_chat_template(messages, app._video_source(source), {}), []
+                app._apply_chat_template(messages, app._video_source(source), {})[0], []
             )
 
     def test_pruned_video_folds_into_one_span(self):

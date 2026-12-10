@@ -18,6 +18,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -89,9 +90,23 @@ std::string familyValues() {
     if (kv.windowedLayers)
       out << " window " << kv.windowTokens << " layers 0x" << std::hex << kv.windowedLayers << std::dec;
     out << '\n';
-    // Each --kv-format's pages as the runtime stores them: a family that
-    // fixes its format holds its own in either.
-    for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16}) {
+    // Each KV format the family takes (FamilyFacts::kvFormats); a start of
+    // any other stops before anything is planned of it, naming the family
+    // trained with it (model::kvFormatRefusal). Its pages as the runtime
+    // stores them: a family that fixes its format holds its own in each.
+    std::vector<kv::Format> formats;
+    for (const kv::FormatFacts &facts : kv::kFormatFacts) {
+      const std::optional<std::string> refusal = model::kvFormatRefusal(model, facts.format);
+      if (own.kvFormats & kv::formatBit(facts.format)) {
+        require(!refusal, std::string(family.family) + " refused a KV format it takes");
+        formats.push_back(facts.format);
+        continue;
+      }
+      require(refusal == "--kv-format " + std::string(facts.name) + " is the KV format Qwen4-35B-A3B was trained with; " +
+                             std::string(family.family) + " takes int8 or bf16",
+              std::string(family.family) + "'s refusal of " + std::string(facts.name) + " is " + refusal.value_or("none"));
+    }
+    for (const kv::Format format : formats) {
       const kv::Layout layout = model.kvLayout(format);
       out << "kv " << kv::formatName(format) << " page " << layout.bytesPerModelPage(kv::PageForm::Full)
           << " index-page " << layout.bytesPerModelPage(kv::PageForm::Index)
@@ -108,7 +123,7 @@ std::string familyValues() {
       out << "state " << (format == ops::GdnStateFormat::Float32 ? "fp32" : "bf16") << " cell "
           << states.target.cellBytes() << " lane " << states.laneBytes() << " cached " << states.cachedBytes()
           << '\n';
-      for (const kv::Format kvFormat : {kv::Format::Int8, kv::Format::BFloat16}) {
+      for (const kv::Format kvFormat : formats) {
         const kv::Layout layout = model.kvLayout(kvFormat);
         const engine::RuntimeCacheIdentity identity = engine::makeRuntimeCacheIdentity(
             std::string(64, 'a'), std::string(64, 'b'), "build", layout, model.ropeScaling);

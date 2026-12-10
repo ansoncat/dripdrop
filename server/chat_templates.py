@@ -195,7 +195,9 @@ def render_chat_template(
     the reasoning effort renders its alias in `aliases` instead (the probe
     renders without aliases too, to find the efforts a template renders
     itself), and one that rejects "none" while thinking is off renders by
-    enable_thinking alone.
+    enable_thinking alone. Returns the prompt and the alias it rendered in
+    place of the effort; None where it rendered the effort itself, or
+    "none" as thinking off.
 
     A template source that has rejected an effort renders its alias first
     after that: Jinja keeps a template's error in reference cycles with the
@@ -213,16 +215,17 @@ def render_chat_template(
     elif effort == "none" and options.get("enable_thinking") is False:
         del retry["reasoning_effort"]
     else:
-        return tokenizer.apply_chat_template(messages, **options)
+        return tokenizer.apply_chat_template(messages, **options), None
+    alias = retry.get("reasoning_effort")
     source = options.get("chat_template")
     rejected = (source, effort, options.get("enable_thinking"))
     if source is not None and rejected in _REJECTED_EFFORTS:
         try:
-            return tokenizer.apply_chat_template(messages, **retry)
+            return tokenizer.apply_chat_template(messages, **retry), alias
         except TemplateError:
             pass  # Rendered again below, to fail as its own effort does.
     try:
-        return tokenizer.apply_chat_template(messages, **options)
+        return tokenizer.apply_chat_template(messages, **options), None
     except TemplateError as error:
         try:
             rendered = tokenizer.apply_chat_template(messages, **retry)
@@ -232,7 +235,7 @@ def render_chat_template(
             raise error from None
     if source is not None:
         _REJECTED_EFFORTS.add(rejected)
-    return rendered
+    return rendered, alias
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,7 +437,7 @@ def _renderer(tokenizer):
             messages,
             {**options, "chat_template": source, "tokenize": False},
             aliases,
-        )
+        )[0]
 
     return render
 

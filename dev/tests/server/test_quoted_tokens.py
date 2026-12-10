@@ -665,7 +665,7 @@ class QuotedTokenTests(unittest.TestCase):
                     # server's rendering (an effort a template rejects renders
                     # as its alias, as Qwen4's renders "none" as off and
                     # DeepSeek's renders none by enable_thinking alone).
-                    expected = chat_templates.render_chat_template(
+                    expected, _ = chat_templates.render_chat_template(
                         family.tokenizer,
                         messages,
                         {

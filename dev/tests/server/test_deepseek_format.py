@@ -754,7 +754,7 @@ class DeepSeekPromptTests(unittest.TestCase):
                 self.assertEqual(
                     render_chat_template(
                         tokenizer, data["messages"], options | {"tokenize": False}
-                    ),
+                    )[0],
                     expected,
                 )
                 # As requests render it, their text quoted, the image
@@ -766,7 +766,7 @@ class DeepSeekPromptTests(unittest.TestCase):
                             template_messages(data["messages"], syntax=DEEPSEEK_DSML),
                             TEMPLATE,
                             options,
-                        )
+                        )[0]
                     ),
                     expected,
                 )
@@ -910,7 +910,8 @@ class DeepSeekPromptTests(unittest.TestCase):
                     }
                     if not DEEPSEEK_DSML.refuses_name(name):
                         self.assertIn(
-                            written, render_chat_template(tokenizer, messages, options)
+                            written,
+                            render_chat_template(tokenizer, messages, options)[0],
                         )
                         continue
                     with self.assertRaisesRegex(

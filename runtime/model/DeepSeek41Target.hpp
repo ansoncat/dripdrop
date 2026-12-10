@@ -61,7 +61,8 @@ public:
                                                            QwenPrefillLayers layers, ops::AneFfn *aneFfn) override;
   // Each lane's prior tokens, which the GPU hashes its verify rows' Engram
   // rows of.
-  void prepareVerifyLane(uint32_t lane, uint64_t position, const QwenTargetRequest &request) override;
+  void prepareVerifyLane(uint32_t lane, uint64_t position, const QwenTargetRequest &request,
+                         std::span<const uint32_t> path) override;
   // The step's rows in the target's own layout, and the Engram rows the GPU
   // hashes of them, which a host step of the command stages from the
   // tables' file before the step gathers them.

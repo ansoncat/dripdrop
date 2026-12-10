@@ -836,7 +836,8 @@ void DeepSeek41Target::readAhead(std::span<const QwenTargetPrefillChunk> chunks)
   if (!ahead.empty()) weights_.streamedTable->prefetch(ahead);
 }
 
-void DeepSeek41Target::prepareVerifyLane(uint32_t lane, uint64_t position, const QwenTargetRequest &request) {
+void DeepSeek41Target::prepareVerifyLane(uint32_t lane, uint64_t position, const QwenTargetRequest &request,
+                                         std::span<const uint32_t>) {
   if (lane >= kLanes) throw std::invalid_argument("invalid DeepSeek-V4.1 verify lane");
   if (request.tokens.size() < position) throw std::logic_error("DeepSeek-V4.1 verify history is shorter than its position");
   const uint32_t prior = d_.engramNgram - 1;
