@@ -469,7 +469,12 @@ def prepare_video(
         digest_lo, digest_hi = struct.unpack_from("<QQ", digest.digest())
         tubelets.append(
             PreparedImage(
-                grid_height, grid_width, pixels, digest_lo, digest_hi, frames=VIDEO_TUBELET
+                grid_height,
+                grid_width,
+                pixels,
+                digest_lo,
+                digest_hi,
+                frames=VIDEO_TUBELET,
             )
         )
     return PreparedVideo(tuple(tubelets), _frame_labels(indices, source_fps))

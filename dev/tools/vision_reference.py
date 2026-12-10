@@ -681,7 +681,9 @@ def encode_radio(config: dict, weights: dict, pixels: np.ndarray) -> np.ndarray:
     # (row, col) patches of [frame, channel, patch-row, patch-col].
     patches = normalized.reshape(frames, grid_h, PATCH, grid_w, PATCH, 3)
     patches = patches.transpose(1, 3, 0, 5, 2, 4).reshape(grid_h * grid_w, -1)
-    embedding = weights["video_patch_embed.weight" if frames == 2 else "patch_embed.weight"]
+    embedding = weights[
+        "video_patch_embed.weight" if frames == 2 else "patch_embed.weight"
+    ]
     side = int(round(weights["pos_embed"].shape[0] ** 0.5))
     table = weights["pos_embed"].reshape(side, side, -1)
     longer = max(grid_h, grid_w)
@@ -735,7 +737,9 @@ def write_radio_fixture(
     expected = encode_radio(*load_radio(mmproj), pixels).astype(np.float32)
     out.mkdir(parents=True, exist_ok=True)
     (out / "grid.txt").write_text(
-        f"{height // PATCH} {width // PATCH}" + (f" {frames}" if frames != 1 else "") + "\n"
+        f"{height // PATCH} {width // PATCH}"
+        + (f" {frames}" if frames != 1 else "")
+        + "\n"
     )
     (out / "pixels.bin").write_bytes(pixels.tobytes())
     (out / "expected_fp32.bin").write_bytes(expected.tobytes())
@@ -799,4 +803,6 @@ if __name__ == "__main__":
     content = None
     if args.content:
         content = tuple(int(side) for side in args.content.split("x"))
-    write_fixture(args.model, args.output, args.height, args.width, content, args.frames)
+    write_fixture(
+        args.model, args.output, args.height, args.width, content, args.frames
+    )

@@ -3,8 +3,8 @@ handler; each API's handlers, request conversion and answers live in its
 module in dialects/."""
 
 import argparse
-import hashlib
 import errno
+import hashlib
 import json
 import math
 import os

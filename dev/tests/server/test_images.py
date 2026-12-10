@@ -5,7 +5,6 @@ import io
 import json
 import random
 import struct
-import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -1414,7 +1413,9 @@ class ImageRequestTest(HarnessTestCase):
 
         for path in ("/v1/messages", "/v1/messages/count_tokens"):
             with self.subTest(path=path):
-                status, _, refused = harness.request("POST", path, body(native_wire.MAX_IMAGE_SPANS + 1))
+                status, _, refused = harness.request(
+                    "POST", path, body(native_wire.MAX_IMAGE_SPANS + 1)
+                )
                 self.assertEqual(status, 400, refused)
                 self.assertEqual(
                     json.loads(refused)["error"]["message"],
@@ -1422,9 +1423,13 @@ class ImageRequestTest(HarnessTestCase):
                     f"requests support at most {native_wire.MAX_IMAGE_SPANS} images",
                 )
         self.assertEqual(runtime.requests, [])
-        status, _, taken = harness.request("POST", "/v1/messages", body(native_wire.MAX_IMAGE_SPANS))
+        status, _, taken = harness.request(
+            "POST", "/v1/messages", body(native_wire.MAX_IMAGE_SPANS)
+        )
         self.assertEqual(status, 200, taken)
-        self.assertEqual(len(runtime.requests[0].frame.image_spans), native_wire.MAX_IMAGE_SPANS)
+        self.assertEqual(
+            len(runtime.requests[0].frame.image_spans), native_wire.MAX_IMAGE_SPANS
+        )
         # The oldest in a user's own content.
         plain = anthropic_body(
             messages=[

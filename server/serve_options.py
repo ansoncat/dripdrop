@@ -227,9 +227,7 @@ def parse_host_reserve(value):
     try:
         return parse_max_memory(value)
     except argparse.ArgumentTypeError:
-        raise argparse.ArgumentTypeError(
-            "use auto, 0, or a size such as 2G"
-        ) from None
+        raise argparse.ArgumentTypeError("use auto, 0, or a size such as 2G") from None
 
 
 def parse_control_vector(value):

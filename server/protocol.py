@@ -284,7 +284,14 @@ class ImageSpan:
 
     @property
     def pixel_bytes(self) -> int:
-        grid = self.grid_height * self.patch * self.grid_width * self.patch * 3 * self.frames
+        grid = (
+            self.grid_height
+            * self.patch
+            * self.grid_width
+            * self.patch
+            * 3
+            * self.frames
+        )
         return self.tubelets * (grid + 4) if self.text_tokens else grid
 
 
