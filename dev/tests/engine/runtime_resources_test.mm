@@ -507,6 +507,12 @@ void testPersistentCacheNamespace() {
     require(persistentCacheNamespace(bf16, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout) &&
                 persistentCacheNamespace(bf16, model.stateLayout) == persistentCacheNamespace(otherBuild, model.stateLayout),
             "bf16 activations shared auto's cache namespace, or the build changed theirs");
+    // DeepSeek-V4.1's CED prefill computes other pages and states than a
+    // full prefill: a namespace of its own; without it the one above.
+    RuntimeCacheIdentity ced = bf16;
+    ced.deepseek41Ced = true;
+    require(persistentCacheNamespace(ced, model.stateLayout) != persistentCacheNamespace(bf16, model.stateLayout),
+            "DeepSeek-V4.1's CED prefill shared a full prefill's cache namespace");
   }
   require(name == "88a6a28cadb13dc02b99998aa48baa72" &&
               persistentCacheNamespace(identity('a', "build", kv::Format::Int8), bfloatStates) == name,

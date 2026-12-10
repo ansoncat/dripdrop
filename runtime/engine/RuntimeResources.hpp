@@ -65,6 +65,9 @@ struct RuntimeCacheIdentity {
   // every cached page and state was computed at.
   std::string_view cachedStates = "int8";
   ops::Int8Activations activations = ops::Int8Activations::On;
+  // DeepSeek-V4.1's CED prefill (model::deepseek41CedRequested), which
+  // computes other pages and states than a full prefill.
+  bool deepseek41Ced = false;
 };
 
 [[nodiscard]] RuntimeCacheIdentity makeRuntimeCacheIdentity(std::string_view combinedManifestSha256,

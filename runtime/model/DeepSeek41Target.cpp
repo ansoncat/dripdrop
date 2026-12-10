@@ -224,7 +224,7 @@ DeepSeek41Target::DeepSeek41Target(const DeepSeek41Weights &weights, const QwenT
     }
   if (sources_.size() != geometry_.kvLayout.attentionLayers)
     throw std::invalid_argument("DeepSeek-V4.1 KV sources do not match its pages");
-  if (const char *ced = std::getenv("SPLASH_DS41_CED"); ced && ced[0] == '1' && ced[1] == '\0' && !sources_.empty() &&
+  if (deepseek41CedRequested() && !sources_.empty() &&
       ratioOf(static_cast<uint32_t>(sources_.size() - 1)) == 1) {
     const uint32_t split = sources_.back();
     bool capturesAbove = true;

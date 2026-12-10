@@ -113,10 +113,16 @@ def _prepare(target, draft, mmproj, language_only, models_root):
             f"{mmproj} is a vision projector, which a model that serves text "
             "only (language_only) does not load"
         )
-    if draft and draft != models.NO_DRAFT and not draft.is_dir():
+    if (
+        draft
+        and draft != models.NO_DRAFT
+        and not draft.is_dir()
+        and not _gguf_file(draft)
+    ):
         raise ModelError(
             f"draft {draft} is not a directory: a DFlash2 draft is the "
-            "directory of its config.json and safetensors weights"
+            "directory of its config.json and safetensors weights, a DSpark "
+            "draft its GGUF file"
         )
     if mmproj and not mmproj.is_file():
         raise ModelError(
@@ -293,16 +299,26 @@ def _projector(mmproj, repo, family):
     return mmproj.name, header
 
 
+def _gguf_file(path):
+    return path.suffix == ".gguf" and path.is_file()
+
+
 def _draft(family, draft):
-    """The draft's files: the directory draft, or else, without one, the
-    draft released for family at the commit the Hugging Face cache records
+    """The draft's files: the directory draft, a DSpark family's GGUF file
+    draft, or else, without one, the draft released for family at the commit
+    the Hugging Face cache records
     for its default branch, with no request to the Hub
     (hub.Repository.resolve). "none", and a family no draft is released for
     without one, install none (upstream.NO_DRAFT)."""
     if draft == models.NO_DRAFT or (not draft and family.draft_repo is None):
         return upstream.NO_DRAFT
+    if draft and _gguf_file(draft) and not family.dspark:
+        raise ModelError(
+            f"draft {draft} is not a directory: a GGUF draft file is a DSpark "
+            f"draft, which {family.name} does not take"
+        )
     if draft:
-        return hub.Repository.local_directory(draft)
+        return hub.Repository.local_draft(draft)
     try:
         return hub.Repository.resolve(
             family.draft_repo,

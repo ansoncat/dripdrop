@@ -2997,7 +2997,8 @@ struct Runtime::Impl {
       // temperature.
       const ops::SamplingPolicy policy = samplingPolicy(entry);
       const VerifyBudget::Acceptance &acceptance =
-          verifyBudget ? verifyBudget->acceptance(policy.samples()) : VerifyBudget::kPrior;
+          verifyBudget ? verifyBudget->acceptance(policy.samples())
+                       : (dsparkModel ? VerifyBudget::kDSparkPrior : VerifyBudget::kPrior);
       tree.calibration = {acceptance.slope, acceptance.intercepts};
       if (policy.samples()) {
         tree.temperature = policy.temperature;

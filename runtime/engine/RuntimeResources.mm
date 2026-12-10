@@ -630,6 +630,8 @@ std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
               << ' ' << rope.originalContextTokens << '\n';
   // So is auto's activations line: bf16 activations, asked for or a model's default, compute other pages and states.
   if (identity.activations == ops::Int8Activations::Off) canonical << "activations bf16\n";
+  // Without CED the line is left out, so the caches written before it stay valid.
+  if (identity.deepseek41Ced) canonical << "deepseek41 ced\n";
   // 128 bits name it.
   return model::weightDigest(canonical.str()).substr(0, CacheDirectory::kNamespaceDigits);
 }
@@ -1210,6 +1212,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                                              loaded.descriptor.ropeScaling);
     cacheIdentity.cachedStates = !states.target.layers ? "none" : states.target.cachedCodes ? "int8" : "exact";
     cacheIdentity.activations = operators.linear().int8Activations();
+    cacheIdentity.deepseek41Ced =
+        std::holds_alternative<model::DeepSeek41Layout>(loaded.descriptor.target) && model::deepseek41CedRequested();
   } catch (const std::exception &error) {
     throw RuntimeResourcesError(RuntimeResourceStage::ModelLoading, error.what(), memoryPlan.breakdown().describe());
   }

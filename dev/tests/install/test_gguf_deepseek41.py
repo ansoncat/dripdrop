@@ -356,6 +356,37 @@ class DeepSeek41GgufTests(unittest.TestCase):
                         )
                     )
 
+    def test_local_files_prepare_with_a_local_dspark_gguf_draft(self):
+        directory = self.root / "DeepSeek-V4.1-Flash-GGUF"
+        directory.mkdir()
+        tensors = [tensor for tensor in tensor_table() if tensor[0] != TABLE[0]]
+        names = [f"DeepSeek-V4.1-Flash-IQ1_M-{k:05d}-of-00003.gguf" for k in (1, 2)]
+        split = {"split.count": 3, "split.tensors.count": len(tensors) + 1}
+        for number, name in enumerate(names):
+            self.metadata(
+                (header_values() if number == 0 else {}) | split | {"split.no": number},
+                tensors[number::2],
+                name=f"{directory.name}/{name}",
+            )
+        self.shared_part(split | {"split.no": 2}, name=f"{directory.name}/{ENGRAM}")
+        # The draft as a Hub cache holds it, a GGUF file outside the target's
+        # directory (the launcher's --draft-model with --model-dir).
+        draft = self.root / "drafts" / "dspark-DeepSeek-V4.1-Flash-Q8_0.gguf"
+        draft.parent.mkdir()
+        draft.write_bytes(b"dspark")
+        with (
+            mock.patch.object(upstream, "check_model", return_value=DEEPSEEK),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            record = assembly.verify(
+                local.prepare_local_model(
+                    directory, draft=draft, models_dir=self.root / "m"
+                )
+            )
+        self.assertEqual(record["sources"]["draft"]["repo"], str(draft.resolve()))
+        self.assertIn("draft/" + draft.name, record["files"])
+
 
 if __name__ == "__main__":
     unittest.main()

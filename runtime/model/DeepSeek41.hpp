@@ -32,6 +32,8 @@
 //    stream (ops::Engram).
 // Its weights load from a GGUF only. Norms take its epsilon of 1e-20.
 
+#include <cstdlib>
+
 #include "EngramHash.hpp"
 #include "GgufFile.hpp"
 #include "QwenHybridLayout.hpp"
@@ -57,6 +59,15 @@
 #include <vector>
 
 namespace splash::model {
+
+// SPLASH_DS41_CED=1 asks for compressed-early-decoder prefill (DeepSeek41Target),
+// which computes other KV pages and states than a full prefill: the persistent
+// cache's namespace names it (persistentCacheNamespace). A layout CED cannot
+// split still names it there, a cache of its own and no harm.
+[[nodiscard]] inline bool deepseek41CedRequested() noexcept {
+  const char *ced = std::getenv("SPLASH_DS41_CED");
+  return ced && ced[0] == '1' && ced[1] == '\0';
+}
 
 // A bit for each of `layers` (QwenTargetDimensions' layer masks).
 consteval uint64_t layerBits(std::initializer_list<uint32_t> layers) {
