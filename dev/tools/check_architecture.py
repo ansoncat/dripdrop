@@ -436,7 +436,8 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # The Nemotron fork adds 44 on 1.7.8 (35,321): 35,365. DeepSeek-V4.1 adds 8:
 # a table that only streams (StreamedPart::streamsOnly), a CED prefill's
 # planned checkpoints left out, and a draftless target's verify rows reported.
-ENGINE_LINE_BUDGET = 35_373
+# 7 more name a CED prefill's persistent cache apart (RuntimeCacheIdentity).
+ENGINE_LINE_BUDGET = 35_380
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(

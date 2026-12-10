@@ -595,7 +595,8 @@ class LocalModelTest(unittest.TestCase):
             ((empty, draft), f"cannot prepare {empty}: it holds no model"),
             (
                 (target, target),
-                f"cannot prepare {target}: draft {target} is not a directory",
+                f"cannot prepare {target}: draft {target} is not a directory: a "
+                f"GGUF draft file is a DSpark draft, which {MOE.name} does not take",
             ),
             (
                 (target, draft_dir(self.root / "dense-draft", DENSE)),

@@ -55,7 +55,8 @@ def prepare_local_model(
     one name, the name's whole file before its split parts, beside any
     vision projector named mmproj.
     draft: the directory of a DFlash2 draft (config.json and safetensors
-    weights) trained for the target's family, or "none" (models.NO_DRAFT)
+    weights) trained for the target's family, a DSpark draft's GGUF file
+    for a DSpark family (DeepSeek-V4.1), or "none" (models.NO_DRAFT)
     to decode without one, as a family no draft is released for does.
     Without one, the draft released for the family is taken from the Hugging
     Face cache (HF_HUB_CACHE), at the commit last recorded there for its
