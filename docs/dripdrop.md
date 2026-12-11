@@ -275,22 +275,27 @@ as wrong, and only videos up to 256 MiB were used.
 ## Test hardware and process
 
 All development and testing take place on a single Mac: an M5 Pro with a
-20-core GPU and 64 GB of unified memory, running macOS 26.6. The fork has not
-been tested on other chips (M3, M4, Max or Ultra) or with other amounts of
-memory. Expert streaming has been tested on this Mac with `--max-memory`, but
-not on a Mac with 32 GB.
+20-core GPU and 64 GB of unified memory, running macOS 26.6.2. The fork has
+not been tested on other Apple silicon (M3, M4, or any Max or Ultra chip) or
+other memory configurations. Expert streaming has been tested on this Mac with
+`--max-memory`, but not on a 32 GB Mac.
 
-Each change goes through the following steps before it reaches `main`:
+Before a build moves from `dev` to `main`, it goes through these checks:
 
 1. `make test-engine` (CPU and Metal) and the Python test suite pass.
-2. Three AI coding agents review the change, and their findings are fixed.
-3. The fork's models run on real weights:
-   - Greedy outputs are compared word for word against the previous build.
+2. Three AI coding agents review the change, and confirmed issues are fixed.
+3. Bolt, Super with streamed experts, Flash-Next with its control vector and
+   DeepSeek-V4.1 run on real weights:
+   - Greedy outputs from Bolt, Super and Flash-Next must match the previous
+     build verbatim. DeepSeek-V4.1 is checked for draft activity and
+     teacher-forced KL divergence instead.
    - Speed is measured in the same session, alternating builds (old, new,
-     new, old), with the prefix cache off and a check that the Mac did not
-     sleep during the run.
-4. Before a release is published, its archive is installed into an empty
-   directory and served offline from an empty home directory.
+     new, old) with the prefix cache disabled, and the run is checked for
+     periods when the Mac slept.
+
+Before a release is published, its archive is installed into an empty
+directory, and the packaged server is started offline with an empty home
+directory (`HOME`).
 
 ## Branches and upstream releases
 
@@ -305,9 +310,7 @@ Each change goes through the following steps before it reaches `main`:
 | `nemotron-pr` | the Nemotron changes proposed upstream in [incoai/splash#771](https://github.com/incoai/splash/pull/771) |
 
 DripDrop follows upstream's releases, not each commit. For each release, the
-release tag is merged into `dev`, the tests run, and the fork's models are
-checked on real weights: Bolt, Super with streamed experts and Flash-Next with
-its control vector must give the same text as before the merge, and
-DeepSeek-V4.1 must keep drafting and stay close in KL. Only then does `main`
+release tag is merged into `dev` and goes through the checks in
+[Test hardware and process](#test-hardware-and-process). Only then does `main`
 fast-forward to that commit, and a release `<upstream version>-dripdrop.<N>`
 (a prerelease) follows.

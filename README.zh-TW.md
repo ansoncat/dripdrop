@@ -31,24 +31,24 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 | `nemotron-1.*` | 先前各次合併上游 release 的分支（`nemotron-1.6` 到 `nemotron-1.7.8`），凍結 |
 | `nemotron-pr` | 送上游的 Nemotron 改動（[incoai/splash#771](https://github.com/incoai/splash/pull/771)） |
 
-同步上游以上游的 release 為單位：合併進 `dev`、跑測試、用真實權重驗證（Bolt、Super 串流、Flash-Next＋control vector
-要和合併前逐字相同；DeepSeek-V4.1 要有起草、KL 要接近），通過後 `main` 才 fast-forward 過去，並發
+同步上游以上游的 release 為單位：將 release tag 合併進 `dev`，通過[測試環境與流程](#測試環境與流程)的檢查後，`main` 才 fast-forward 過去，並發布
 `<上游版號>-dripdrop.<N>`（prerelease）。
 
 ## 測試環境與流程
 
-所有開發與測試都在同一台 Mac 上進行：M5 Pro（20 核心 GPU、64 GB 統一記憶體），macOS 26.6。
-其他晶片（M3、M4、Max、Ultra）與其他記憶體容量都未經測試；expert 串流已在這台 Mac 上以
-`--max-memory` 限制記憶體測試，但尚未在 32 GB 的 Mac 上實際執行。
+所有開發與測試都在同一台 Mac 上進行：M5 Pro（20 核 GPU、64 GB 統一記憶體），macOS 26.6.2。
+其他 Apple silicon（M3、M4，以及任何 Max、Ultra 晶片）與其他記憶體配置都未經測試；expert 串流已在這台 Mac 上
+以 `--max-memory` 限制記憶體測試，但尚未在 32 GB 的 Mac 上實際執行。
 
-每項改動進入 `main` 之前都要經過以下步驟：
+候選版本從 `dev` 進入 `main` 前，須完成以下檢查：
 
 1. `make test-engine`（CPU 與 Metal）與 Python 測試全部通過。
-2. 由三個 AI 程式開發代理審查，並修正所有發現的問題。
-3. 以實際權重執行 fork 支援的模型：
-   - 以 greedy 解碼，與前一版逐字比對輸出。
-   - 速度在同一場次內交替比較新舊版本（舊、新、新、舊），關閉 prefix cache，並確認測試期間 Mac 沒有進入睡眠。
-4. 發布前，將 release 壓縮檔安裝到空目錄，並在空的使用者目錄下離線啟動驗證。
+2. 由三個 AI coding agent 審查，並修正確認的問題。
+3. 以實際權重執行 Bolt、Super（expert 串流）、Flash-Next＋control vector 與 DeepSeek-V4.1：
+   - Bolt、Super 與 Flash-Next 的 greedy 輸出須與前一版逐字相同；DeepSeek-V4.1 則確認有起草，並以教師強制 KL 比較輸出分布。
+   - 在同一場次內交替測試新舊版本的速度（舊、新、新、舊），關閉 prefix cache，並確認測試期間 Mac 沒有進入睡眠。
+
+發布 release 前，會將壓縮檔安裝到空目錄，再以空的家目錄（`HOME`）離線啟動套件內的 server，確認能正常運作。
 
 ## 安裝預先編譯版
 
