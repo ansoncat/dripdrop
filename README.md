@@ -32,6 +32,9 @@
 > | `splash-official` | upstream's `main`, unchanged |
 > | `nemotron`, `ds41-pr619`, `nemotron-1.*` | frozen earlier lines and merges, kept for reference |
 >
+> The fork is developed and tested on a single M5 Pro (20-core GPU, 64 GB);
+> see [test hardware and process](docs/dripdrop.md#test-hardware-and-process).
+>
 > The desktop app, Homebrew formula and CI badge below are upstream's and
 > don't include these changes. Install the fork's prebuilt
 > [1.8.0-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.8.0-dripdrop.1)

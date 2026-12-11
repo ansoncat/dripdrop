@@ -10,6 +10,7 @@ build's `./splash`; a release installs the same as `dripdrop`.
 - [DeepSeek-V4.1-Flash](#deepseek-v41-flash)
 - [Qwen3.8-Flash-Next control vector](#qwen38-flash-next-control-vector)
 - [Nemotron 3.5 measurements](#nemotron-35-measurements)
+- [Test hardware and process](#test-hardware-and-process)
 - [Branches and upstream releases](#branches-and-upstream-releases)
 
 ## Nemotron 3.5
@@ -270,6 +271,26 @@ against the default `0.7`:
 Neither difference is significant (McNemar p 0.89 and 0.45). On Video-MME,
 a third of the answers ran out of their 16,384 tokens while thinking and count
 as wrong, and only videos up to 256 MiB were used.
+
+## Test hardware and process
+
+All development and testing take place on a single Mac: an M5 Pro with a
+20-core GPU and 64 GB of unified memory, running macOS 26.6. The fork has not
+been tested on other chips (M3, M4, Max or Ultra) or with other amounts of
+memory. Expert streaming has been tested on this Mac with `--max-memory`, but
+not on a Mac with 32 GB.
+
+Each change goes through the following steps before it reaches `main`:
+
+1. `make test-engine` (CPU and Metal) and the Python test suite pass.
+2. Three AI coding agents review the change, and their findings are fixed.
+3. The fork's models run on real weights:
+   - Greedy outputs are compared word for word against the previous build.
+   - Speed is measured in the same session, alternating builds (old, new,
+     new, old), with the prefix cache off and a check that the Mac did not
+     sleep during the run.
+4. Before a release is published, its archive is installed into an empty
+   directory and served offline from an empty home directory.
 
 ## Branches and upstream releases
 

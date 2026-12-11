@@ -35,6 +35,21 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 要和合併前逐字相同；DeepSeek-V4.1 要有起草、KL 要接近），通過後 `main` 才 fast-forward 過去，並發
 `<上游版號>-dripdrop.<N>`（prerelease）。
 
+## 測試環境與流程
+
+所有開發與測試都在同一台 Mac 上進行：M5 Pro（20 核心 GPU、64 GB 統一記憶體），macOS 26.6。
+其他晶片（M3、M4、Max、Ultra）與其他記憶體容量都未經測試；expert 串流已在這台 Mac 上以
+`--max-memory` 限制記憶體測試，但尚未在 32 GB 的 Mac 上實際執行。
+
+每項改動進入 `main` 之前都要經過以下步驟：
+
+1. `make test-engine`（CPU 與 Metal）與 Python 測試全部通過。
+2. 由三個 AI 程式開發代理審查，並修正所有發現的問題。
+3. 以實際權重執行 fork 支援的模型：
+   - 以 greedy 解碼，與前一版逐字比對輸出。
+   - 速度在同一場次內交替比較新舊版本（舊、新、新、舊），關閉 prefix cache，並確認測試期間 Mac 沒有進入睡眠。
+4. 發布前，將 release 壓縮檔安裝到空目錄，並在空的使用者目錄下離線啟動驗證。
+
 ## 安裝預先編譯版
 
 [1.8.0-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.8.0-dripdrop.1)：
