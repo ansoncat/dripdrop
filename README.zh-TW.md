@@ -43,7 +43,7 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 候選版本從 `dev` 進入 `main` 前，須完成以下檢查：
 
 1. `make test-engine`（CPU 與 Metal）與 Python 測試全部通過。
-2. 由三個 AI coding agent 審查，並修正確認的問題。
+2. 由三個 AI coding agent 審查，並修正已確認的問題。
 3. 以實際權重執行 Bolt、Super（expert 串流）、Flash-Next＋control vector 與 DeepSeek-V4.1：
    - Bolt、Super 與 Flash-Next 的 greedy 輸出須與前一版逐字相同；DeepSeek-V4.1 則確認有起草，並以教師強制 KL 比較輸出分布。
    - 在同一場次內交替測試新舊版本的速度（舊、新、新、舊），關閉 prefix cache，並確認測試期間 Mac 沒有進入睡眠。

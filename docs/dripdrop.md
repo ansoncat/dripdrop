@@ -277,21 +277,21 @@ as wrong, and only videos up to 256 MiB were used.
 All development and testing take place on a single Mac: an M5 Pro with a
 20-core GPU and 64 GB of unified memory, running macOS 26.6.2. The fork has
 not been tested on other Apple silicon (M3, M4, or any Max or Ultra chip) or
-other memory configurations. Expert streaming has been tested on this Mac with
+with other memory configurations. Expert streaming has been tested on this Mac with
 `--max-memory`, but not on a 32 GB Mac.
 
 Before a build moves from `dev` to `main`, it goes through these checks:
 
 1. `make test-engine` (CPU and Metal) and the Python test suite pass.
 2. Three AI coding agents review the change, and confirmed issues are fixed.
-3. Bolt, Super with streamed experts, Flash-Next with its control vector and
-   DeepSeek-V4.1 run on real weights:
+3. Bolt, Super with streamed experts, Flash-Next with its control vector, and
+   DeepSeek-V4.1 are run on real weights:
    - Greedy outputs from Bolt, Super and Flash-Next must match the previous
      build verbatim. DeepSeek-V4.1 is checked for draft activity and
      teacher-forced KL divergence instead.
    - Speed is measured in the same session, alternating builds (old, new,
-     new, old) with the prefix cache disabled, and the run is checked for
-     periods when the Mac slept.
+     new, old) with the prefix cache disabled, verifying that the Mac did not
+     sleep during the run.
 
 Before a release is published, its archive is installed into an empty
 directory, and the packaged server is started offline with an empty home
