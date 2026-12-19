@@ -27,33 +27,41 @@
 >
 > **Measured on one M5 Pro** (20-core GPU, 64 GB) by the maintainer; not
 > upstream's numbers. Decode speed in tokens per second for 1.8.2-dripdrop.1
-> (median of four runs, greedy, thinking off, prefix cache off), and time to
-> first token for the longest prompt:
+> (median of four runs, greedy, thinking off, no cached prompt tokens), and
+> time to first token for the longest prompt:
 >
-> | Model (weights, activations, KV) | Code | English | Chinese | 2K code | 5K notes | 33K doc | 33K TTFT |
-> | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-> | Bolt, NVIDIA 24 GB GGUF, resident (bf16, int8 KV) | 123 | 74 | 60 | 114 | 73 | 69 | 30.5 s |
-> | Super VL `UD-IQ3_XXS`, experts streamed, 256K context (bf16, int8 KV) | 47 | 35 | 31 | 42 | 31 | 32 | 46.3 s |
-> | DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` + DSpark, streamed (auto, bf16 KV) | 31 | 19 | 20 | 29 | 25 | 21 | 91.8 s¹ |
+> | Model | Weights; activations; KV | Code | English | Chinese | 2K code | 5K notes | 33K doc | 33K TTFT |
+> | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+> | Bolt, resident | NVIDIA 24 GB GGUF; bf16; int8 | 123 | 74 | 60 | 114 | 73 | 69 | 30.5 s |
+> | Super VL, experts streamed, 256K context | `UD-IQ3_XXS`; bf16; int8 | 47 | 35 | 31 | 42 | 31 | 32 | 46.3 s |
+> | DeepSeek-V4.1-Flash-1214 + DSpark, streamed, CED off¹ | `UD-IQ1_S`; auto (int8 in prefill chunks over 64 rows); bf16 | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 s |
 >
-> ¹ 28K tokens with DeepSeek's tokenizer. Bolt decodes code 2.5× as fast as
-> llama.cpp with its DFlash draft
+> ¹ With DeepSeek's tokenizer the 5K and 33K prompts are about 4.7K and 28K
+> tokens. In an earlier session, Bolt decoded code at 115–120 tokens per
+> second against 45–46 for llama.cpp b11681 with its DFlash draft and Q8_0
+> Mamba weights, 2.5–2.6× as fast
 > ([Nemotron measurements](docs/dripdrop.md#nemotron-35-measurements)).
 >
-> Quality on the maintainer's eval suite (thinking on with each model's
-> recommended sampling; small samples, so differences of a few questions are
-> noise). Qwen rows run on upstream Splash, for reference:
+> Quality on the maintainer's eval suite, from earlier runs on
+> 1.8.0-dripdrop.1; the Qwen rows ran on upstream Splash 1.8.0, for reference.
+> Thinking on. LiveCodeBench and BFCL used temperature 1.0 and top-p 0.95,
+> with effort requested as high. ShellBench and agentic coding ran through
+> Claude Code with 900 s per task. Samples are small, so treat differences of a
+> few questions with caution.
 >
-> | Model | LiveCodeBench v6 (80) | BFCL multi-turn miss-param (40) | BFCL irrelevance (60) | ShellBench (20) | Agentic coding, Claude Code (10) |
+> | Model | LiveCodeBench v6 (80) | BFCL multi-turn miss-param (40) | BFCL irrelevance (60) | ShellBench (20) | Agentic coding, runs passed (5 tasks × 2) |
 > | --- | ---: | ---: | ---: | ---: | ---: |
-> | Bolt (NVIDIA 24 GB) | 62.5% | 47.5% | 78.3% | 20% | 5 |
-> | Super VL `UD-IQ3_XXS` | 73.8% | 52.5% | 81.7% | 25% | 4 |
-> | DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` | **86.3%** | 37.5% | 68.3% | 15%² | 3 |
-> | Qwen3.8-27B (oQ4e) | 67.5% | 47.5% | 78.3% | – | 6 |
-> | Qwen4-35B-A3B (`UD-Q4_K_M`) | 57.5% | 50.0% | 71.7% | 35% | **8** |
+> | Bolt (NVIDIA 24 GB) | 62.5% | 47.5% | 78.3% | 20% | 5/10 |
+> | Super VL `UD-IQ3_XXS` | 73.8% | 52.5% | 81.7% | 25% | 4/10 |
+> | DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` | **86.3%** | 37.5% | 68.3% | 15%² | 3/10 |
+> | Qwen3.8-27B (oQ4e) | 67.5% | 47.5% | 78.3% | – | 6/10 |
+> | Qwen4-35B-A3B (`UD-Q4_K_M`) | 57.5% | 50.0% | 71.7% | 35% | **8/10** |
 >
-> ² 17 of 20 ShellBench tasks hit the 900 s limit: DeepSeek-V4.1 thinks long
-> at this speed.
+> ² DeepSeek-V4.1-Flash-1214 timed out on 17 of 20 ShellBench tasks.
+>
+> In a separate Traditional Chinese set, answers that leaked simplified
+> characters: Bolt 0.2%, Super 0.1%, DeepSeek-V4.1-1214 6.0% (the 1017 build
+> 0.03%).
 >
 > | Branch | What it holds |
 > | --- | --- |

@@ -21,29 +21,29 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 
 以下是維護者在一台 M5 Pro（20 核 GPU、64 GB）上量的，不是上游的數字。
 
-1.8.2-dripdrop.1 的 decode 速度（tok/s；四次的中位數，greedy、關思考、關 prefix cache），最後一欄是最長 prompt 的首 token 時間：
+1.8.2-dripdrop.1 的 decode 速度（tok/s；四次的中位數，greedy、關思考、快取命中 0 token），最後一欄是最長 prompt 的首 token 時間：
 
-| 模型（權重；activation、KV） | 程式 | 英文 | 中文 | 2K 程式 | 5K 筆記 | 33K 文件 | 33K TTFT |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bolt，NVIDIA 24 GB GGUF，常駐（bf16、KV int8） | 123 | 74 | 60 | 114 | 73 | 69 | 30.5 秒 |
-| Super VL `UD-IQ3_XXS`，expert 串流、256K context（bf16、KV int8） | 47 | 35 | 31 | 42 | 31 | 32 | 46.3 秒 |
-| DeepSeek-V4.1-Flash-1214 `UD-IQ1_S`＋DSpark，串流（auto、KV bf16） | 31 | 19 | 20 | 29 | 25 | 21 | 91.8 秒¹ |
+| 模型 | 權重；activation；KV | 程式 | 英文 | 中文 | 2K 程式 | 5K 筆記 | 33K 文件 | 33K TTFT |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bolt，常駐 | NVIDIA 24 GB GGUF；bf16；int8 | 123 | 74 | 60 | 114 | 73 | 69 | 30.5 秒 |
+| Super VL，expert 串流、256K context | `UD-IQ3_XXS`；bf16；int8 | 47 | 35 | 31 | 42 | 31 | 32 | 46.3 秒 |
+| DeepSeek-V4.1-Flash-1214＋DSpark，串流、CED 關¹ | `UD-IQ1_S`；auto（prefill 超過 64 列用 int8）；bf16 | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 秒 |
 
-¹ DeepSeek 的 tokenizer 算是 28K token。Bolt 寫程式的 decode 是 llama.cpp（含 DFlash 草稿）的 2.5 倍（[Nemotron 實測](docs/dripdrop.md#nemotron-35-measurements)）。
+¹ 用 DeepSeek 的 tokenizer，5K 與 33K 兩題約是 4.7K 與 28K token。另一次程式題對照中，Bolt 的 decode 是 115–120 tok/s，llama.cpp b11681（含 DFlash 草稿、Mamba 權重改用 Q8_0）是 45–46，約 2.5–2.6 倍（[Nemotron 實測](docs/dripdrop.md#nemotron-35-measurements)）。
 
-維護者自己的評測組（開思考、用各模型建議的取樣；題數少，差幾題算誤差）。Qwen 兩列跑在上游 Splash，當參考：
+維護者自己的評測組，是先前在 1.8.0-dripdrop.1 上跑的；Qwen 兩列跑在上游 Splash 1.8.0，當參考。開思考；LiveCodeBench 與 BFCL 用 temperature 1.0、top-p 0.95，effort 要求 high；ShellBench 與 agentic coding 經 Claude Code 跑，每題上限 900 秒。題數少，差幾題的分數請審慎解讀。
 
-| 模型 | LiveCodeBench v6（80 題） | BFCL multi-turn miss-param（40） | BFCL irrelevance（60） | ShellBench（20） | Agentic coding，Claude Code（10 題通過數） |
+| 模型 | LiveCodeBench v6（80 題） | BFCL multi-turn miss-param（40） | BFCL irrelevance（60） | ShellBench（20） | Agentic coding 通過次數（5 題各 2 次） |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Bolt（NVIDIA 24 GB） | 62.5% | 47.5% | 78.3% | 20% | 5 |
-| Super VL `UD-IQ3_XXS` | 73.8% | 52.5% | 81.7% | 25% | 4 |
-| DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` | **86.3%** | 37.5% | 68.3% | 15%² | 3 |
-| Qwen3.8-27B（oQ4e） | 67.5% | 47.5% | 78.3% | – | 6 |
-| Qwen4-35B-A3B（`UD-Q4_K_M`） | 57.5% | 50.0% | 71.7% | 35% | **8** |
+| Bolt（NVIDIA 24 GB） | 62.5% | 47.5% | 78.3% | 20% | 5/10 |
+| Super VL `UD-IQ3_XXS` | 73.8% | 52.5% | 81.7% | 25% | 4/10 |
+| DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` | **86.3%** | 37.5% | 68.3% | 15%² | 3/10 |
+| Qwen3.8-27B（oQ4e） | 67.5% | 47.5% | 78.3% | – | 6/10 |
+| Qwen4-35B-A3B（`UD-Q4_K_M`） | 57.5% | 50.0% | 71.7% | 35% | **8/10** |
 
-² ShellBench 20 題有 17 題撞到 900 秒上限：DeepSeek-V4.1 想得久、速度又慢。
+² DeepSeek-V4.1-Flash-1214 的 ShellBench 20 題有 17 題逾時。
 
-繁中洩漏（簡體字比例）：Bolt 0.2%、Super 0.1%、DeepSeek-V4.1-1214 6.0%（1017 版 0.03%）。
+另一組繁中題的簡體字洩漏比例：Bolt 0.2%、Super 0.1%、DeepSeek-V4.1-1214 6.0%（1017 版 0.03%）。
 
 上游的桌面 App、Homebrew 版和 CI badge 都是上游的，不含這些改動；請用下面的預先編譯版，或從原始碼編譯。
 
