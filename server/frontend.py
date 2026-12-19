@@ -170,10 +170,11 @@ def _head_tokens(messages, tools, tokens, openings):
 
 
 # What gives a span's pixels (Frontend._image_pixels) beside an image's data
-# URL: a video's tubelet by its URL, which the image cache decodes again only
-# once it let the video go, and a pruned video's tubelets with its cuts,
-# joined only as the engine asks for them.
-_Tubelet = namedtuple("_Tubelet", "url index")
+# URL: a video's tubelet by its URL and its video's cache key (ImageCache.
+# video_key), which the URL decodes again only once neither the request nor
+# the image cache holds the video, and a pruned video's tubelets with its
+# cuts, joined only as the engine asks for them.
+_Tubelet = namedtuple("_Tubelet", "url index key")
 _PrunedVideo = namedtuple("_PrunedVideo", "tubelets cuts")
 
 
@@ -476,18 +477,20 @@ class Frontend:
                         )
                     url = part["video_url"]["url"]
                     payload = self._video_payload(url)
-                    video, decoded = self.images.describe_video(
+                    key = self._video_key(payload)
+                    video, pixels = self.images.describe_video(
                         payload,
                         self.video_decoder,
                         self.video_fps,
                         self.video_max_frames,
                         min(VIDEO_SECONDS, remaining),
+                        key,
                     )
-                    if decoded is not None and pins is not None:
-                        pins.add(self._video_key(payload), decoded)
-                    del payload, decoded
+                    if pixels is not None and pins is not None:
+                        pins.add(key, pixels)
+                    del payload, pixels
                     items = video.tubelets
-                    sources = [_Tubelet(url, i) for i in range(len(items))]
+                    sources = [_Tubelet(url, i, key) for i in range(len(items))]
                     prepared.videos.append(video.labels)
                     prepared.video_ranges.append((len(prepared), len(items)))
                     # Count the rows EVS keeps, not every tubelet's.
@@ -524,19 +527,24 @@ class Frontend:
     def _video_key(self, payload):
         return self.images.video_key(payload, self.video_fps, self.video_max_frames)
 
-    def _video(self, url, seconds, pins=None):
-        """The video of `url` with its pixels: the request's own (`pins`),
-        else the image cache's, which decodes it again only once it let it
-        go; then the request holds it."""
-        payload = self._video_payload(url)
-        key = self._video_key(payload)
-        video = pins.get(key) if pins is not None else None
+    def _video(self, tubelet, seconds, pins=None):
+        """The video of a `tubelet` with its pixels: the request's own
+        (`pins`), else the image cache's, else its URL's decoded again; then
+        the request holds it."""
+        video = pins.get(tubelet.key) if pins is not None else None
         if video is None:
-            video = self.images.prepare_video(
-                payload, self.video_decoder, self.video_fps, self.video_max_frames, seconds, key
-            )
+            video = self.images.cached_video(tubelet.key)
+            if video is None:
+                video = self.images.prepare_video(
+                    self._video_payload(tubelet.url),
+                    self.video_decoder,
+                    self.video_fps,
+                    self.video_max_frames,
+                    seconds,
+                    tubelet.key,
+                )
             if pins is not None:
-                pins.add(key, video)
+                pins.add(tubelet.key, video)
         return video
 
     def _pixel_provider(self, sources, pins):
@@ -564,9 +572,9 @@ class Frontend:
                     if not isinstance(tubelet, _Tubelet):
                         parts.append(tubelet)
                         continue
-                    if tubelet.url not in videos:
-                        videos[tubelet.url] = self._video(tubelet.url, VIDEO_SECONDS, pins)
-                    parts.append(videos[tubelet.url].tubelets[tubelet.index].pixels)
+                    if tubelet.key not in videos:
+                        videos[tubelet.key] = self._video(tubelet, VIDEO_SECONDS, pins)
+                    parts.append(videos[tubelet.key].tubelets[tubelet.index].pixels)
                 if isinstance(source, _PrunedVideo):
                     parts.append(source.cuts)
                 return b"".join(parts)

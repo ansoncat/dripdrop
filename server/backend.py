@@ -1530,13 +1530,11 @@ class NativeBackend:
                 or state.job.request_id in self.parked
             ):
                 return
-            if isinstance(event, wire.TokensEvent) and not state.output_began:
+            first_tokens = (
+                isinstance(event, wire.TokensEvent) and not state.output_began
+            )
+            if isinstance(event, wire.TokensEvent):
                 state.output_began = True
-                # A start and its re-runs have had their pixels; a later
-                # resume that asks again decodes what the cache let go.
-                # Takes only the image cache's lock, which holds no other.
-                if state.job.release_pixels is not None:
-                    state.job.release_pixels()
             if state.call is None:
                 state.call = call
             cancel = state.job.cancelled.is_set() or self.closing
@@ -1546,6 +1544,11 @@ class NativeBackend:
             published = isinstance(event, (wire.StartEvent, wire.PromptProgressEvent))
             if published:
                 self._on_event(state, event)
+        # A start and its re-runs have had their pixels: the videos the
+        # request holds go, past the lock, with its pixels freed. A later
+        # resume that asks again decodes what the image cache let go.
+        if first_tokens and state.job.release_pixels is not None:
+            state.job.release_pixels()
         # A raise here is the call's callback error, which cancels it.
         if not published:
             self._on_event(state, event)

@@ -18,7 +18,7 @@
 // pins the bytes both sides agree on.
 namespace splash::protocol {
 
-inline constexpr uint16_t kProtocolVersion = 20;
+inline constexpr uint16_t kProtocolVersion = 21;
 // A frame is its header, the magic "SPLH", the u16 protocol version, the
 // u16 FrameType and the u64 payload length, then the payload.
 inline constexpr size_t kFrameHeaderBytes = 16;
@@ -149,8 +149,8 @@ validateLimits(const ProtocolLimits &limits);
 // low and high halves, u32 frames, tubelets and text tokens: ImageSpan's
 // fields), each pruned video's text cuts (a u32 per tubelet, in span order:
 // videoCuts), the score tokens, the thinking end tokens and the thinking start
-// tokens. A fork's server and engine update together: an upstream peer
-// carries no cuts. A request carries no pixels: the engine asks for the pixels of the
+// tokens. The cuts are the fork's: its version is upstream's 20 and one, so
+// an upstream peer's frames are refused. A request carries no pixels: the engine asks for the pixels of the
 // images its start encodes (PixelsRequestEvent), which the client sends one
 // image a frame (ImagePixelsFrame; a pruned video's, its tubelets' pixels and
 // then its cuts: ImageSpan).

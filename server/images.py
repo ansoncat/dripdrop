@@ -715,16 +715,22 @@ class ImageCache:
         ).digest()
 
     def describe_video(
-        self, payload: bytes, decoder: str, fps: float, max_frames: int, seconds: float
+        self,
+        payload: bytes,
+        decoder: str,
+        fps: float,
+        max_frames: int,
+        seconds: float,
+        key: bytes | None = None,
     ) -> tuple[PreparedVideo, PreparedVideo | None]:
-        """The video of `payload` without its pixels, and, where the cache
-        did not remember it so, the video with them it prepared for it: one
-        resent in a conversation's history decodes no more."""
-        key = self.video_key(payload, fps, max_frames)
+        """The video of `payload` without its pixels, and the video with
+        them where the cache holds it or decoded it for this: one resent in a
+        conversation's history decodes no more."""
+        key = key or self.video_key(payload, fps, max_frames)
         with self._lock:
             described = self._descriptions.get(key)
-        if described is not None:
-            return described, None
+            if described is not None:
+                return described, self._entries.get(key)
         prepared = self.prepare_video(payload, decoder, fps, max_frames, seconds, key)
         described = PreparedVideo(
             tuple(replace(tubelet, pixels=b"") for tubelet in prepared.tubelets),
@@ -754,8 +760,16 @@ class ImageCache:
         prepared = prepare_video(payload, decoder, fps, max_frames, seconds)
         size = sum(len(tubelet.pixels) for tubelet in prepared.tubelets)
         with self._lock:
+            # A request that decoded it meanwhile keeps the one copy.
+            cached = self._entries.get(key)
+            if cached is not None:
+                return cached
             self._entries.put(key, prepared, size)
         return prepared
+
+    def cached_video(self, key: bytes) -> PreparedVideo | None:
+        with self._lock:
+            return self._entries.get(key)
     def describe(self, payload: bytes, max_pixels: int) -> PreparedImage:
         """The image of `payload` prepared within `max_pixels`, without its
         pixels (empty): prepared only where the cache does not remember it,
@@ -810,11 +824,13 @@ class VideoPins:
             cache.pinned_bytes += size
 
     def release(self) -> None:
-        """Let the videos go and return their budget; once."""
+        """Let the videos go and return their budget; once. Their pixels
+        are freed past the cache's lock."""
         with self._cache._lock:
             if self._released:
                 return
             self._released = True
             self._cache.pinned_bytes -= self._bytes
             self._bytes = 0
-            self._videos = {}
+            videos, self._videos = self._videos, {}
+        del videos

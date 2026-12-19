@@ -298,6 +298,22 @@ bool validEnum(uint8_t raw, std::initializer_list<Enum> values) {
   });
 }
 
+// A request's image spans, checked as they are read, before the pruned
+// videos' cuts their tubelets count: each span's pixels come in one frame,
+// which bounds their sums.
+std::optional<ProtocolIssue> imageSpansIssue(const RequestFrame &request,
+                                             const ProtocolLimits &limits) {
+  if (request.imageSpans.size() > limits.maxImageSpans)
+    return requestIssue(IssueCode::LimitExceeded, request.requestId, "image span count exceeds its limit");
+  if (auto error = imageSpansValidationError(request.imageSpans, request.promptTokens.size(), 0,
+                                             limits.imagePatchPixels))
+    return requestIssue(IssueCode::InvalidCount, request.requestId, std::string(*error));
+  for (const ImageSpan &span : request.imageSpans)
+    if (span.pixelBytes(limits.imagePatchPixels) > limits.maxFramePayloadBytes - kImagePixelsFixedBytes)
+      return requestIssue(IssueCode::LimitExceeded, request.requestId, "an image span's pixels must fit one frame");
+  return std::nullopt;
+}
+
 std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
                                              const ProtocolLimits &limits) {
   auto invalid = [&](IssueCode code, std::string message) {
@@ -342,18 +358,6 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
     return invalid(IssueCode::LimitExceeded,
                    "prompt token count exceeds its limit");
   }
-  if (request.imageSpans.size() > limits.maxImageSpans) {
-    return invalid(IssueCode::LimitExceeded,
-                   "image span count exceeds its limit");
-  }
-  if (auto error = imageSpansValidationError(request.imageSpans, request.promptTokens.size(), 0,
-                                             limits.imagePatchPixels)) {
-    return invalid(IssueCode::InvalidCount, std::string(*error));
-  }
-  // Each span's pixels come in one frame, which bounds their sums.
-  for (const ImageSpan &span : request.imageSpans)
-    if (span.pixelBytes(limits.imagePatchPixels) > limits.maxFramePayloadBytes - kImagePixelsFixedBytes)
-      return invalid(IssueCode::LimitExceeded, "an image span's pixels must fit one frame");
   if (request.generationPromptTokens >= request.promptTokens.size()) {
     return invalid(IssueCode::InvalidCount,
                    "generation prompt must leave a prompt token");
@@ -934,6 +938,8 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
     // Its pixels come as the engine asks for them (ImagePixelsFrame).
     span.pixelsOmitted = true;
   }
+  if (auto issue = imageSpansIssue(request, limits))
+    return failure<ClientMessage>(std::move(*issue));
   // Each pruned video's text cuts, a word a tubelet in span order, then the
   // score and thinking words: their counts fix the rest of the payload,
   // checked before the cuts are read once.

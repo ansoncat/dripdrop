@@ -457,6 +457,11 @@ void testPrunedVideoCuts() {
   // after them are read as cuts.
   expectRequestIssue(test, examplePrunedVideoRequest({0}), IssueCode::InvalidPayloadLength);
   expectRequestIssue(test, examplePrunedVideoRequest({0, 2, 4}), IssueCode::InvalidPayloadLength);
+  // A span whose pixels outgrow a frame fails before its cuts are read: its
+  // misordered cuts are not what it reports.
+  ProtocolLimits small = kLimits;
+  small.maxFramePayloadBytes = 4096;
+  expectRequestIssue(test, examplePrunedVideoRequest({4, 0}), IssueCode::LimitExceeded, small);
 }
 
 // An event that breaks its rules is the engine's defect.

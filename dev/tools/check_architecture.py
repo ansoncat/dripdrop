@@ -243,8 +243,10 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # its pixels arrive (Engine::providePixels), not in its request, and 3 that
 # hold each span's pixels to one frame (Protocol.cpp); and 26 that read a
 # pruned video's cuts from its request (RequestFrame::videoCuts), its
-# payload's length checked first, so that its cache identity holds them.
-ENGINE_LINE_BUDGET = 36_596
+# payload's length checked first, so that its cache identity holds them; and
+# 6 that check the request's image spans as they are read, before those cuts
+# their tubelets count (imageSpansIssue).
+ENGINE_LINE_BUDGET = 36_602
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(

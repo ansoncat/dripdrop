@@ -1554,14 +1554,19 @@ class NativeBackendRetryTests(unittest.TestCase):
         # run while the reader still delivers its last events: they reach the
         # client neither while the request waits for its re-run nor once the
         # re-run runs.
+        # Nor do they let go of the videos the re-run's pixels come from.
         job = make_job()
+        released = []
+        job.release_pixels = lambda: released.append(True)
         failed = self.failed_before_its_first_token(job)
         failed.emit(wire.TokensEvent(failed.request_id, 0, (7,)))
         self.relaunch()
         failed.emit(wire.TokensEvent(failed.request_id, 1, (9,)))
+        self.assertEqual(released, [])
         call = self.native.calls[1]
         call.emit(wire.StartEvent(call.request_id, 0, 0))
         call.emit(wire.TokensEvent(call.request_id, 0, (8,)))
+        self.assertEqual(released, [True])
         call.complete(result=success_result(call, tokens=(8,)))
         events = self.events_to_terminal(job)
         text = "".join(payload for kind, payload in events if kind == "text")
