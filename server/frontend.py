@@ -5,6 +5,8 @@ import json
 import secrets
 import struct
 import threading
+import weakref
+from collections import namedtuple
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -167,12 +169,30 @@ def _head_tokens(messages, tools, tokens, openings):
     return 0 if end >= len(tokens) else end
 
 
+# What gives a span's pixels (Frontend._image_pixels) beside an image's data
+# URL: a video's tubelet by its URL, which the image cache decodes again only
+# once it let the video go, and a pruned video's tubelets with its cuts,
+# joined only as the engine asks for them.
+_Tubelet = namedtuple("_Tubelet", "url index")
+_PrunedVideo = namedtuple("_PrunedVideo", "tubelets cuts")
+
+
+def _video_urls(sources):
+    """The distinct video URLs a request's pixel sources hold."""
+    tubelets = (
+        tubelet
+        for source in sources
+        for tubelet in (source.tubelets if isinstance(source, _PrunedVideo) else (source,))
+    )
+    return {tubelet.url for tubelet in tubelets if isinstance(tubelet, _Tubelet)}
+
+
 class _PreparedImages(list):
     """Prepared images in template render order, each video's tubelets in its
     place: `videos` holds each video's tubelet labels, in order,
     `video_ranges` each video's first tubelet and tubelet count, and
     `sources` what gives each one's pixels (Frontend._image_pixels), an
-    image's data URL or a tubelet's pixels."""
+    image's data URL or a video's _Tubelet."""
 
     def __init__(self):
         super().__init__()
@@ -425,12 +445,13 @@ class Frontend:
         status["latency"] = self.latencies.snapshot()
         return status
 
-    def _prepare_images(self, messages, deadline, *, check_context=True):
+    def _prepare_images(self, messages, deadline, *, check_context=True, pins=None):
         """The images in template render order: content parts in message
         order, images in document order, each video's tubelets in its place
-        (_PreparedImages). An image is described without its pixels, which
-        the engine asks for those it encodes (_image_pixels): one the image
-        cache remembers is not decoded."""
+        (_PreparedImages). An image or video is described without its
+        pixels, which the engine asks for those it encodes (_image_pixels):
+        one the image cache remembers is not decoded, and a video it decodes
+        a generation request holds (`pins`) until its first token."""
         parts = [
             part
             for message in messages
@@ -453,18 +474,20 @@ class Frontend:
                         raise APIError(
                             400, "video input is not supported by this model"
                         )
-                    payload = image_input.decode_data_url(
-                        part["video_url"]["url"], "video", image_input.MAX_VIDEO_BYTES
-                    )
-                    video = self.images.prepare_video(
+                    url = part["video_url"]["url"]
+                    payload = self._video_payload(url)
+                    video, decoded = self.images.describe_video(
                         payload,
                         self.video_decoder,
                         self.video_fps,
                         self.video_max_frames,
                         min(VIDEO_SECONDS, remaining),
                     )
+                    if decoded is not None and pins is not None:
+                        pins.add(self._video_key(payload), decoded)
+                    del payload, decoded
                     items = video.tubelets
-                    sources = [tubelet.pixels for tubelet in items]
+                    sources = [_Tubelet(url, i) for i in range(len(items))]
                     prepared.videos.append(video.labels)
                     prepared.video_ranges.append((len(prepared), len(items)))
                     # Count the rows EVS keeps, not every tubelet's.
@@ -481,12 +504,9 @@ class Frontend:
                     sources = [url]
                 for image, source in zip(items, sources):
                     tokens += image.tokens
+                    # A video's tubelets (frame pairs) count as images.
                     if len(prepared) >= limit:
-                        raise APIError(
-                            400,
-                            f"requests support at most {limit} images "
-                            "and video frame pairs",
-                        )
+                        raise ImageCountError()
                     if check_context and tokens >= self.max_context:
                         raise ContextLengthError(
                             tokens, self.max_context - 1, image_tokens_only=True
@@ -497,15 +517,59 @@ class Frontend:
                 raise APIError(400, str(error)) from error
         return prepared
 
-    def _image_pixels(self, sources, index):
+    @staticmethod
+    def _video_payload(url):
+        return image_input.decode_data_url(url, "video", image_input.MAX_VIDEO_BYTES)
+
+    def _video_key(self, payload):
+        return self.images.video_key(payload, self.video_fps, self.video_max_frames)
+
+    def _video(self, url, seconds, pins=None):
+        """The video of `url` with its pixels: the request's own (`pins`),
+        else the image cache's, which decodes it again only once it let it
+        go; then the request holds it."""
+        payload = self._video_payload(url)
+        key = self._video_key(payload)
+        video = pins.get(key) if pins is not None else None
+        if video is None:
+            video = self.images.prepare_video(
+                payload, self.video_decoder, self.video_fps, self.video_max_frames, seconds, key
+            )
+            if pins is not None:
+                pins.add(key, video)
+        return video
+
+    def _pixel_provider(self, sources, pins):
+        """What gives the request's pixels (runtime.PixelProvider); its
+        videos' hold ends with it, if not before."""
+        provider = partial(self._image_pixels, sources, pins=pins)
+        if pins is not None:
+            weakref.finalize(provider, pins.release)
+        return provider
+
+    def _image_pixels(self, sources, index, pins=None):
         """The pixels of a request's span `index`, which the engine asked for
-        (runtime.PixelProvider): a video's, prepared with it (_PreparedImages,
-        _prune_videos), or an image's from its data URL by the image cache,
-        which decodes again only an image it let go of."""
+        (runtime.PixelProvider): an image's from its data URL, a video
+        tubelet's (_Tubelet), or a pruned video's tubelets' and cuts
+        (_PrunedVideo), each video taken once (_video)."""
         source = sources[index]
         if isinstance(source, bytes):
             return source
         try:
+            if isinstance(source, (_PrunedVideo, _Tubelet)):
+                tubelets = source.tubelets if isinstance(source, _PrunedVideo) else (source,)
+                videos = {}
+                parts = []
+                for tubelet in tubelets:
+                    if not isinstance(tubelet, _Tubelet):
+                        parts.append(tubelet)
+                        continue
+                    if tubelet.url not in videos:
+                        videos[tubelet.url] = self._video(tubelet.url, VIDEO_SECONDS, pins)
+                    parts.append(videos[tubelet.url].tubelets[tubelet.index].pixels)
+                if isinstance(source, _PrunedVideo):
+                    parts.append(source.cuts)
+                return b"".join(parts)
             payload = image_input.decode_data_url(source)
             return self.images.prepare(payload, self.max_image_pixels).pixels
         except image_input.ImageError as error:
@@ -609,6 +673,9 @@ class Frontend:
             expanded, spans, sources = self._prune_videos(
                 expanded, spans, sources, prepared, ranges, pad_id
             )
+            # A pruned video's pixels, all its tubelets', come in one frame.
+            if any(span.pixel_bytes > wire.MAX_SPAN_PIXEL_BYTES for span in spans):
+                raise APIError(400, "a video's frames exceed what one request can carry")
         return expanded, tuple(spans), sources
 
     def _prune_videos(self, expanded, spans, pixels, prepared, ranges, pad_id):
@@ -659,13 +726,16 @@ class Frontend:
                     count,
                     len(text),
                     patch=first.patch,
+                    cuts=tuple(cuts),
                 )
             )
             tokens.extend(text)
             tokens.extend([pad_id] * kept)
             staged.append(
-                b"".join(pixels[index : index + count])
-                + struct.pack(f"<{count}I", *cuts)
+                _PrunedVideo(
+                    tuple(pixels[index : index + count]),
+                    struct.pack(f"<{count}I", *cuts),
+                )
             )
             cursor = last.offset + last.tokens
             index += count
@@ -1037,6 +1107,7 @@ class Frontend:
         *,
         check_context=True,
         add_generation_prompt=True,
+        pins=None,
     ):
         """The prompt rendered and tokenized, with its images described
         (_prepare_images)."""
@@ -1069,7 +1140,7 @@ class Frontend:
         }
         with self.latencies.measure("images"):
             images = self._prepare_images(
-                messages, deadline, check_context=check_context
+                messages, deadline, check_context=check_context, pins=pins
             )
         remaining_request_time(deadline)
         try:
@@ -1151,12 +1222,25 @@ class Frontend:
             head_tokens,
         )
 
-    def chat_job(
+    def chat_job(self, body, **fields):
+        """The generation job of a Chat body (_chat_job): the videos its
+        preparation decodes it holds until its first token (Job.release_pixels),
+        and lets go at once where it fails."""
+        pins = image_input.VideoPins(self.images) if self.video_decoder else None
+        try:
+            return self._chat_job(body, pins=pins, **fields)
+        except BaseException:
+            if pins is not None:
+                pins.release()
+            raise
+
+    def _chat_job(
         self,
         body,
         *,
         deadline,
         without_slot,
+        pins,
         flags=wire.RequestFlag(0),
         output_field=None,
         stop_field="stop",
@@ -1203,7 +1287,7 @@ class Frontend:
                 "ignore_eos cannot be combined with constrained tool calls, "
                 "tool_choice none or structured output",
             )
-        rendered = self._render_prompt(prompt, deadline, options.cache_salt)
+        rendered = self._render_prompt(prompt, deadline, options.cache_salt, pins=pins)
         prompt_tokens, prepared_images = rendered.tokens, rendered.images
         image_positions, thinking = rendered.image_positions, rendered.thinking
         constraint = None
@@ -1293,14 +1377,12 @@ class Frontend:
             # frame in reference cycles until the cycle collector runs, and
             # what gives the pixels holds their charged sources.
             pixel_provider=(
-                partial(self._image_pixels, pixel_sources)
-                if image_spans
-                else None
+                self._pixel_provider(pixel_sources, pins) if image_spans else None
             ),
-            # A video's tubelets are decoded pixels the provider holds, not
-            # URLs; charge them beside the images'.
+            release_pixels=pins.release if pins is not None else None,
+            # The provider holds each video's URL beside the images'.
             image_source_bytes=sum(map(len, rendered.image_urls))
-            + sum(len(source) for source in pixel_sources if isinstance(source, bytes)),
+            + sum(map(len, _video_urls(pixel_sources))),
             tools_signature=tools_signature,
             generation_prompt_tokens=rendered.generation_prompt_tokens,
             head_tokens=rendered.head_tokens,

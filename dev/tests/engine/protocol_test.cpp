@@ -206,6 +206,22 @@ RequestFrame exampleImageRequest() {
   return request;
 }
 
+// An image, then a pruned video whose cuts follow the spans, before the
+// thinking words: as test_protocol_python.py's.
+RequestFrame exampleImageAndVideoRequest() {
+  RequestFrame request = exampleRequest();
+  request.promptTokens.assign(23, 7);
+  ImageSpan video = exampleSpan(2, 0x33, 0x44);
+  video.gridHeight = video.gridWidth = 8;
+  video.tokens = 4 + 16;
+  video.frames = video.tubelets = 2;
+  video.textTokens = 4;
+  video.cutsDigest = splash::videoCutsDigest(std::vector<uint32_t>{0, 4});
+  request.imageSpans = {exampleSpan(1, 0x11, 0x22), video};
+  request.videoCuts = {0, 4};
+  return request;
+}
+
 // The pixels of exampleImageRequest's image, as test_protocol_python.py's.
 ImagePixelsFrame exampleImagePixels() {
   ImagePixelsFrame pixels{0x0123456789abcdefULL, 0, {}};
@@ -243,6 +259,7 @@ const std::vector<std::pair<std::string, ClientMessage>> &clientMessages() {
   static const std::vector<std::pair<std::string, ClientMessage>> messages{
       {"request", exampleRequest()},
       {"request_image", exampleImageRequest()},
+      {"request_image_and_video", exampleImageAndVideoRequest()},
       {"image_pixels", exampleImagePixels()},
       {"request_score", exampleScoreRequest()},
       {"request_ignore_eos", exampleIgnoreEosRequest()},
@@ -411,6 +428,35 @@ void expectRequestIssue(std::string_view test, const RequestFrame &invalid,
     CHECK(test, decoded.issue->code == code);
     CHECK(test, decoded.issue->requestId == invalid.requestId);
   }
+}
+
+// A pruned video's text cuts come after the spans; its span holds their
+// digest, which differs for other cuts.
+RequestFrame examplePrunedVideoRequest(std::vector<uint32_t> cuts) {
+  RequestFrame request = exampleRequest();
+  request.promptTokens.assign(1 + 4 + 16, 7);
+  ImageSpan video = exampleSpan(1, 0x3333, 0x4444);
+  video.gridHeight = video.gridWidth = 8;
+  video.tokens = 4 + 16;
+  video.frames = video.tubelets = 2;
+  video.textTokens = 4;
+  video.cutsDigest = splash::videoCutsDigest(cuts);
+  request.imageSpans = {video};
+  request.videoCuts = std::move(cuts);
+  return request;
+}
+
+void testPrunedVideoCuts() {
+  constexpr std::string_view test = "pruned video cuts";
+  const RequestFrame video = examplePrunedVideoRequest({0, 4});
+  CHECK(test, roundTrip(video) == video);
+  CHECK(test, video.imageSpans[0].cutsDigest != examplePrunedVideoRequest({0, 3}).imageSpans[0].cutsDigest);
+  expectRequestIssue(test, examplePrunedVideoRequest({4, 0}), IssueCode::InvalidCount);
+  expectRequestIssue(test, examplePrunedVideoRequest({0, 5}), IssueCode::InvalidCount);
+  // Too few or too many cuts break the payload's length, before the words
+  // after them are read as cuts.
+  expectRequestIssue(test, examplePrunedVideoRequest({0}), IssueCode::InvalidPayloadLength);
+  expectRequestIssue(test, examplePrunedVideoRequest({0, 2, 4}), IssueCode::InvalidPayloadLength);
 }
 
 // An event that breaks its rules is the engine's defect.
@@ -909,9 +955,10 @@ void testPromptAndImageSpanRejections() {
   const RequestFrame most = images(1024);
   CHECK(test, roundTrip(most) == most);
   expectRequestIssue(test, images(1025), IssueCode::LimitExceeded);
-  // A span is its 40 bytes: no flags, and no pixels after the spans.
+  // A span is its 52 bytes (40, and the fork's video fields): no flags, and
+  // no pixels after the spans.
   std::vector<uint8_t> trailing = peer::serialize(image);
-  trailing.insert(trailing.begin() + kFrameHeaderBytes + kRequestFixedBytes + 4 * image.promptTokens.size() + 40,
+  trailing.insert(trailing.begin() + kFrameHeaderBytes + kRequestFixedBytes + 4 * image.promptTokens.size() + 52,
                   {0, 0, 0, 0});
   trailing[8] += 4;
   const auto refused = decodeClient(trailing, kLimits);
@@ -1394,6 +1441,7 @@ int main(int argc, char **argv) {
   try {
     testGoldenVectors(argv[1]);
     testRequestRoundTrip();
+    testPrunedVideoCuts();
     testScoreRequestAndDoneLogits();
     testClientAndEventStreams();
     testOneByteIncrementalParsing();

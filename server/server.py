@@ -718,11 +718,17 @@ class FrontendHandler(BaseHTTPRequestHandler):
 
     def _generate(self, job, respond, started_at):
         """Submit a prepared generation and answer with its output. The
-        request's input bytes stay reserved only for what the job retains."""
-        self._body_reservation.retain_for(job)
-        self._body_reservation = None
-        job.latency = RequestLatency(self.app.latencies, started_at)
-        self.submit(job)
+        request's input bytes stay reserved only for what the job retains.
+        A job never submitted lets go of the videos it holds at once."""
+        try:
+            self._body_reservation.retain_for(job)
+            self._body_reservation = None
+            job.latency = RequestLatency(self.app.latencies, started_at)
+            self.submit(job)
+        except BaseException:
+            if job.release_pixels is not None:
+                job.release_pixels()
+            raise
         respond(job)
 
     def submit(self, job):

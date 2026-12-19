@@ -337,6 +337,10 @@ struct Runtime::Impl {
     uint32_t textTokens = 0;
     uint32_t contentHeight = 0;
     uint32_t contentWidth = 0;
+    uint64_t cutsDigest = 0;
+    // A pruned video's text token ids, which its rows hold beside its
+    // pixels' (encodePrunedVideo).
+    uint64_t textDigest = 0;
 
     bool operator==(const ImageKey &) const = default;
   };
@@ -1120,15 +1124,17 @@ struct Runtime::Impl {
     return pixelBytes(span) + uint64_t{span.textTokens} * sizeof(uint32_t);
   }
 
-  static ImageKey imageKey(const ImageSpan &span) noexcept {
+  static ImageKey imageKey(const ImageSpan &span, std::span<const uint32_t> prompt) noexcept {
     return {span.digestLo,    span.digestHi, span.gridHeight,    span.gridWidth,     span.frames,
-            span.tokens,      span.tubelets, span.textTokens,   span.contentHeight, span.contentWidth};
+            span.tokens,      span.tubelets, span.textTokens,   span.contentHeight, span.contentWidth,
+            span.cutsDigest,
+            span.pruned() ? videoCutsDigest(prompt.subspan(span.offset, span.textTokens)) : 0};
   }
 
   // The rows of an identical image that something still holds, moved to the
   // front of the embedding cache when it is there; null otherwise.
-  std::shared_ptr<ImageRows> findRows(const ImageSpan &span) {
-    const auto found = imageRows.find(imageKey(span));
+  std::shared_ptr<ImageRows> findRows(const ImageKey &key) {
+    const auto found = imageRows.find(key);
     std::shared_ptr<ImageRows> rows = found == imageRows.end() ? nullptr : found->second.lock();
     if (rows && rows->cached)
       embeddingCache.splice(embeddingCache.begin(), embeddingCache, *rows->cached);
@@ -1361,10 +1367,11 @@ struct Runtime::Impl {
         throw std::logic_error("an image without its pixels lies past the restored prefix");
       // New rows enter the registry now, so a repeated placement shares
       // them; they have no buffers until the admission allocates them.
-      std::shared_ptr<ImageRows> rows = findRows(span);
+      const ImageKey key = imageKey(span, request.prompt);
+      std::shared_ptr<ImageRows> rows = findRows(key);
       if (!rows) {
         rows = std::make_shared<ImageRows>();
-        rows->key = imageKey(span);
+        rows->key = key;
         imageRows.insert_or_assign(rows->key, rows);
         // As Metal allocates them, whole pages, as the image cache counts them.
         bytes += alignUp(stagedPixelBytes(span)) + alignUp(embeddingBytes(span)) + alignUp(pruningBytes(span));
@@ -1433,9 +1440,9 @@ struct Runtime::Impl {
     uint64_t bytes = 0;
     uint32_t encodePatches = 0;
     for (const ImageSpan &span : request.images) {
-      if (span.end() <= request.restoredTokens || std::ranges::find(seen, imageKey(span)) != seen.end())
+      if (span.end() <= request.restoredTokens || std::ranges::find(seen, imageKey(span, request.prompt)) != seen.end())
         continue;
-      seen.push_back(imageKey(span));
+      seen.push_back(imageKey(span, request.prompt));
       bytes += alignUp(stagedPixelBytes(span)) + alignUp(embeddingBytes(span)) + alignUp(pruningBytes(span));
       encodePatches = std::max(encodePatches, span.gridHeight * span.gridWidth);
     }
@@ -5025,7 +5032,9 @@ bool Runtime::cedPrefillEnabled() const noexcept { return impl_->targetModel->ce
 std::shared_ptr<StateReservation> Runtime::borrowReply(uint64_t requestId) {
   const auto layout = impl_->states.layout();
   const uint64_t cell = layout.target.cachedCellBytes();
-  if (!cell || cell > layout.target.cellBytes())
+  // A reply borrows its draft's window beside its cell: a draftless target
+  // (Nemotron's) has none, and captures as it did before.
+  if (!cell || cell > layout.target.cellBytes() || !layout.draft.windowBytes())
     return {};
   const uint32_t slot = impl_->replyDraft ? impl_->replyDraft->slot ^ 1 : 0;
   auto &backend = impl_->backend;

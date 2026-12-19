@@ -589,6 +589,23 @@ class NativeBackendContractTests(unittest.TestCase):
             (503, "request queue is full", "frontend_overloaded"),
         )
 
+    def test_the_first_token_lets_the_held_videos_go(self):
+        transport, runtime = self.make_transport()
+        job = make_job()
+        released = []
+        job.release_pixels = lambda: released.append(len(released))
+        transport.submit(job)
+        call = runtime.calls[0]
+        call.emit(wire.StartEvent(call.request_id, 2, 2))
+        self.assertEqual(released, [])
+        call.emit(wire.TokensEvent(call.request_id, 0, (7,)))
+        call.emit(wire.TokensEvent(call.request_id, 1, (8,)))
+        self.assertEqual(released, [0])
+        call.complete(result=success_result(call, tokens=(7, 8)))
+        self.assertEqual(self.terminal(job)[0], "done")
+        # Its end lets them go again, which VideoPins.release ignores.
+        self.assertEqual(released, [0, 1])
+
     def test_constraint_callback_error_cancels_and_maps_to_bad_request(self):
         constraint = FakeConstraint(
             commit_error=api_errors.ConstraintError("invalid token")

@@ -101,7 +101,7 @@ kernel void moe_expert_gguf_up(device bfloat *input [[buffer(0)]], device const 
                                uint2 group [[threadgroup_position_in_grid]],
                                uint simd_lane [[thread_index_in_simdgroup]],
                                uint simd_group [[simdgroup_index_in_threadgroup]]) {
-  threadgroup half stage[Partitions * kStagedStages]; threadgroup half2 tl[kQuantPairTableEntries];
+  alignas(16) threadgroup half stage[Partitions * kStagedStages]; threadgroup half2 tl[kQuantPairTableEntries];
   moe_gguf_expert_tile<Rows, 0, 1, Partitions>(
       input, tiles, tile_count, sw0, sw1, smeta, slots, expert_scales, p.expert, chunks, group, simd_lane, simd_group,
       stage, tl,

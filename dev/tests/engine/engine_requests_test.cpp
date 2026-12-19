@@ -1998,6 +1998,36 @@ void testImageSpansKeyPrefixIdentity() {
           "image request lifecycle did not complete cleanly");
 }
 
+// A pruned video's cuts key its prefix beside its digest: the same digest
+// with other cuts matches nothing, and with the same cuts reuses it.
+void testAPrunedVideosCutsKeyItsPrefix() {
+  test::EngineHarness h({.pages = 32});
+  Events &events = h.events;
+  engine::Engine &engine = h.engine;
+  const std::vector<uint32_t> prompt(65, 248056);
+  auto withCuts = [&](uint64_t id, std::vector<uint32_t> cuts) {
+    EngineRequest result = request(id, prompt);
+    ImageSpan video{8, 4 + 16, 8, 8, 0x3333, 0x4444};
+    video.frames = video.tubelets = 2;
+    video.textTokens = 4;
+    video.cutsDigest = videoCutsDigest(cuts);
+    result.images = {video};
+    result.imagePixels.assign(2 * video.grid().pixelBytes(splash::ops::kImagePatchPixels), 1);
+    for (uint32_t cut : cuts)
+      for (uint32_t shift = 0; shift < 32; shift += 8)
+        result.imagePixels.push_back(static_cast<uint8_t>(cut >> shift));
+    return result;
+  };
+  engine.submit(withCuts(1, {0, 4}));
+  h.runUntilIdle();
+  engine.submit(withCuts(2, {0, 3}));
+  h.runUntilIdle();
+  engine.submit(withCuts(3, {0, 4}));
+  h.runUntilIdle();
+  require(events.starts == std::vector<uint32_t>{0, 0, 64} && events.completedCount == 3 && events.failedCount == 0,
+          "a pruned video's cuts do not key its cached prefix");
+}
+
 // A request can wait first for the only lane, then for the pixels it
 // needs. Only its request deadline wakes the loop while it waits for input.
 void testWaitingForPixelsEndsTheLaneRetry() {
@@ -2141,6 +2171,49 @@ void testTheEngineAsksForTheImagePixelsItsStartNeeds() {
 
 // Charge a whole transfer before asking, including duplicate images, and
 // leave foreground starts independent of a slow background sender.
+// A pruned video's pixels are its tubelets' and then its text cuts, which its
+// request carries (ImageSpan::cutsDigest) and its cache identity holds: the
+// engine checks them as they come, and other cuts fail the request
+// (invalid_image_pixels) as pixels of another size do.
+void testAPrunedVideosCutsAreCheckedAsItsPixelsCome() {
+  test::EngineHarness h({.pages = 32});
+  Events &events = h.events;
+  engine::Engine &engine = h.engine;
+  const std::vector<uint32_t> prompt(65, 248056);
+  ImageSpan video{8, 4 + 16, 8, 8, 0x3333, 0x4444};
+  video.frames = 2;
+  video.tubelets = 2;
+  video.textTokens = 4;
+  video.cutsDigest = videoCutsDigest(std::vector<uint32_t>{0, 4});
+  video.pixelsOmitted = true;
+  const uint64_t tubeletBytes = video.grid().pixelBytes(splash::ops::kImagePatchPixels);
+  auto pixelsWith = [&](uint32_t first, uint32_t second) {
+    std::vector<uint8_t> pixels(2 * tubeletBytes, 1);
+    for (uint32_t cut : {first, second})
+      for (uint32_t shift = 0; shift < 32; shift += 8)
+        pixels.push_back(static_cast<uint8_t>(cut >> shift));
+    require(pixels.size() == video.pixelBytes(splash::ops::kImagePatchPixels), "the video's pixels are not its size");
+    return pixels;
+  };
+  uint64_t failures = 0;
+  for (const auto &[id, cuts, fails] : std::vector<std::tuple<uint64_t, std::pair<uint32_t, uint32_t>, bool>>{
+           {1, {4, 0}, true}, {2, {0, 3}, true}, {3, {0, 4}, false}}) {
+    EngineRequest request = h.request(id, prompt);
+    request.images = {video};
+    engine.submit(std::move(request));
+    for (uint32_t tick = 0; tick < 4; ++tick)
+      static_cast<void>(h.tick());
+    engine.providePixels(id, 0, pixelsWith(cuts.first, cuts.second));
+    h.runUntilIdle();
+    failures += fails;
+    require(events.failures.size() == failures &&
+                (!fails || events.failures.back() == "invalid_image_pixels") &&
+                events.completedCount == (fails ? 0u : 1u),
+            fails ? "a pruned video's pixels with cuts not its request's did not fail it"
+                  : "a pruned video's ordered cuts did not run");
+  }
+}
+
 void testPixelStagingBoundsPendingStarts() {
   const ImageSpan image{8, 16, 8, 8, 0x1111, 0x2222};
   const uint64_t bytes = image.pixelBytes(ops::kImagePatchPixels);
@@ -3825,7 +3898,9 @@ std::span<const test::TestCase> requestsTests() {
       {"testRetryPublishesNoStateInsideTheGenerationPrompt", testRetryPublishesNoStateInsideTheGenerationPrompt},
       {"testSharedJunctionEndsBeforeTheGenerationPrompt", testSharedJunctionEndsBeforeTheGenerationPrompt},
       {"testImageSpansKeyPrefixIdentity", testImageSpansKeyPrefixIdentity},
+      {"testAPrunedVideosCutsKeyItsPrefix", testAPrunedVideosCutsKeyItsPrefix},
       {"testTheEngineAsksForTheImagePixelsItsStartNeeds", testTheEngineAsksForTheImagePixelsItsStartNeeds},
+      {"testAPrunedVideosCutsAreCheckedAsItsPixelsCome", testAPrunedVideosCutsAreCheckedAsItsPixelsCome},
       {"testPixelStagingBoundsPendingStarts", testPixelStagingBoundsPendingStarts},
       {"testAskedPixelsTakeTheirImagesPlaces", testAskedPixelsTakeTheirImagesPlaces},
       {"testACutCaptureLeavesAnOmittedImageItsPixelsToAskFor", testACutCaptureLeavesAnOmittedImageItsPixelsToAskFor},

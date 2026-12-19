@@ -210,6 +210,9 @@ class Job:
     # raises the APIError that ends the request where it cannot.
     image_spans: tuple = ()
     pixel_provider: Callable[[int], bytes] | None = None
+    # Lets go of the decoded videos the request holds for the engine's asking
+    # (images.VideoPins): at its first token, or its end; idempotent.
+    release_pixels: Callable[[], None] | None = None
     # The bytes of those sources, which the request body budget charges
     # while they are held (retain_for).
     image_source_bytes: int = 0
@@ -587,6 +590,8 @@ class _JobState:
         self.streamer.on_stop = None
         # The engine asks for no more of its images' pixels.
         self.job.pixel_provider = None
+        if self.job.release_pixels is not None:
+            self.job.release_pixels()
 
 
 def _failure_code(error):
@@ -1525,8 +1530,13 @@ class NativeBackend:
                 or state.job.request_id in self.parked
             ):
                 return
-            if isinstance(event, wire.TokensEvent):
+            if isinstance(event, wire.TokensEvent) and not state.output_began:
                 state.output_began = True
+                # A start and its re-runs have had their pixels; a later
+                # resume that asks again decodes what the cache let go.
+                # Takes only the image cache's lock, which holds no other.
+                if state.job.release_pixels is not None:
+                    state.job.release_pixels()
             if state.call is None:
                 state.call = call
             cancel = state.job.cancelled.is_set() or self.closing

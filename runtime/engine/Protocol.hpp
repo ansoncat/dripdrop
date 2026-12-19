@@ -147,8 +147,10 @@ validateLimits(const ProtocolLimits &limits);
 // then the prompt tokens, the 52-byte image spans (u32 offset, tokens, grid
 // height and width in patches, content height and width in pixels, u64 digest
 // low and high halves, u32 frames, tubelets and text tokens: ImageSpan's
-// fields), the score tokens, the thinking end tokens and the thinking start
-// tokens. A request carries no pixels: the engine asks for the pixels of the
+// fields), each pruned video's text cuts (a u32 per tubelet, in span order:
+// videoCuts), the score tokens, the thinking end tokens and the thinking start
+// tokens. A fork's server and engine update together: an upstream peer
+// carries no cuts. A request carries no pixels: the engine asks for the pixels of the
 // images its start encodes (PixelsRequestEvent), which the client sends one
 // image a frame (ImagePixelsFrame; a pruned video's, its tubelets' pixels and
 // then its cuts: ImageSpan).
@@ -180,6 +182,9 @@ struct RequestFrame {
   // Sorted, non-overlapping image spans, empty for text-only requests; their
   // pixels follow as the engine asks for them (ImagePixelsFrame).
   std::vector<ImageSpan> imageSpans;
+  // Each pruned video's text cuts, its tubelets' count, in span order
+  // (ImageSpan::cutsDigest).
+  std::vector<uint32_t> videoCuts;
   // The defaults are greedy selection with nothing changing the logits,
   // which score requests require (seed aside).
   SamplingParameters sampling;

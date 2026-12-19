@@ -239,8 +239,13 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
                 patch=patch,
             )
         )
-    spans = tuple(spans)
     offset += _IMAGE_SPAN.size * span_count
+    # Each pruned video's text cuts follow the spans.
+    for index, span in enumerate(spans):
+        if span.text_tokens:
+            spans[index] = replace(span, cuts=tuple(_words(payload, offset, span.tubelets)))
+            offset += 4 * span.tubelets
+    spans = tuple(spans)
     scores = _words(payload, offset, score_count)
     thinking_end = _words(payload, offset + 4 * score_count, thinking_end_count)
     thinking_start = _words(

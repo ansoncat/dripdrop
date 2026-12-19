@@ -38,7 +38,8 @@ LEAST_GPU_SHARE_PERCENT = 50
 # cap may allow fewer.
 MAX_IMAGE_PATCHES = 16384
 # A frame carries at most one image's pixels (ImagePixelsFrame), which the
-# patch limit bounds far below this.
+# patch limit bounds far below this; a pruned video's, all its tubelets', it
+# bounds alone (MAX_SPAN_PIXEL_BYTES).
 MAX_FRAME_PAYLOAD_BYTES = 256 * 1024 * 1024
 MAX_STATUS_JSON_BYTES = 32 * 1024 * 1024
 MAX_ERROR_STRING_BYTES = 1024 * 1024
@@ -73,6 +74,8 @@ _RELEASE_REQUEST = struct.Struct("<Q")
 _GPU_SHARE = struct.Struct("<QI")
 # Request id, span index; the pixels follow.
 _IMAGE_PIXELS = struct.Struct("<QI")
+# A span's pixels, past its frame's request id and span index.
+MAX_SPAN_PIXEL_BYTES = MAX_FRAME_PAYLOAD_BYTES - _IMAGE_PIXELS.size
 # Concurrent requests, context, vision, vocabulary, mask rows, stop count.
 _READY = struct.Struct("<IIBIII")
 # Request, lane, matched prompt tokens, prefix tokens, state source, lost
@@ -311,6 +314,9 @@ class ImageSpan:
     content_height: int = 0
     content_width: int = 0
     patch: int = 16
+    # A pruned video's text cuts, one per tubelet, which its pixels repeat
+    # after its tubelets'; the request carries them after its spans.
+    cuts: tuple = ()
 
     @property
     def pixel_bytes(self) -> int:
@@ -934,6 +940,8 @@ def _image_spans_check(request: RequestFrame, prompt_tokens: int) -> None:
         rows = (grid_height // 2) * (grid_width // 2)
         tubelets = _u32(span.tubelets, "image span tubelets")
         text_tokens = _u32(span.text_tokens, "image span text tokens")
+        if type(span.cuts) is not tuple:
+            raise ValueError("video text cuts must be a tuple")
         if text_tokens:
             if (
                 span.frames != 2
@@ -943,6 +951,13 @@ def _image_spans_check(request: RequestFrame, prompt_tokens: int) -> None:
                 raise ValueError(
                     "a pruned video keeps between one tubelet's rows and all of them"
                 )
+            cuts = [_u32(cut, "video text cut") for cut in span.cuts]
+            if len(cuts) != tubelets or cuts != sorted(cuts) or cuts[-1] > text_tokens:
+                raise ValueError(
+                    "a pruned video's text cuts must be ordered within its text"
+                )
+        elif span.cuts:
+            raise ValueError("only a pruned video has text cuts")
         elif tubelets != 1 or tokens != rows:
             raise ValueError("image span tokens must equal the merged grid size")
         if (
@@ -1028,6 +1043,11 @@ def _validated_request(
             )
     except ValueError as error:
         _fail_request(IssueCode.INVALID_COUNT, str(error), request_id)
+    # Each span's pixels come in one frame (the engine's LimitExceeded).
+    if any(span.pixel_bytes > MAX_SPAN_PIXEL_BYTES for span in request.image_spans):
+        _fail_request(
+            IssueCode.LIMIT_EXCEEDED, "an image span's pixels must fit one frame", request_id
+        )
     try:
         sampling = _sampling_values(request.sampling)
         temperature, top_p, _, presence, frequency, repetition, min_p = sampling
@@ -1142,7 +1162,9 @@ def _request_frame(request: RequestFrame) -> bytearray:
     prompt, scores, sampling, end, start = _validated_request(request)
     prompt_offset = FRAME_HEADER_BYTES + _REQUEST.size
     spans_offset = prompt_offset + 4 * len(prompt)
-    scores_offset = spans_offset + _IMAGE_SPAN.size * len(request.image_spans)
+    cuts = array.array("I", [cut for span in request.image_spans for cut in span.cuts])
+    cuts_offset = spans_offset + _IMAGE_SPAN.size * len(request.image_spans)
+    scores_offset = cuts_offset + 4 * len(cuts)
     end_offset = scores_offset + 4 * len(scores)
     start_offset = end_offset + 4 * len(end)
     payload_bytes = start_offset + 4 * len(start) - FRAME_HEADER_BYTES
@@ -1198,6 +1220,7 @@ def _request_frame(request: RequestFrame) -> bytearray:
     # A bytearray copies a slice assignment's source first; its view does not.
     with memoryview(frame) as view:
         view[prompt_offset:spans_offset] = memoryview(prompt).cast("B")
+        view[cuts_offset:scores_offset] = memoryview(cuts).cast("B")
         view[scores_offset:end_offset] = memoryview(scores).cast("B")
         view[end_offset:start_offset] = memoryview(end).cast("B")
         view[start_offset:] = memoryview(start).cast("B")

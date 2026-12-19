@@ -47,6 +47,17 @@ void testImageIdentityKeysBlocks() {
   const BlockIdentity blueIdentity = blockImageIdentity(0, 32, blueSpans);
   require(redIdentity != BlockIdentity{} && redIdentity != blueIdentity,
           "image identity does not depend on the content digest");
+  // A pruned video's cuts (ImageSpan::cutsDigest) key it beside its digest.
+  ImageSpan video{8, 4 + 16, 8, 8, 0x1111, 0x2222};
+  video.frames = video.tubelets = 2;
+  video.textTokens = 4;
+  video.cutsDigest = videoCutsDigest(std::vector<uint32_t>{0, 4});
+  ImageSpan recut = video;
+  recut.cutsDigest = videoCutsDigest(std::vector<uint32_t>{0, 3});
+  const std::array<ImageSpan, 1> videoSpans{video};
+  const std::array<ImageSpan, 1> recutSpans{recut};
+  require(blockImageIdentity(0, 32, videoSpans) != blockImageIdentity(0, 32, recutSpans) && !video.sameImage(recut),
+          "a pruned video's identity does not depend on its cuts");
   const ImageSpan redLater{40, 16, 8, 8, 0x1111, 0x2222};
   const std::array<ImageSpan, 1> laterSpans{redLater};
   require(blockImageIdentity(32, 32, laterSpans) != redIdentity,

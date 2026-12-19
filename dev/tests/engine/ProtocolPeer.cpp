@@ -122,6 +122,7 @@ FrameType write(Writer &out, const RequestFrame &request) {
     out.u32(span.tubelets);
     out.u32(span.textTokens);
   }
+  out.words(request.videoCuts);
   out.words(request.scoreTokens);
   out.words(thinking.end);
   out.words(thinking.start);

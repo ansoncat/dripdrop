@@ -231,6 +231,20 @@ struct ModelRequest final {
 // pixels, then a u32 per tubelet: how many of those text tokens precede its
 // rows. The engine lays the kept rows and the text out as the processor
 // would have (ops::VideoPruning).
+// A pruned video's text cuts, digested: the request carries them and its
+// pixels repeat them (prunedVideoCutsError). Its text's token ids digest so
+// too (the model's image cache key).
+inline constexpr uint64_t kVideoCutsDigestSeed = 0x452821e638d01377ULL;
+[[nodiscard]] inline uint64_t videoCutsDigestStep(uint64_t digest, uint32_t cut) noexcept {
+  return (digest ^ cut) * 0x100000001b3ULL + (digest >> 29);
+}
+[[nodiscard]] inline uint64_t videoCutsDigest(std::span<const uint32_t> cuts) noexcept {
+  uint64_t digest = kVideoCutsDigestSeed;
+  for (const uint32_t cut : cuts)
+    digest = videoCutsDigestStep(digest, cut);
+  return digest;
+}
+
 struct ImageSpan final {
   uint32_t offset = 0;
   uint32_t tokens = 0;
@@ -243,6 +257,9 @@ struct ImageSpan final {
   uint32_t frames = 1;
   uint32_t tubelets = 1;
   uint32_t textTokens = 0;
+  // A pruned video's text cuts (videoCutsDigest), which its rows' places
+  // depend on beside its pixels.
+  uint64_t cutsDigest = 0;
   // The request holds none of the image's pixels: the prefix the model
   // restores must hold the image's rows. The engine asks for the pixels of
   // such an image past it before the request starts (Engine::awaitsPixels).
@@ -269,8 +286,8 @@ struct ImageSpan final {
     }
     if (pruned()) {
       const uint64_t layout = (uint64_t{tubelets} << 32) | textTokens;
-      lo = mix(lo, layout);
-      hi = mix(hi, ~layout);
+      lo = mix(mix(lo, layout), cutsDigest);
+      hi = mix(mix(hi, ~layout), ~cutsDigest);
     }
   }
   // The pixel bytes the request carries for the image.
@@ -282,7 +299,7 @@ struct ImageSpan final {
     return offset == other.offset && tokens == other.tokens && gridHeight == other.gridHeight &&
            gridWidth == other.gridWidth && digestLo == other.digestLo && digestHi == other.digestHi &&
            contentHeight == other.contentHeight && contentWidth == other.contentWidth && frames == other.frames &&
-           tubelets == other.tubelets && textTokens == other.textTokens;
+           tubelets == other.tubelets && textTokens == other.textTokens && cutsDigest == other.cutsDigest;
   }
   bool operator==(const ImageSpan &) const = default;
 };
@@ -329,23 +346,28 @@ imageSpansValidationError(std::span<const ImageSpan> spans, size_t promptTokens,
 }
 
 // The rule a pruned video's pixels (ImageSpan::pixelBytes) break, or none:
-// after its tubelets' pixels, each tubelet's text cut, ordered within its
-// text. Other spans' pixels break none.
+// after its tubelets' pixels, the text cuts its request carries
+// (ImageSpan::cutsDigest), each checked too as a place in its text: the
+// pruning kernel writes there. Other spans' pixels break none.
 [[nodiscard]] inline std::optional<std::string_view>
 prunedVideoCutsError(const ImageSpan &span, std::span<const uint8_t> pixels, uint32_t patchPixels) noexcept {
   if (!span.pruned())
     return std::nullopt;
   if (pixels.size() != span.pixelBytes(patchPixels))
     return "image pixels do not match the image grids";
-  const uint64_t cuts = uint64_t{span.tubelets} * span.grid().pixelBytes(patchPixels);
+  const uint8_t *cuts = pixels.data() + uint64_t{span.tubelets} * span.grid().pixelBytes(patchPixels);
+  uint64_t digest = kVideoCutsDigestSeed;
   uint32_t previous = 0;
   for (uint32_t tubelet = 0; tubelet < span.tubelets; ++tubelet) {
     uint32_t cut = 0;
-    std::memcpy(&cut, pixels.data() + cuts + tubelet * sizeof(uint32_t), sizeof(cut));
+    std::memcpy(&cut, cuts + tubelet * sizeof(uint32_t), sizeof(cut));
     if (cut < previous || cut > span.textTokens)
       return "a pruned video's text cuts must be ordered within its text";
     previous = cut;
+    digest = videoCutsDigestStep(digest, cut);
   }
+  if (digest != span.cutsDigest)
+    return "a pruned video's text cuts are not its request's";
   return std::nullopt;
 }
 

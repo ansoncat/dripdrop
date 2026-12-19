@@ -326,7 +326,7 @@ struct MoeGgufChainedParams {
 };
 
 static_assert(sizeof(MoeGgufChainedParams) == 92,
-              "MoE GGUF chained parameters are 84 bytes on both sides");
+              "MoE GGUF chained parameters are 92 bytes on both sides");
 
 // One projection (gate, up or down) of the experts a load writes into their
 // slots (moe_expert_load, model/ExpertStore.cpp): rows x columns in `format`,

@@ -670,8 +670,13 @@ class ImageCache:
 
     # Cached prepared images.
     BUDGET_BYTES = 256 * 1024 * 1024
-    # The images it describes without their pixels, a few hundred bytes each.
+    # The images it describes without their pixels, a few hundred bytes each;
+    # a video's description counts its tubelets.
     DESCRIPTIONS = 4096
+    # Decoded videos generation requests hold from their preparation to their
+    # first token (VideoPins), beyond those the cache keeps: past it a video
+    # is not held, and decodes again if the cache let it go.
+    PIN_BUDGET_BYTES = 512 * 1024 * 1024
 
     def __init__(self, preparation=prepare):
         # The served family's preparation (ImageFormat.prepare).
@@ -679,6 +684,7 @@ class ImageCache:
         self._lock = threading.Lock()
         self._entries = LRUCache(self.BUDGET_BYTES)
         self._descriptions = LRUCache(self.DESCRIPTIONS, self.DESCRIPTIONS)
+        self.pinned_bytes = 0
 
     @staticmethod
     def key(payload: bytes, max_pixels: int) -> bytes:
@@ -701,13 +707,46 @@ class ImageCache:
                 self._descriptions.put(key, replace(prepared, pixels=b""), 1)
         return prepared
 
-    def prepare_video(
-        self, payload: bytes, decoder: str, fps: float, max_frames: int, seconds: float
-    ) -> PreparedVideo:
-        """A video resent in a conversation's history decodes once."""
-        key = hashlib.sha256(
+    @staticmethod
+    def video_key(payload: bytes, fps: float, max_frames: int) -> bytes:
+        """What the cache keeps the video of `payload`, sampled so, by."""
+        return hashlib.sha256(
             struct.pack("<dI", fps, max_frames) + b"video\0" + payload
         ).digest()
+
+    def describe_video(
+        self, payload: bytes, decoder: str, fps: float, max_frames: int, seconds: float
+    ) -> tuple[PreparedVideo, PreparedVideo | None]:
+        """The video of `payload` without its pixels, and, where the cache
+        did not remember it so, the video with them it prepared for it: one
+        resent in a conversation's history decodes no more."""
+        key = self.video_key(payload, fps, max_frames)
+        with self._lock:
+            described = self._descriptions.get(key)
+        if described is not None:
+            return described, None
+        prepared = self.prepare_video(payload, decoder, fps, max_frames, seconds, key)
+        described = PreparedVideo(
+            tuple(replace(tubelet, pixels=b"") for tubelet in prepared.tubelets),
+            prepared.labels,
+        )
+        with self._lock:
+            self._descriptions.put(
+                key, described, min(len(described.tubelets), self.DESCRIPTIONS)
+            )
+        return described, prepared
+
+    def prepare_video(
+        self,
+        payload: bytes,
+        decoder: str,
+        fps: float,
+        max_frames: int,
+        seconds: float,
+        key: bytes | None = None,
+    ) -> PreparedVideo:
+        """A video resent in a conversation's history decodes once."""
+        key = key or self.video_key(payload, fps, max_frames)
         with self._lock:
             cached = self._entries.get(key)
         if cached is not None:
@@ -732,4 +771,50 @@ class ImageCache:
                 "entries": len(self._entries),
                 "bytes": self._entries.bytes,
                 "budget_bytes": self._entries.budget_bytes,
+                "pinned_bytes": self.pinned_bytes,
+                "pin_budget_bytes": self.PIN_BUDGET_BYTES,
             }
+
+
+class VideoPins:
+    """The decoded videos one generation request holds, by the cache's key,
+    within the cache's pin budget, so that the engine's asking for their
+    pixels decodes none the cache let go meanwhile (several long videos
+    outgrow it). Released once, at the request's first token or its end:
+    a later ask decodes again what the cache let go. The budget counts the
+    videos it holds, not a copy a pixel worker still joins."""
+
+    def __init__(self, cache: ImageCache):
+        self._cache = cache
+        self._videos = {}
+        self._bytes = 0
+        self._released = False
+
+    def get(self, key: bytes) -> PreparedVideo | None:
+        with self._cache._lock:
+            return self._videos.get(key)
+
+    def add(self, key: bytes, video: PreparedVideo) -> None:
+        """Hold `video` unless released, held already, or past the budget."""
+        size = sum(len(tubelet.pixels) for tubelet in video.tubelets)
+        cache = self._cache
+        with cache._lock:
+            if (
+                self._released
+                or key in self._videos
+                or cache.pinned_bytes + size > cache.PIN_BUDGET_BYTES
+            ):
+                return
+            self._videos[key] = video
+            self._bytes += size
+            cache.pinned_bytes += size
+
+    def release(self) -> None:
+        """Let the videos go and return their budget; once."""
+        with self._cache._lock:
+            if self._released:
+                return
+            self._released = True
+            self._cache.pinned_bytes -= self._bytes
+            self._bytes = 0
+            self._videos = {}

@@ -240,8 +240,11 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # prefill's persistent cache apart (RuntimeCacheIdentity), and 1 for the
 # request layout's note, which names both the video span's fields and the
 # thinking start tokens; and 7 on 1.8.2 that check a pruned video's cuts as
-# its pixels arrive (Engine::providePixels), not in its request.
-ENGINE_LINE_BUDGET = 36_567
+# its pixels arrive (Engine::providePixels), not in its request, and 3 that
+# hold each span's pixels to one frame (Protocol.cpp); and 26 that read a
+# pruned video's cuts from its request (RequestFrame::videoCuts), its
+# payload's length checked first, so that its cache identity holds them.
+ENGINE_LINE_BUDGET = 36_596
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(

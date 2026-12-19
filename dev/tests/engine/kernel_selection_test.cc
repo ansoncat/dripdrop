@@ -764,7 +764,7 @@ void chainedMoeSteps() {
       const MoeShape shape = f.moeBlockShape();
       for (uint32_t rows = 1; rows <= 2 * kMaximumDecodeTileRows; ++rows) {
         const MoeConfig c = plans.moe(shape, QuantizedSegment::kFloat32, rows, StepKind::Decode).configuration();
-        const bool chains = rows <= kMaximumDecodeTileRows && (c.expertTile != MoeExpertTile::M8 || rows <= 32) &&
+        const bool chains = shape.activation == MoeActivation::SwiGlu && rows <= kMaximumDecodeTileRows && (c.expertTile != MoeExpertTile::M8 || rows <= 32) &&
                             shape.hiddenSize / GGUF_TILE_COLUMNS <= MOE_CHAINED_MAX_DOWN_COLUMNS;
         test::require(c.chainedPasses == chains && (!chains || c.gateUpPartitions == c.downPartitions),
                       std::to_string(family) + "," + std::to_string(cores) + " " + std::string(f.family) +

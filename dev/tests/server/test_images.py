@@ -552,6 +552,131 @@ class DataUrlTest(unittest.TestCase):
                     images.decode_data_url(invalid)
 
 
+class VideoPinsTest(unittest.TestCase):
+    """A generation request holds the videos its preparation decodes until
+    its first token (images.VideoPins), within the cache's pin budget; its
+    history's videos are described without decoding."""
+
+    TUBELET = 50
+
+    def setUp(self):
+        self.decoded = []
+
+        def decode(payload, decoder, fps, max_frames, seconds):
+            self.decoded.append(payload)
+            return images.PreparedVideo(
+                tuple(
+                    images.PreparedImage(4, 4, payload * self.TUBELET, index, 0, frames=2)
+                    for index in range(2)
+                ),
+                ("first: ", "second: "),
+            )
+
+        patcher = mock.patch.object(images, "prepare_video", decode)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cache = images.ImageCache()
+        # Room for one video of two tubelets, not two.
+        self.cache._entries = images.LRUCache(3 * self.TUBELET)
+        app = object.__new__(request_frontend.Frontend)
+        app.images = self.cache
+        app.video_decoder = "splash"
+        app.video_fps, app.video_max_frames = 1.0, 128
+        app.video_pruning = 0
+        self.app = app
+
+    @staticmethod
+    def url(content):
+        return "data:video/mp4;base64," + base64.b64encode(content).decode()
+
+    def prepare(self, contents, pins):
+        messages = [
+            {"content": [{"type": "video_url", "video_url": {"url": self.url(c)}}]}
+            for c in contents
+        ]
+        return self.app._prepare_images(messages, FOREVER, check_context=False, pins=pins)
+
+    def pull(self, prepared, pins):
+        return [
+            self.app._image_pixels(prepared.sources, index, pins=pins)
+            for index in range(len(prepared.sources))
+        ]
+
+    def test_two_videos_past_the_cache_decode_once_until_the_first_token(self):
+        pins = images.VideoPins(self.cache)
+        prepared = self.prepare([b"a", b"b"], pins)
+        self.assertEqual(self.decoded, [b"a", b"b"])
+        # Described: the request's list holds no pixels.
+        self.assertEqual({image.pixels for image in prepared}, {b""})
+        self.assertEqual(self.cache.pinned_bytes, 4 * self.TUBELET)
+        expected = [b"a" * self.TUBELET] * 2 + [b"b" * self.TUBELET] * 2
+        # Asked twice, as a resume before the first token asks again.
+        self.assertEqual(self.pull(prepared, pins), expected)
+        self.assertEqual(self.pull(prepared, pins), expected)
+        self.assertEqual(self.decoded, [b"a", b"b"])
+        pins.release()
+        pins.release()
+        self.assertEqual(self.cache.pinned_bytes, 0)
+        # Released, a later ask decodes what the cache let go: it holds one.
+        self.assertEqual(self.pull(prepared, pins), expected)
+        self.assertEqual(self.decoded, [b"a", b"b", b"a", b"b"])
+        self.assertEqual(self.cache.pinned_bytes, 0)
+
+    def test_a_history_s_videos_are_described_not_decoded_nor_held(self):
+        self.prepare([b"a", b"b"], None)
+        self.assertEqual(self.cache.pinned_bytes, 0)
+        pins = images.VideoPins(self.cache)
+        prepared = self.prepare([b"a", b"b", b"a"], pins)
+        self.assertEqual(self.decoded, [b"a", b"b"])
+        self.assertEqual(self.cache.pinned_bytes, 0)
+        self.assertEqual(len(prepared), 6)
+        self.assertEqual(
+            [(image.digest_lo, image.pixels) for image in prepared[:2]], [(0, b""), (1, b"")]
+        )
+        # The engine asks for what no prefix covers: decoded once, then held.
+        self.assertEqual(
+            self.app._image_pixels(prepared.sources, 4, pins=pins), b"a" * self.TUBELET
+        )
+        self.assertEqual(self.decoded, [b"a", b"b", b"a"])
+        self.pull(prepared, pins)
+        self.assertEqual(self.decoded, [b"a", b"b", b"a", b"b"])
+        pins.release()
+        self.assertEqual(self.cache.pinned_bytes, 0)
+
+    def test_past_the_pin_budget_a_video_is_not_held_and_still_given(self):
+        self.cache.PIN_BUDGET_BYTES = 3 * self.TUBELET
+        pins = images.VideoPins(self.cache)
+        prepared = self.prepare([b"a", b"b"], pins)
+        self.assertEqual(self.cache.pinned_bytes, 2 * self.TUBELET)
+        self.assertEqual(len(b"".join(self.pull(prepared, pins))), 4 * self.TUBELET)
+        pins.release()
+        self.assertEqual(self.cache.pinned_bytes, 0)
+        # Released, it holds no more.
+        pins.add(b"key", images.PreparedVideo((), ()))
+        self.assertEqual(self.cache.pinned_bytes, 0)
+
+    def test_a_pruned_video_s_pixels_take_its_video_once(self):
+        # Larger than the cache: kept by none, each take decodes it.
+        self.cache._entries = images.LRUCache(self.TUBELET)
+        url = self.url(b"a")
+        source = request_frontend._PrunedVideo(
+            (request_frontend._Tubelet(url, 0), request_frontend._Tubelet(url, 1)),
+            struct.pack("<2I", 0, 3),
+        )
+        pixels = self.app._image_pixels([source], 0)
+        self.assertEqual(pixels, b"a" * 2 * self.TUBELET + struct.pack("<2I", 0, 3))
+        self.assertEqual(self.decoded, [b"a"])
+
+    def test_a_provider_let_go_returns_its_budget(self):
+        pins = images.VideoPins(self.cache)
+        prepared = self.prepare([b"a"], pins)
+        provider = self.app._pixel_provider(prepared.sources, pins)
+        self.assertEqual(self.cache.pinned_bytes, 2 * self.TUBELET)
+        del provider
+        gc.collect()
+        self.assertEqual(self.cache.pinned_bytes, 0)
+
+
 class ImageCacheTest(unittest.TestCase):
     def test_cache_reuses_prepared_images_and_evicts_by_bytes(self):
         self.enterContext(
@@ -925,6 +1050,35 @@ class ImageRequestTest(HarnessTestCase):
         )
         self.assertEqual([span.frames for span in spans], [2, 2, 1])
         self.assertEqual(tokenizer.decode(expanded).count(f"{NEMOTRON.image_open}"), 3)
+        # Pruned, the video's span pulls its tubelets by its URL, then its
+        # cuts; the image's pixels are its own, each span's as many bytes as
+        # the engine counts (ImageSpan.pixel_bytes).
+        tubelet_bytes = 4 * 16 * 4 * 16 * 3 * 2
+        app.video_pruning = 0.5
+        app._video = lambda url, seconds, pins=None: SimpleNamespace(
+            tubelets=[SimpleNamespace(pixels=bytes([i + 1]) * tubelet_bytes) for i in range(2)]
+        )
+        prepared = _prepared([tubelet, tubelet, picture])
+        prepared.video_ranges = [(0, 2)]
+        prepared.sources = [
+            request_frontend._Tubelet("data:v", 0),
+            request_frontend._Tubelet("data:v", 1),
+            bytes(tubelet_bytes // 2),
+        ]
+        _, spans, sources = app._expand_image_pads(tokens, prepared, positions)
+        self.assertEqual([span.tubelets for span in spans], [2, 1])
+        pulled = [app._image_pixels(sources, i) for i in range(len(spans))]
+        self.assertEqual([len(p) for p in pulled], [span.pixel_bytes for span in spans])
+        # The span carries the cuts its pixels end with (ImageSpan.cuts).
+        self.assertEqual(
+            pulled[0][2 * tubelet_bytes :], struct.pack(f"<{len(spans[0].cuts)}I", *spans[0].cuts)
+        )
+        self.assertEqual(len(spans[0].cuts), 2)
+        self.assertEqual(
+            pulled[0][: 2 * tubelet_bytes],
+            bytes([1]) * tubelet_bytes + bytes([2]) * tubelet_bytes,
+        )
+        self.assertEqual(request_frontend._video_urls(sources), {"data:v"})
         with self.assertRaisesRegex(api.APIError, "video count"):
             app._expand_videos(
                 app._apply_chat_template(messages, app._video_source(source), {})[0], []
@@ -965,7 +1119,10 @@ class ImageRequestTest(HarnessTestCase):
             (3, 8, 2, 2, 4),
         )
         self.assertEqual((picture.offset, picture.tokens, picture.tubelets), (14, 4, 1))
-        self.assertEqual(pixels, [b"ab" + struct.pack("<2I", 0, 4), b"c"])
+        self.assertEqual(
+            [app._image_pixels(pixels, i) for i in range(2)],
+            [b"ab" + struct.pack("<2I", 0, 4), b"c"],
+        )
         # The first tubelet always stays, and the digest covers the kept count.
         self.assertEqual(prune(0.75)[1][0].tokens, 4 + 4)
         lighter = prune(0.2)[1][0]
@@ -1099,7 +1256,10 @@ class ImageRequestTest(HarnessTestCase):
         # Both from the image cache.
         self.assertEqual(len(decoded), 1)
         status = json.loads(harness.request("GET", "/status")[2])["image_cache"]
-        self.assertEqual(set(status), {"entries", "bytes", "budget_bytes"})
+        self.assertEqual(
+            set(status),
+            {"entries", "bytes", "budget_bytes", "pinned_bytes", "pin_budget_bytes"},
+        )
 
     def test_the_pixels_the_engine_asks_for_decode_again_what_the_cache_let_go(self):
         runtime = FakeRuntime(Plan([[4]]))
@@ -1477,8 +1637,8 @@ class ImageRequestTest(HarnessTestCase):
         messages = [{"content": [{"type": "video_url", "video_url": {"url": "x"}}]}]
         app.video_decoder = "splash"
         with (
-            mock.patch.object(images, "decode_data_url"),
-            mock.patch.object(app.images, "prepare_video", return_value=video),
+            mock.patch.object(images, "decode_data_url", return_value=b"v"),
+            mock.patch.object(app.images, "describe_video", return_value=(video, None)),
         ):
             app.video_pruning = 0.7
             self.assertEqual(len(app._prepare_images(messages, FOREVER)), 10)

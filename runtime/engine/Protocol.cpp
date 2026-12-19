@@ -104,13 +104,10 @@ std::optional<PayloadBounds> payloadBounds(FrameType type,
   case FrameType::GpuShare:
     return bounded(kGpuShareFixedBytes, kGpuShareFixedBytes);
   case FrameType::ImagePixels:
-    // At most an image of the most patches the protocol takes, or a pruned
-    // video's tubelets and cuts (ImageSpan::pixelBytes) within the frame
-    // limit.
-    return bounded(kImagePixelsFixedBytes + 1,
-                   std::max<uint64_t>(kImagePixelsFixedBytes + ops::imagePixelBytes(ops::kMaximumImagePatches, 1,
-                                                                                    limits.imagePatchPixels),
-                                      limits.maxFramePayloadBytes));
+    // An image's pixels, or a pruned video's tubelets' and cuts
+    // (ImageSpan::pixelBytes), which pass the largest image's: the frame
+    // limit bounds them (validateRequest holds each span to one frame).
+    return bounded(kImagePixelsFixedBytes + 1, limits.maxFramePayloadBytes);
   default:
     // The engine never receives an event.
     return std::nullopt;
@@ -353,6 +350,10 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
                                              limits.imagePatchPixels)) {
     return invalid(IssueCode::InvalidCount, std::string(*error));
   }
+  // Each span's pixels come in one frame, which bounds their sums.
+  for (const ImageSpan &span : request.imageSpans)
+    if (span.pixelBytes(limits.imagePatchPixels) > limits.maxFramePayloadBytes - kImagePixelsFixedBytes)
+      return invalid(IssueCode::LimitExceeded, "an image span's pixels must fit one frame");
   if (request.generationPromptTokens >= request.promptTokens.size()) {
     return invalid(IssueCode::InvalidCount,
                    "generation prompt must leave a prompt token");
@@ -933,11 +934,34 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
     // Its pixels come as the engine asks for them (ImagePixelsFrame).
     span.pixelsOmitted = true;
   }
+  // Each pruned video's text cuts, a word a tubelet in span order, then the
+  // score and thinking words: their counts fix the rest of the payload,
+  // checked before the cuts are read once.
+  uint64_t cutCount = 0;
+  for (const ImageSpan &span : request.imageSpans)
+    cutCount += span.pruned() ? span.tubelets : 0;
   const uint64_t wordBytes =
-      (uint64_t{scoreCount} + thinkingEndCount + thinkingStartCount) *
+      (cutCount + scoreCount + thinkingEndCount + thinkingStartCount) *
       sizeof(uint32_t);
   if (reader.remaining() != wordBytes ||
-      !reader.words(scoreCount, request.scoreTokens) ||
+      !reader.words(static_cast<uint32_t>(cutCount), request.videoCuts)) {
+    return failure<ClientMessage>(
+        requestIssue(IssueCode::InvalidPayloadLength, request.requestId,
+                     "video cut, score or thinking token payload does not "
+                     "match its counts"));
+  }
+  std::span<const uint32_t> cuts = request.videoCuts;
+  for (ImageSpan &span : request.imageSpans) {
+    if (!span.pruned())
+      continue;
+    const auto own = cuts.first(span.tubelets);
+    cuts = cuts.subspan(span.tubelets);
+    if (own.empty() || !std::ranges::is_sorted(own) || own.back() > span.textTokens)
+      return failure<ClientMessage>(requestIssue(IssueCode::InvalidCount, request.requestId,
+                                                 "a pruned video's text cuts must be ordered within its text"));
+    span.cutsDigest = videoCutsDigest(own);
+  }
+  if (!reader.words(scoreCount, request.scoreTokens) ||
       !reader.words(thinkingEndCount, thinking.end) ||
       !reader.words(thinkingStartCount, thinking.start)) {
     return failure<ClientMessage>(
