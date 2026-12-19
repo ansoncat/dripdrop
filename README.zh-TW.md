@@ -14,7 +14,7 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
     int8 activation。在我們的 64 GB M5 Pro 上，Bolt decode 約慢 4%（草稿接受數變少）、prefill 也沒變快，
     Super 常駐 expert 時的自動 context 從 205K 降到 197K token。
 - **DeepSeek-V4.1-Flash** 與 DSpark 草稿：來自上游未合併的
-  [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.8.0 並修正（[下面](#deepseek-v41-flash)）。
+  [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.8.2 並修正（[下面](#deepseek-v41-flash)）。
 - **Qwen3.8-Flash-Next control vector**（[下面](#flash-next-control-vector)），不打算送上游。
 
 上游的桌面 App、Homebrew 版和 CI badge 都是上游的，不含這些改動；請用下面的預先編譯版，或從原始碼編譯。
@@ -52,12 +52,12 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 
 ## 安裝預先編譯版
 
-[1.8.0-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.8.0-dripdrop.1)：
+[1.8.2-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.8.2-dripdrop.1)：
 Apple silicon、macOS 26.4 以上，沒有簽章。裝成 `dripdrop` 指令（在 `~/.local`），不會蓋掉
 Homebrew 的 `splash` 或先前裝的 `splash-nemotron`。
 
 ```bash
-curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.8.0-dripdrop.1/install.sh | sh
+curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.8.2-dripdrop.1/install.sh | sh
 dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 ```
 

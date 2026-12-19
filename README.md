@@ -20,7 +20,7 @@
 >   input ([Nemotron 3.5](docs/dripdrop.md#nemotron-35)).
 > - **DeepSeek-V4.1-Flash with its DSpark drafter**, from
 >   [incoai/splash#619](https://github.com/incoai/splash/pull/619) by
->   Thomas Zenkel (not merged upstream), ported to 1.8.0 with fixes and an
+>   Thomas Zenkel (not merged upstream), ported to 1.8.2 with fixes and an
 >   opt-in CED prefill ([DeepSeek-V4.1](docs/dripdrop.md#deepseek-v41-flash)).
 > - **A Qwen3.8-Flash-Next control vector**, not proposed upstream
 >   ([control vector](docs/dripdrop.md#qwen38-flash-next-control-vector)).
@@ -37,12 +37,12 @@
 >
 > The desktop app, Homebrew formula and CI badge below are upstream's and
 > don't include these changes. Install the fork's prebuilt
-> [1.8.0-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.8.0-dripdrop.1)
+> [1.8.2-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.8.2-dripdrop.1)
 > (unsigned; Apple silicon, macOS 26.4 or later) as a `dripdrop` command,
 > beside any Homebrew `splash` or earlier `splash-nemotron`:
 >
 > ```bash
-> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.8.0-dripdrop.1/install.sh | sh
+> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.8.2-dripdrop.1/install.sh | sh
 > dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 > ```
 >
