@@ -43,7 +43,7 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 
 ² DeepSeek-V4.1-Flash-1214 的 ShellBench 20 題有 17 題逾時。
 
-另一組繁中題的簡體字洩漏比例：Bolt 0.2%、Super 0.1%、DeepSeek-V4.1-1214 6.0%（1017 版 0.03%）。
+另一組繁中題中，回答裡的簡體字占全部漢字的比例：Bolt 0.2%、Super 0.1%、DeepSeek-V4.1-1214 6.0%、DeepSeek-V4.1-1017 0.03%。
 
 上游的桌面 App、Homebrew 版和 CI badge 都是上游的，不含這些改動；請用下面的預先編譯版，或從原始碼編譯。
 

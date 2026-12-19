@@ -59,9 +59,9 @@
 >
 > ² DeepSeek-V4.1-Flash-1214 timed out on 17 of 20 ShellBench tasks.
 >
-> In a separate Traditional Chinese set, answers that leaked simplified
-> characters: Bolt 0.2%, Super 0.1%, DeepSeek-V4.1-1214 6.0% (the 1017 build
-> 0.03%).
+> On a separate Traditional Chinese test, simplified characters were 0.2% of
+> all Han characters in Bolt's answers, 0.1% in Super's, 6.0% in
+> DeepSeek-V4.1-1214's and 0.03% in DeepSeek-V4.1-1017's.
 >
 > | Branch | What it holds |
 > | --- | --- |
