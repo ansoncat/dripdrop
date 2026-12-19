@@ -142,10 +142,16 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   // where fewer experts can select a taller M64 tile than max experts).
   std::optional<ops::MoeShape> moeBlockOverride;
   uint32_t moeMinExperts = 0;
+  bool moeTrellisExperts = false;
+  // Whether a runtime LoRA adapter updates a block's shared expert, which the
+  // target then runs as a dense FFN beside the MoE passes on scratch rows of
+  // its own (Qwen4ExpTarget::addPrefillExperts, model/LoraAdapter.hpp).
+  bool sharedExpertLora = false;
   // The blocks' shape as their plans take it.
   [[nodiscard]] ops::MoeShape moeShape() const noexcept {
     ops::MoeShape shape = moeBlockOverride ? *moeBlockOverride : moeBlockShape();
     shape.int8Experts = moeInt8Experts;
+    shape.trellisExperts = moeTrellisExperts;
     return shape;
   }
   // The target layer ids whose rows the DFlash2 draft reads, ascending; of

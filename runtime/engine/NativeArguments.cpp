@@ -173,9 +173,11 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
     } else if (option == "--ple-memory") {
       result.pleMemory = parseStreamedSetting(option, value);
     } else if (option == "--ple-file-cache") {
-      if (value != "on" && value != "off")
-        throw UsageError("--ple-file-cache requires on or off");
-      result.pleFileCache = value == "on";
+      if (value != "on" && value != "off" && value != "auto")
+        throw UsageError("--ple-file-cache requires on, off or auto");
+      result.pleFileCache = value == "on"     ? model::TableFileCache::On
+                            : value == "auto" ? model::TableFileCache::Auto
+                                              : model::TableFileCache::Off;
     } else if (option == "--expert-memory") {
       result.expertMemory = parseStreamedSetting(option, value);
     } else if (option == "--sparse-kv-memory") {
@@ -226,6 +228,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (dash == std::string_view::npos || !read(value.substr(0, dash), first) ||
           !read(value.substr(dash + 1), last) || first > last)
         throw UsageError("--control-vector-layers requires FIRST-LAST");
+    } else if (option == "--gpu-share") {
+      if (!parsePositive(value, result.gpuSharePercent) || result.gpuSharePercent < kLeastGpuSharePercent ||
+          result.gpuSharePercent > 100)
+        throw UsageError("--gpu-share requires a percent in [" + std::to_string(kLeastGpuSharePercent) + ", 100]");
     } else if (option == "--max-concurrent-requests") {
       if (!parsePositive(value, result.lanes) || result.lanes > model::ExecutionLimits::maximumBatchWidth)
         throw UsageError("--max-concurrent-requests requires an integer in [1, " +

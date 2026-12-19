@@ -233,7 +233,7 @@ class DeepSeek41GgufTests(unittest.TestCase):
         )
         config = self.root / "config.json"
         config.write_bytes(models.json_bytes(gguf.model_config(self.metadata())))
-        return upstream.check_model("gguf", "none", config, gguf_headers=headers)
+        return upstream.check_model("gguf", "none", config, headers=headers)
 
     def test_the_engine_plans_every_tensor_of_the_real_files(self):
         self.assertIs(self.check(tensor_table()), DEEPSEEK)

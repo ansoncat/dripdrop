@@ -7,6 +7,7 @@ import struct
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import count
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from . import protocol as wire
 from . import request_fields
 from .backend import Job, ReasoningRequest
 from .chat_format import REASONING_EFFORTS, named_effort
-from .chat_messages import normalize_messages, template_messages
+from .chat_messages import image_urls, normalize_messages, template_messages
 from .chat_templates import (
     LATER_SYSTEM_UNSUPPORTED,
     NO_REASONING,
@@ -30,7 +31,7 @@ from .documents import render_files
 from .errors import (
     APIError,
     ContextLengthError,
-    FrameSizeError,
+    ImageCountError,
     RequestValidationError,
     field_error,
     remaining_request_time,
@@ -38,12 +39,14 @@ from .errors import (
 from .latency import LatencyMetrics
 from .metrics import is_finite_number
 from .output import MAX_STOP_CHARACTERS, KeywordCounts, RejectedCalls
+from .serve_options import STRICT_THINKING_MODES
 from .tokenization import PromptTokenizer, tokenizable, unquoted
 from .tool_schema import (
     ToolPolicy,
     json_grammar,
     normalize_response_format,
     normalize_tools,
+    offers_calls,
     tool_grammar,
 )
 
@@ -164,11 +167,28 @@ def _head_tokens(messages, tools, tokens, openings):
     return 0 if end >= len(tokens) else end
 
 
+class _PreparedImages(list):
+    """Prepared images in template render order, each video's tubelets in its
+    place: `videos` holds each video's tubelet labels, in order,
+    `video_ranges` each video's first tubelet and tubelet count, and
+    `sources` what gives each one's pixels (Frontend._image_pixels), an
+    image's data URL or a tubelet's pixels."""
+
+    def __init__(self):
+        super().__init__()
+        self.videos = []
+        self.video_ranges = []
+        self.sources = []
+
+
 @dataclass
 class RenderedPrompt:
     text: str
     tokens: list[int]
+    # Described without their pixels (Frontend._prepare_images), and their
+    # data URLs.
     images: list
+    image_urls: list[str]
     image_positions: list[int]
     thinking: bool
     # Images precede the generation prompt; expanding them keeps this count.
@@ -221,7 +241,7 @@ class Frontend:
         default_thinking_token_budget=None,
         sampling_defaults=None,
         control_vector_key=None,
-        strict_thinking=False,
+        strict_thinking="off",
     ):
         # What the engine serves, from its Ready (backend.runtime.capabilities):
         # the context follows the latest engine (max_context); its lanes are
@@ -280,8 +300,11 @@ class Frontend:
         # The engine's --control-vector as control_vector_key gives it; None
         # without one.
         self.control_vector_key = control_vector_key
-        # Whether a thinking request's thinking ends only at its close, never
-        # at a stop token (--strict-thinking).
+        # Which thinking requests end their thinking only at its close, never
+        # at a stop token (--strict-thinking): auto, those that may call a
+        # tool; on, every one; off, none.
+        if strict_thinking not in STRICT_THINKING_MODES:
+            raise ValueError("invalid strict_thinking")
         self.strict_thinking = strict_thinking
         # The served family's published sampling, by field: what a request
         # gets for each of these it leaves out. Each is a value a request may
@@ -393,16 +416,21 @@ class Frontend:
         status["structured_output"] = {
             "keywords_not_enforced": self.unenforced_keywords.stats()
         }
+        status["strict_thinking"] = {
+            "mode": self.strict_thinking,
+            **self.backend.strict_thinking_stats(),
+        }
         status["image_cache"] = self.images.stats()
         status["tokenizer_cache"] = self.prompt_tokenizer.stats()
         status["latency"] = self.latencies.snapshot()
         return status
 
     def _prepare_images(self, messages, deadline, *, check_context=True):
-        """Prepared images in template render order: content parts in message
-        order, images in document order, each video's tubelets in its place.
-        `videos` holds each video's tubelet labels, in order, and
-        `video_ranges` each video's first tubelet and tubelet count."""
+        """The images in template render order: content parts in message
+        order, images in document order, each video's tubelets in its place
+        (_PreparedImages). An image is described without its pixels, which
+        the engine asks for those it encodes (_image_pixels): one the image
+        cache remembers is not decoded."""
         parts = [
             part
             for message in messages
@@ -412,11 +440,9 @@ class Frontend:
         ]
         limit = wire.MAX_IMAGE_SPANS
         if len(parts) > limit:
-            raise APIError(400, f"requests support at most {limit} images")
-        prepared = self.images.request_batch()
-        prepared.videos = []
-        prepared.video_ranges = []
-        tokens = pixel_bytes = 0
+            raise ImageCountError()
+        prepared = _PreparedImages()
+        tokens = 0
         for part in parts:
             # An image can take a few hundred milliseconds to decode; an
             # expired request starts no more of them.
@@ -438,6 +464,7 @@ class Frontend:
                         min(VIDEO_SECONDS, remaining),
                     )
                     items = video.tubelets
+                    sources = [tubelet.pixels for tubelet in items]
                     prepared.videos.append(video.labels)
                     prepared.video_ranges.append((len(prepared), len(items)))
                     # Count the rows EVS keeps, not every tubelet's.
@@ -445,55 +472,44 @@ class Frontend:
                         items, 0, len(items)
                     )
                 else:
-                    payload = image_input.decode_data_url(part["image_url"]["url"])
-                    items = (self.images.prepare(payload, self.max_image_pixels),)
-                for image in items:
+                    url = part["image_url"]["url"]
+                    items = (
+                        self.images.describe(
+                            image_input.decode_data_url(url), self.max_image_pixels
+                        ),
+                    )
+                    sources = [url]
+                for image, source in zip(items, sources):
                     tokens += image.tokens
-                    pixel_bytes += len(image.pixels)
                     if len(prepared) >= limit:
                         raise APIError(
                             400,
                             f"requests support at most {limit} images "
                             "and video frame pairs",
                         )
-                    self._check_image_request_size(
-                        tokens,
-                        len(prepared) + 1,
-                        pixel_bytes,
-                        check_context=check_context,
-                        image_tokens_only=True,
-                    )
+                    if check_context and tokens >= self.max_context:
+                        raise ContextLengthError(
+                            tokens, self.max_context - 1, image_tokens_only=True
+                        )
                     prepared.append(image)
-            except image_input.ImageCapacityError as error:
-                raise APIError(503, str(error), "frontend_overloaded") from error
+                    prepared.sources.append(source)
             except image_input.ImageError as error:
                 raise APIError(400, str(error)) from error
         return prepared
 
-    def _check_image_request_size(
-        self,
-        tokens,
-        image_count,
-        pixel_bytes,
-        *,
-        check_context=True,
-        image_tokens_only=False,
-    ):
-        if check_context and tokens >= self.max_context:
-            raise ContextLengthError(
-                tokens, self.max_context - 1, image_tokens_only=image_tokens_only
-            )
-        # A thinking budget's end tokens follow, at most this many, and the
-        # tokens a model that opens its reasoning itself opens it with.
-        frame_bytes = (
-            wire.REQUEST_FIXED_BYTES
-            + 4 * tokens
-            + wire.IMAGE_SPAN_BYTES * image_count
-            + pixel_bytes
-            + 4 * (wire.MAX_THINKING_END_TOKENS + len(self.chat_format.think_start_ids))
-        )
-        if frame_bytes > wire.MAX_FRAME_PAYLOAD_BYTES:
-            raise FrameSizeError()
+    def _image_pixels(self, sources, index):
+        """The pixels of a request's span `index`, which the engine asked for
+        (runtime.PixelProvider): a video's, prepared with it (_PreparedImages,
+        _prune_videos), or an image's from its data URL by the image cache,
+        which decodes again only an image it let go of."""
+        source = sources[index]
+        if isinstance(source, bytes):
+            return source
+        try:
+            payload = image_input.decode_data_url(source)
+            return self.images.prepare(payload, self.max_image_pixels).pixels
+        except image_input.ImageError as error:
+            raise APIError(400, str(error)) from error
 
     def _video_source(self, source):
         """The template `source` with each video placeholder it writes as
@@ -561,15 +577,8 @@ class Frontend:
         """Widens the template's single placeholder per image to the image's
         merged token count and returns the spans the engine injects into."""
         token_count = self._image_token_count(prompt_tokens, prepared)
-        # Validate lengths before expanding tokens or copying repeated pixels.
-        # HTTP body and image-cache limits do not bound decoded request size.
-        ranges = getattr(prepared, "video_ranges", ())
-        self._check_image_request_size(
-            token_count,
-            len(prepared),
-            sum(len(image.pixels) for image in prepared)
-            + sum(4 * count for _, count in ranges),
-        )
+        if token_count >= self.max_context:
+            raise ContextLengthError(token_count, self.max_context - 1)
         expanded, spans, cursor = [], [], 0
         pad_id = self.tokenizer.convert_tokens_to_ids(self.chat_format.image_pad)
         image_open, image_close = self._image_wrap()
@@ -594,12 +603,13 @@ class Frontend:
             expanded.extend(image_close)
             cursor = position + 1
         expanded.extend(prompt_tokens[cursor:])
-        pixels = [image.pixels for image in prepared]
+        sources = list(prepared.sources)
+        ranges = prepared.video_ranges
         if ranges and self.video_pruning:
-            expanded, spans, pixels = self._prune_videos(
-                expanded, spans, pixels, prepared, ranges, pad_id
+            expanded, spans, sources = self._prune_videos(
+                expanded, spans, sources, prepared, ranges, pad_id
             )
-        return expanded, tuple(spans), b"".join(pixels)
+        return expanded, tuple(spans), sources
 
     def _prune_videos(self, expanded, spans, pixels, prepared, ranges, pad_id):
         """Folds each video's tubelet spans into one pruned span
@@ -1028,6 +1038,8 @@ class Frontend:
         check_context=True,
         add_generation_prompt=True,
     ):
+        """The prompt rendered and tokenized, with its images described
+        (_prepare_images)."""
         chat_template = self.chat_templates.select(prompt.tools)
         messages, tools, source = prompt.messages, prompt.tools, chat_template.source
         # A later declaration is no system message the template must accept.
@@ -1089,10 +1101,6 @@ class Frontend:
         except APIError:
             raise
         except Exception as error:
-            # A failed template leaves Jinja's reference cycles holding this
-            # frame until the cycle collector runs: the images go no further,
-            # so their charge ends here.
-            images.release()
             frame = error.__traceback__
             template_frame = None
             while True:
@@ -1136,6 +1144,7 @@ class Frontend:
             rendered,
             tokens,
             images,
+            image_urls(messages),
             positions,
             thinking,
             generation_prompt_tokens,
@@ -1226,9 +1235,9 @@ class Frontend:
                 json.dumps(tools, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()[:8]
             tools_signature = (len(tools), digest)
-        image_spans, image_pixels = (), b""
+        image_spans, pixel_sources = (), ()
         if prepared_images:
-            prompt_tokens, image_spans, image_pixels = self._expand_image_pads(
+            prompt_tokens, image_spans, pixel_sources = self._expand_image_pads(
                 prompt_tokens, prepared_images, image_positions
             )
         remaining_request_time(deadline)
@@ -1242,12 +1251,16 @@ class Frontend:
             )
         max_new = self._output_budget(requested, prompt_tokens, output_field)
         # Output a grammar ends, or that ignores its stop tokens, thinks as
-        # the model does.
+        # the model does; auto holds an agent's turns, the output of a
+        # request that may call a tool.
         if (
-            self.strict_thinking
-            and thinking
+            thinking
             and constraint is None
             and not options.ignore_eos
+            and (
+                self.strict_thinking == "on"
+                or (self.strict_thinking == "auto" and offers_calls(tool_policy))
+            )
         ):
             flags |= wire.RequestFlag.STRICT_THINKING
         return self._generation_job(
@@ -1276,8 +1289,18 @@ class Frontend:
             response_format=body.get("response_format"),
             constraint=constraint,
             image_spans=image_spans,
-            image_pixels=image_pixels,
-            image_owner=prepared_images if prepared_images else None,
+            # Made here, not held in a local: a template's error keeps this
+            # frame in reference cycles until the cycle collector runs, and
+            # what gives the pixels holds their charged sources.
+            pixel_provider=(
+                partial(self._image_pixels, pixel_sources)
+                if image_spans
+                else None
+            ),
+            # A video's tubelets are decoded pixels the provider holds, not
+            # URLs; charge them beside the images'.
+            image_source_bytes=sum(map(len, rendered.image_urls))
+            + sum(len(source) for source in pixel_sources if isinstance(source, bytes)),
             tools_signature=tools_signature,
             generation_prompt_tokens=rendered.generation_prompt_tokens,
             head_tokens=rendered.head_tokens,

@@ -208,7 +208,8 @@ struct ModelRequest final {
   const ThinkingBudget *thinkingBudget = nullptr;
   // Prompt tokens the lane takes from a cached state. Images that end at or
   // before it are neither staged nor encoded; their spans still place
-  // rotary positions.
+  // rotary positions. Every image whose pixels the request omits ends there
+  // (Engine::admit).
   uint32_t restoredTokens = 0;
 };
 
@@ -242,6 +243,10 @@ struct ImageSpan final {
   uint32_t frames = 1;
   uint32_t tubelets = 1;
   uint32_t textTokens = 0;
+  // The request holds none of the image's pixels: the prefix the model
+  // restores must hold the image's rows. The engine asks for the pixels of
+  // such an image past it before the request starts (Engine::awaitsPixels).
+  bool pixelsOmitted = false;
 
   [[nodiscard]] uint32_t end() const noexcept { return offset + tokens; }
   [[nodiscard]] ops::ImageGrid grid() const noexcept {
@@ -268,18 +273,30 @@ struct ImageSpan final {
       hi = mix(hi, ~layout);
     }
   }
+  // The pixel bytes the request carries for the image.
+  [[nodiscard]] uint64_t carriedPixelBytes(uint32_t patchPixels) const noexcept {
+    return pixelsOmitted ? 0 : pixelBytes(patchPixels);
+  }
+  // The same image in the same place, its pixels carried or not.
+  [[nodiscard]] bool sameImage(const ImageSpan &other) const noexcept {
+    return offset == other.offset && tokens == other.tokens && gridHeight == other.gridHeight &&
+           gridWidth == other.gridWidth && digestLo == other.digestLo && digestHi == other.digestHi &&
+           contentHeight == other.contentHeight && contentWidth == other.contentWidth && frames == other.frames &&
+           tubelets == other.tubelets && textTokens == other.textTokens;
+  }
   bool operator==(const ImageSpan &) const = default;
 };
 
 // The first rule a request's image spans break, or none: each covers a valid
 // grid within the patch limit with one token per merged patch group (a
-// pruned video: its text, then between one tubelet's rows and all of them,
-// each tubelet's text at or after the one before), the runs are sorted,
-// disjoint and inside the prompt, and the pixels are the grids' own, in
-// patches of `patchPixels` a side.
+// pruned video: its text, then between one tubelet's rows and all of them),
+// the runs are sorted, disjoint and inside the prompt, and the pixels are the
+// grids' own of the images the request carries, in patches of `patchPixels`
+// a side. A pruned video's text cuts come with its pixels
+// (prunedVideoCutsError).
 [[nodiscard]] inline std::optional<std::string_view>
 imageSpansValidationError(std::span<const ImageSpan> spans, size_t promptTokens,
-                          std::span<const uint8_t> pixels, uint32_t patchPixels) noexcept {
+                          uint64_t pixelBytes, uint32_t patchPixels) noexcept {
   uint64_t previousEnd = 0;
   uint64_t gridPixelBytes = 0;
   for (const ImageSpan &span : spans) {
@@ -297,17 +314,6 @@ imageSpansValidationError(std::span<const ImageSpan> spans, size_t promptTokens,
           span.tokens <= span.textTokens || span.keptRows() < rows ||
           span.keptRows() > rows * span.tubelets)
         return "a pruned video keeps between one tubelet's rows and all of them";
-      const uint64_t cuts = gridPixelBytes + uint64_t{span.tubelets} * grid.pixelBytes(patchPixels);
-      if (cuts + uint64_t{span.tubelets} * sizeof(uint32_t) > pixels.size())
-        return "image pixels do not match the image grids";
-      uint32_t previous = 0;
-      for (uint32_t tubelet = 0; tubelet < span.tubelets; ++tubelet) {
-        uint32_t cut = 0;
-        std::memcpy(&cut, pixels.data() + cuts + tubelet * sizeof(uint32_t), sizeof(cut));
-        if (cut < previous || cut > span.textTokens)
-          return "a pruned video's text cuts must be ordered within its text";
-        previous = cut;
-      }
     }
     const uint64_t end = uint64_t{span.offset} + span.tokens;
     if (span.offset < previousEnd || end > promptTokens) {
@@ -315,10 +321,31 @@ imageSpansValidationError(std::span<const ImageSpan> spans, size_t promptTokens,
              "prompt";
     }
     previousEnd = end;
-    gridPixelBytes += span.pixelBytes(patchPixels);
+    gridPixelBytes += span.carriedPixelBytes(patchPixels);
   }
-  if (pixels.size() != gridPixelBytes)
+  if (pixelBytes != gridPixelBytes)
     return "image pixels do not match the image grids";
+  return std::nullopt;
+}
+
+// The rule a pruned video's pixels (ImageSpan::pixelBytes) break, or none:
+// after its tubelets' pixels, each tubelet's text cut, ordered within its
+// text. Other spans' pixels break none.
+[[nodiscard]] inline std::optional<std::string_view>
+prunedVideoCutsError(const ImageSpan &span, std::span<const uint8_t> pixels, uint32_t patchPixels) noexcept {
+  if (!span.pruned())
+    return std::nullopt;
+  if (pixels.size() != span.pixelBytes(patchPixels))
+    return "image pixels do not match the image grids";
+  const uint64_t cuts = uint64_t{span.tubelets} * span.grid().pixelBytes(patchPixels);
+  uint32_t previous = 0;
+  for (uint32_t tubelet = 0; tubelet < span.tubelets; ++tubelet) {
+    uint32_t cut = 0;
+    std::memcpy(&cut, pixels.data() + cuts + tubelet * sizeof(uint32_t), sizeof(cut));
+    if (cut < previous || cut > span.textTokens)
+      return "a pruned video's text cuts must be ordered within its text";
+    previous = cut;
+  }
   return std::nullopt;
 }
 
@@ -895,22 +922,25 @@ struct ModelMemoryPlan final {
   uint64_t windowTableBytes = 0;
   // Whether the decode arena holds sharded selection's scratch
   // (QwenTargetGeometry::shardedSelection), and the bytes that scratch adds
-  // to arenas planned without it, none where they were planned with it or
-  // the target has none.
+  // to the arenas without it, none where the target has none.
   bool shardedSelection = true;
   uint64_t shardedSelectionBytes = 0;
+  // The most context the arenas serve: 128K once they gave that scratch
+  // back, which memory bounds, not the model's window (engine::ContextBounds).
+  uint32_t contextCapTokens = std::numeric_limits<uint32_t>::max();
 
-  // Fits arenas planned without sharded selection's scratch to the context
-  // a plan of them holds, `heldTokens`, or the one asked for where that is
-  // less (`askedTokens`, zero: none asked for), and says whether they
-  // changed, for the plan to be made again: selection shards once a lane's
-  // anchor has more than 32,768 complete blocks, past 128K tokens
-  // (ops::BlockIndexer::shardsSelection). They take the scratch where that
-  // context reaches it, and give it back where the plan with it no longer
-  // does, with `windowTokens`, the most context the plan holds, capped at
-  // 128K: a start never holds the scratch without a context that needs it,
-  // nor a context that needs it without the scratch.
-  bool holdShardedSelection(uint32_t askedTokens, uint32_t heldTokens, uint32_t &windowTokens);
+  // Fits the arenas to the context a plan of them holds, `heldTokens`, or
+  // the one asked for where that is less (`askedTokens`, zero: none asked
+  // for), and says whether they changed, for the plan to be made again:
+  // selection shards once a lane's anchor has more than 32,768 complete
+  // blocks, past 128K tokens (ops::BlockIndexer::shardsSelection). They take
+  // the scratch where that context reaches it, and give it back where the
+  // plan with it no longer does, planned with it or not (a relaunch of
+  // --max-context past 128K whose budget now holds less), capping the
+  // context at 128K (contextCapTokens): a start never holds the scratch
+  // without a context that needs it, nor a context that needs it without
+  // the scratch.
+  bool holdShardedSelection(uint32_t askedTokens, uint32_t heldTokens);
   // Whether the arenas of a start asked for `requestedTokens` (--max-context,
   // zero: the automatic context) are planned with that scratch from the
   // first: where that context reaches it, as the streamed stores are sized
@@ -1054,6 +1084,16 @@ public:
   // Whether this model runs Causal Encoder-Decoder (CED) prefill, skipping
   // decoder layers on state-only chunks and flooring decoder window attention.
   [[nodiscard]] virtual bool cedPrefillEnabled() const noexcept { return false; }
+  // A solitary decode can borrow otherwise unused prefill workspace for
+  // a reply that could not reserve a cache slot. The latest complete page
+  // stays private to the model until the next prefill, suspension or end.
+  // finishReply returns the lane first and uses what it actually released
+  // to copy that page into independent cache storage. Called immediately
+  // before end(), once the request has completed successfully.
+  [[nodiscard]] virtual std::shared_ptr<StateReservation> borrowReply(uint64_t) { return {}; }
+  [[nodiscard]] virtual uint32_t stagedReply(uint64_t) const noexcept { return 0; }
+  [[nodiscard]] virtual std::shared_ptr<const CompositeState>
+  finishReply(uint64_t, const std::function<void(uint64_t)> &) { return {}; }
   // Copies the request's committed state at its current page-aligned
   // boundary into the buffers of a cached state, taken as reserveState()
   // takes them: the state of a boundary its prefill command ended at without

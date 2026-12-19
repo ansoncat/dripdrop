@@ -5,6 +5,7 @@
 #include "model/ExpertStore.hpp"
 #include "model/GgufPreparation.hpp"
 #include "model/GgufTarget.hpp"
+#include "model/LoraAdapter.hpp"
 #include "model/ModelFactory.hpp"
 #include "model/SafetensorsTarget.hpp"
 #include "model/SparseRowStore.hpp"
@@ -138,8 +139,8 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
             addEngramTables(weights, target.file(), layout, streams.streamTable);
           return weights;
         }
-        const SafetensorsCheckpoint checkpoint(directory);
-        const SafetensorsTargetPlan plan = safetensorsTargetPlan(layout);
+        const SafetensorsCheckpoint checkpoint(directory, SourceContents::Files, &descriptor.oqh);
+        const SafetensorsTargetPlan plan = safetensorsTargetPlan(layout, descriptor.integerSchemes);
         return targetWeights(
             layout,
             [&](gguf::PlanOptions options) { return plan.images(checkpoint, readingValues(options)).images; },
@@ -150,6 +151,10 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
   if (descriptor.draft.dspark()) result.loadedBytes += dsparkImageBytes(root / "draft", descriptor);
   if (descriptor.loopAdapter)
     result.loadedBytes += qwen4LoopImageBytes(*descriptor.loopAdapter, std::get<Qwen4ExpLayout>(descriptor.target));
+  if (descriptor.lora)
+    result.loadedBytes += loraAdapterBytes(
+        root / "lora", *descriptor.lora,
+        std::visit([](const auto &layout) { return loraTargetShapes(layout); }, descriptor.target));
   // Vision weights load on demand (LoadedModel::visionImages) and are not
   // permanent startup memory. Planned all the same: a tower that is not
   // installed is refused before memory is.
