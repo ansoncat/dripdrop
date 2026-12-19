@@ -25,6 +25,36 @@
 > - **A Qwen3.8-Flash-Next control vector**, not proposed upstream
 >   ([control vector](docs/dripdrop.md#qwen38-flash-next-control-vector)).
 >
+> **Measured on one M5 Pro** (20-core GPU, 64 GB) by the maintainer; not
+> upstream's numbers. Decode speed in tokens per second for 1.8.2-dripdrop.1
+> (median of four runs, greedy, thinking off, prefix cache off), and time to
+> first token for the longest prompt:
+>
+> | Model (weights, activations, KV) | Code | English | Chinese | 2K code | 5K notes | 33K doc | 33K TTFT |
+> | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+> | Bolt, NVIDIA 24 GB GGUF, resident (bf16, int8 KV) | 123 | 74 | 60 | 114 | 73 | 69 | 30.5 s |
+> | Super VL `UD-IQ3_XXS`, experts streamed, 256K context (bf16, int8 KV) | 47 | 35 | 31 | 42 | 31 | 32 | 46.3 s |
+> | DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` + DSpark, streamed (auto, bf16 KV) | 31 | 19 | 20 | 29 | 25 | 21 | 91.8 s¹ |
+>
+> ¹ 28K tokens with DeepSeek's tokenizer. Bolt decodes code 2.5× as fast as
+> llama.cpp with its DFlash draft
+> ([Nemotron measurements](docs/dripdrop.md#nemotron-35-measurements)).
+>
+> Quality on the maintainer's eval suite (thinking on with each model's
+> recommended sampling; small samples, so differences of a few questions are
+> noise). Qwen rows run on upstream Splash, for reference:
+>
+> | Model | LiveCodeBench v6 (80) | BFCL multi-turn miss-param (40) | BFCL irrelevance (60) | ShellBench (20) | Agentic coding, Claude Code (10) |
+> | --- | ---: | ---: | ---: | ---: | ---: |
+> | Bolt (NVIDIA 24 GB) | 62.5% | 47.5% | 78.3% | 20% | 5 |
+> | Super VL `UD-IQ3_XXS` | 73.8% | 52.5% | 81.7% | 25% | 4 |
+> | DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` | **86.3%** | 37.5% | 68.3% | 15%² | 3 |
+> | Qwen3.8-27B (oQ4e) | 67.5% | 47.5% | 78.3% | – | 6 |
+> | Qwen4-35B-A3B (`UD-Q4_K_M`) | 57.5% | 50.0% | 71.7% | 35% | **8** |
+>
+> ² 17 of 20 ShellBench tasks hit the 900 s limit: DeepSeek-V4.1 thinks long
+> at this speed.
+>
 > | Branch | What it holds |
 > | --- | --- |
 > | `main` (default) | the fork, verified on real models; releases come from here |

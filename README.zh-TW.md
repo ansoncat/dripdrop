@@ -17,6 +17,34 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
   [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.8.2 並修正（[下面](#deepseek-v41-flash)）。
 - **Qwen3.8-Flash-Next control vector**（[下面](#flash-next-control-vector)），不打算送上游。
 
+## 實測數據
+
+以下是維護者在一台 M5 Pro（20 核 GPU、64 GB）上量的，不是上游的數字。
+
+1.8.2-dripdrop.1 的 decode 速度（tok/s；四次的中位數，greedy、關思考、關 prefix cache），最後一欄是最長 prompt 的首 token 時間：
+
+| 模型（權重；activation、KV） | 程式 | 英文 | 中文 | 2K 程式 | 5K 筆記 | 33K 文件 | 33K TTFT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bolt，NVIDIA 24 GB GGUF，常駐（bf16、KV int8） | 123 | 74 | 60 | 114 | 73 | 69 | 30.5 秒 |
+| Super VL `UD-IQ3_XXS`，expert 串流、256K context（bf16、KV int8） | 47 | 35 | 31 | 42 | 31 | 32 | 46.3 秒 |
+| DeepSeek-V4.1-Flash-1214 `UD-IQ1_S`＋DSpark，串流（auto、KV bf16） | 31 | 19 | 20 | 29 | 25 | 21 | 91.8 秒¹ |
+
+¹ DeepSeek 的 tokenizer 算是 28K token。Bolt 寫程式的 decode 是 llama.cpp（含 DFlash 草稿）的 2.5 倍（[Nemotron 實測](docs/dripdrop.md#nemotron-35-measurements)）。
+
+維護者自己的評測組（開思考、用各模型建議的取樣；題數少，差幾題算誤差）。Qwen 兩列跑在上游 Splash，當參考：
+
+| 模型 | LiveCodeBench v6（80 題） | BFCL multi-turn miss-param（40） | BFCL irrelevance（60） | ShellBench（20） | Agentic coding，Claude Code（10 題通過數） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bolt（NVIDIA 24 GB） | 62.5% | 47.5% | 78.3% | 20% | 5 |
+| Super VL `UD-IQ3_XXS` | 73.8% | 52.5% | 81.7% | 25% | 4 |
+| DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` | **86.3%** | 37.5% | 68.3% | 15%² | 3 |
+| Qwen3.8-27B（oQ4e） | 67.5% | 47.5% | 78.3% | – | 6 |
+| Qwen4-35B-A3B（`UD-Q4_K_M`） | 57.5% | 50.0% | 71.7% | 35% | **8** |
+
+² ShellBench 20 題有 17 題撞到 900 秒上限：DeepSeek-V4.1 想得久、速度又慢。
+
+繁中洩漏（簡體字比例）：Bolt 0.2%、Super 0.1%、DeepSeek-V4.1-1214 6.0%（1017 版 0.03%）。
+
 上游的桌面 App、Homebrew 版和 CI badge 都是上游的，不含這些改動；請用下面的預先編譯版，或從原始碼編譯。
 
 ## 分支
