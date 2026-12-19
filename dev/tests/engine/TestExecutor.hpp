@@ -734,6 +734,10 @@ public:
   // What a start with images builds for them (Model::imageStartBytes).
   uint64_t imageBytes = 0;
   uint64_t imageStartBytes(const ModelRequest &request) const override {
+    // The production model keys a pruned video by its text in the prompt.
+    for (const auto &span : request.images)
+      if (span.end() > request.prompt.size())
+        throw std::logic_error("an image is priced without the prompt that holds it");
     for (const auto &span : request.images)
       if (span.end() > request.restoredTokens)
         return imageBytes;

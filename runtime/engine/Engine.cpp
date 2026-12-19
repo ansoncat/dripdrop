@@ -2394,7 +2394,9 @@ void Engine::providePixels(uint64_t id, uint32_t index, std::vector<uint8_t> pix
 std::optional<Engine::LaneEnd> Engine::imagesFit(const Request &active, uint32_t restoredTokens) const {
   if (active.request.images.empty() || !config_.residentTokensBeside)
     return std::nullopt;
+  // Priced with its prompt, which keys a pruned video by its text.
   ModelRequest images = active.request.modelView();
+  images.prompt = active.exactTokens;
   images.restoredTokens = restoredTokens;
   const uint64_t vision = model_.imageStartBytes(images);
   const uint64_t fits = config_.residentTokensBeside(vision);

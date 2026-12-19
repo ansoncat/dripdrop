@@ -245,8 +245,9 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # pruned video's cuts from its request (RequestFrame::videoCuts), its
 # payload's length checked first, so that its cache identity holds them; and
 # 6 that check the request's image spans as they are read, before those cuts
-# their tubelets count (imageSpansIssue).
-ENGINE_LINE_BUDGET = 36_602
+# their tubelets count (imageSpansIssue); and 2 that price a start's images
+# with its prompt (Engine::imagesFit), which keys a pruned video by its text.
+ENGINE_LINE_BUDGET = 36_604
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(
