@@ -9,6 +9,7 @@ import threading
 import unicodedata
 from dataclasses import dataclass, field
 from functools import cached_property
+from typing import NamedTuple
 from urllib.parse import unquote
 
 from jsonschema import validators
@@ -66,6 +67,18 @@ MAX_SCHEMA_DEPTH = 64
 MAX_FRAMED_SCHEMA_BYTES = 16 * 1024 * 1024
 
 
+class ResponsesTool(NamedTuple):
+    """How a Responses request names a tool the model sees, which sees a
+    namespaced one by an alias of its namespace and name."""
+
+    # Its namespace, None at the top level, and its name there.
+    namespace: str | None
+    name: str
+    # Whether it is custom: the model writes its input as the one string
+    # argument of the function it sees.
+    custom: bool
+
+
 @dataclass(frozen=True, kw_only=True)
 class ToolPolicy:
     """How a request's tool calls are generated and read."""
@@ -77,11 +90,13 @@ class ToolPolicy:
     parallel: bool
     # The strict tools, whose arguments are generated to their schemas.
     strict: frozenset
-    # Whether a grammar constrains the output: under a required or named
+    # Whether the request asks for a grammar: under a required or named
     # choice, with parallel_tool_calls false, beside a strict tool, and under
     # tool_choice none, whose grammar lets no call start.
     constrained: bool
-    namespaces: dict = field(default_factory=dict)
+    # A Responses request's tools by the name the model sees each by: how
+    # the request names it (ResponsesTool). Empty for another API's.
+    responses_tools: dict[str, ResponsesTool] = field(default_factory=dict)
     # The name of every tool the request declares, whatever its choice lets
     # a call name, under which the output's calls of one are returned
     # (declared_name). None for those of schemas.
@@ -1156,8 +1171,12 @@ def _name_rule(syntax):
     """A parameter's name as the grammars write one in `syntax`: neither
     starting nor ending with the space reading strips, no longer than
     reading takes, and without the characters a name ends at: < and >, and
-    the quote DSML closes one with."""
+    the quote DSML closes one with. Where the call's tags hold names as
+    attribute values (ToolCallSyntax.attribute_names), it holds no quote
+    either: the quote ends the attribute, and lexing cannot back off."""
     excluded = "<>" + syntax.key_close[0].strip("<>")
+    if syntax.attribute_names and '"' not in excluded:
+        excluded += '"'
     return _lark_regex(
         rf"[^{excluded} \t\n\r]([^{excluded}\n\r]{{0,{MAX_NAME_LENGTH - 2}}}"
         rf"[^{excluded} \t\n\r])?"
@@ -1167,10 +1186,12 @@ def _name_rule(syntax):
 def _writes_name(syntax, name):
     """Whether a strict tool's parameter `name` reads back as written from
     `syntax`'s tags and, as a function's name does (_name_markup), holds no
-    marker of them."""
+    marker of them: as the tags write it (ToolCallSyntax.escaped_name), it
+    holds no character the key's tag ends at (DSML's quote, which it does
+    not escape)."""
     return (
         is_tag_name(name)
-        and syntax.key_close[0] not in name
+        and syntax.key_close[0] not in syntax.escaped_name(name)
         and syntax.call_marker not in name
     )
 
@@ -1199,16 +1220,27 @@ def _tags(syntax, *tags):
     return json.dumps("".join(tags))
 
 
-def _function_opening(syntax, name):
+def _written(chat_format, parts):
+    """`parts` of the template's text (ChatFormat.tag_parts) as a grammar
+    writes them: each visible tag, a special token, as that token, and the
+    text between them as a string."""
+    return " ".join(
+        part if part in chat_format.visible_tags else json.dumps(part) for part in parts
+    )
+
+
+def _function_opening(chat_format, name):
     """What follows the call's tag in a grammar's call of tool `name`, up to
-    its arguments: the tags around the name, and the name as text."""
+    its arguments: the tags around the name, and the name as text. Where the
+    call's tags are text, a visible tag among them is still its token."""
+    syntax = chat_format.call_syntax
     if syntax.tags_are_tokens:
         return " ".join(
             part
             for part in (syntax.name_open, json.dumps(name), syntax.name_close)
             if part
         )
-    return json.dumps(syntax.function_opening(name))
+    return _written(chat_format, chat_format.tag_parts(syntax.function_opening(name)))
 
 
 def _key_tags(syntax):
@@ -1388,15 +1420,18 @@ def _parameter_rules(rule, opening, value_schema, syntax):
 
 def _argument_grammar(schema, syntax):
     """The arguments of a strict tool: the declared parameters in schema
-    order, each required one present, then any others the schema allows."""
+    order, each required one present, then any others the schema allows. A
+    declared name is written as the call's tags hold it
+    (ToolCallSyntax.escaped_name)."""
     key_open = _key_tags(syntax)[0]
     properties = schema["properties"]
     required = schema["required"]
+    written = [json.dumps(syntax.escaped_name(name)) for name in properties]
     rules = []
     sequence = []
     for index, (name, value_schema) in enumerate(properties.items()):
         rule = f"parameter_{index}"
-        opening = f"{key_open} {json.dumps(name)}"
+        opening = f"{key_open} {written[index]}"
         if value_schema is not False and not _writes_name(syntax, name):
             raise APIError(400, "invalid tool parameter name")
         parameter_rules = _parameter_rules(rule, opening, value_schema, syntax)
@@ -1416,7 +1451,7 @@ def _argument_grammar(schema, syntax):
     )
     if extra_rules is not None:
         # Other names are those the tool does not declare.
-        declared = " | ".join(json.dumps(name) for name in properties)
+        declared = " | ".join(written)
         rules.append(
             f"EXTRA_NAME: {_name_rule(syntax)}"
             + (f" & ~({declared})" if declared else "")
@@ -1433,38 +1468,48 @@ def _argument_grammar(schema, syntax):
     )
 
 
-def _reasoning(thinking, chat_format):
+def _reasoning(thinking, chat_format, reasoning=True):
     """The reasoning a grammar lets come before its answer, as the first item
     of its start and the rule that item names: where the generation prompt
     opened a think block (thinking), its text up to the block's close; where
-    the model opens one itself, an optional block from its opening to its
-    close; otherwise none. Each tag is its token, as the template writes it,
-    and the text between is TEXT, which cannot spell the close. The
-    whitespace that sets a constrained answer apart from the reasoning, as
-    the template's blank line after the close does, is the rule's too: an
-    answer no reasoning comes before starts at its first token."""
+    the model opens one itself with its tokens (think_start_ids), an
+    optional block from them to its close, unless the request's model
+    writes no reasoning (reasoning false; Frontend._reasoning_off);
+    otherwise none. A model that opens its
+    reasoning otherwise writes its turn as messages, whose grammar holds its
+    reasoning's (_turn; ChatFormat's check). Each tag is its token, as the
+    template writes it, and the text between is TEXT, which cannot spell the
+    close. The whitespace that sets a constrained answer apart from the
+    reasoning, as the template's blank line after the close does, is the
+    rule's too: an answer no reasoning comes before starts at its first
+    token."""
     close = f"<[{chat_format.think_end_id}]>"
     if thinking:
         return "think ", f"think: TEXT {close} WS"
-    if chat_format.think_start_ids:
-        opening = " ".join(f"<[{token}]>" for token in chat_format.think_start_ids)
-        return "think? ", f"think: {opening} TEXT {close} WS"
-    return "", None
+    if not (chat_format.think_start_ids and reasoning):
+        return "", None
+    opening = " ".join(f"<[{token}]>" for token in chat_format.think_start_ids)
+    return "think? ", f"think: {opening} TEXT {close} WS"
 
 
 def _written_tags(chat_format, text):
-    """`text`, a text frame or close of the chat format, as a grammar writes
-    it: its visible tags (special tokens, ChatFormat.frame_tags), each as its
-    token."""
-    return " ".join(chat_format.frame_tags(text))
+    """`text`, a frame or close of the chat format, as a grammar writes it:
+    its visible tags (special tokens, ChatFormat.frame_tags), each as its
+    token, and the text a frame holds between them as text."""
+    return _written(chat_format, chat_format.frame_tags(text))
+
+
+def _json(schema):
+    """A JSON value of `schema` as a grammar item."""
+    return "%json " + json.dumps(
+        _grammar_compatible_schema(schema), separators=(",", ":")
+    )
 
 
 def _answer(schema, chat_format):
     """A JSON answer of `schema`, in the frame of the answer's text where the
     chat format frames it (text_frames, text_close)."""
-    answer = "%json " + json.dumps(
-        _grammar_compatible_schema(schema), separators=(",", ":")
-    )
+    answer = _json(schema)
     if chat_format.text_frames:
         opening = _written_tags(chat_format, chat_format.text_frames[0])
         close = _written_tags(chat_format, chat_format.text_close)
@@ -1483,11 +1528,119 @@ def _answer_text(chat_format):
     return "texts", f"texts: ({opening} TEXT {close})*"
 
 
-def json_grammar(schema, thinking, *, chat_format):
+def _turn(chat_format, thinking, call, *, parallel, required, schema, reasoning=True):
+    """The turn of a format whose messages close only where another follows
+    (ChatFormat.stop_closes), as a grammar's start and the rules it names
+    but the calls': its messages with their close between them, and the
+    last with its close or without, since the turn's stop token closes it.
+    A message that another follows (pre) is the reasoning, where it returns
+    after text (reasoning_returns) and the request's model writes it
+    (reasoning true; Frontend._reasoning_off), or text in the frame of a
+    turn that goes
+    on (interim_frame, else the answer's): any number of them come before a
+    call and between calls. Where no call may start it is the reasoning
+    alone: such text stands beside a turn's calls, and a model that would
+    call and may not wrote one such message after another to the output's
+    limit, never coming to its answer. Beside a `schema` it is the
+    reasoning alone too:
+    the answer's text is then its JSON alone, and reading takes the first
+    text of such a turn for the answer's (StreamingToolCallProjector), so
+    text before a call would hide the call in it. The answer, its text or
+    the JSON of `schema`, is the turn's last message. `call` is the calls'
+    item, None where no call may start. A required choice holds a call, one
+    without parallel calls ends with its call, and beside a schema an auto
+    choice is its calls or the JSON answer."""
+    lead, lead_rule = "", None
+    if thinking or not chat_format.reasoning_returns:
+        # The reasoning the prompt opened, or one block before the turn.
+        lead, lead_rule = _reasoning(thinking, chat_format, reasoning)
+    # The rules the start names, each once, in the order it comes to them.
+    rules = []
+
+    def message(name, frame, text="TEXT"):
+        """The rule of a message in `frame`, without its close, by name."""
+        rule = f"{name}: {_written_tags(chat_format, frame)} {text}"
+        if rule not in rules:
+            rules.append(rule)
+        return name
+
+    answer_frame = chat_format.text_frames[0]
+    text_close = _written_tags(chat_format, chat_format.text_close)
+    call_close = chat_format.call_syntax.call_close
+    # The messages that another follows, each with its close.
+    closed = []
+    if chat_format.reasoning_returns and reasoning:
+        reason = message("reason", chat_format.think_open)
+        closed.append(f"{reason} <[{chat_format.think_end_id}]>")
+    if schema is None and call is not None:
+        aside = (
+            message("aside", chat_format.interim_frame)
+            if chat_format.interim_frame
+            else message("final", answer_frame)
+        )
+        closed.append(f"{aside} {text_close}")
+    if closed:
+        rules.append("pre: " + " | ".join(closed))
+    before = "pre* " if closed else ""
+
+    def last():
+        """The answer, the turn's last message, with its close or without."""
+        if schema is None:
+            return f"{message('final', answer_frame)} ({text_close})?"
+        return f"{message('answer', answer_frame, _json(schema))} ({text_close})?"
+
+    # Past a call the turn goes on with its close: more messages that each
+    # close, and a last one that need not.
+    more = f"(pre | {call} {call_close})*" if closed else f"({call} {call_close})*"
+    if call is None:
+        body = f"({last()})?" if schema is None else last()
+    elif required or schema is not None:
+        # A call comes, after the messages that may come before one.
+        body = f"{call} ({call_close})?"
+        if parallel:
+            ends = f"({call})?" if schema is not None else f"({call} | {last()})?"
+            body = f"{call} ({call_close} {more} {ends})?"
+        if not required:
+            body = f"(({body}) | ({last()}))"
+    elif parallel:
+        before, body = "", f"{more} ({call} | {last()})?"
+    else:
+        body = f"({call} ({call_close})? | {last()})?"
+    if lead_rule is not None:
+        rules.append(lead_rule)
+    return f"{lead}{before}{body}", rules
+
+
+def _turn_text_rule(chat_format):
+    """The TEXT of a turn written as messages (_turn): text that spells
+    neither the tag that opens a message nor a message's close."""
+    tags = (
+        chat_format.call_syntax.call_tag,
+        chat_format.think_close,
+        chat_format.text_close,
+    )
+    return _text_rule(*dict.fromkeys(tags))
+
+
+def json_grammar(schema, thinking, *, chat_format, reasoning=True):
     """The output grammar of a request with a response schema and no tools:
     the reasoning chat_format lets come first (_reasoning), then the JSON,
-    in the answer's frame where the format has one."""
-    think, think_rule = _reasoning(thinking, chat_format)
+    in the answer's frame where the format has one; a turn of messages where
+    the format writes one (_turn)."""
+    if chat_format.stop_closes:
+        body, rules = _turn(
+            chat_format,
+            thinking,
+            None,
+            parallel=False,
+            required=False,
+            schema=schema,
+            reasoning=reasoning,
+        )
+        grammar = ["%llguidance {}", f"start: {body}", *rules]
+        grammar += [WHITESPACE_RULE, _turn_text_rule(chat_format)]
+        return "\n".join(grammar) + "\n"
+    think, think_rule = _reasoning(thinking, chat_format, reasoning)
     grammar = [
         "%llguidance {}",
         f"start: {think}{_answer(schema, chat_format)}",
@@ -1561,99 +1714,128 @@ def _check_tool_schema(name, schema):
         ) from error
 
 
+def redeclared(declarations):
+    """What `declarations`, each a mapping of the names one list declares to
+    their definitions, declare together, in order: each name once, in the
+    place of its first declaration, as its last defines it. A later list's
+    tool replaces the one of its name before it, as a client whose tool
+    changed during a conversation declares it again, so that a call follows
+    a name's last definition."""
+    merged = {}
+    for declared in declarations:
+        merged |= declared
+    return merged
+
+
+def declared_tools(lists):
+    """The tools that `lists`, lists of tools normalize_tools normalized,
+    declare together (redeclared), as one list declares them; None for
+    none."""
+    tools = redeclared(
+        {tool["function"]["name"]: tool for tool in listed} for listed in lists
+    )
+    return list(tools.values()) or None
+
+
 def normalize_tools(
-    tools, tool_choice, parallel, namespaces=None, system_tools=(), *, syntax=None
+    tools, tool_choice, parallel, responses_tools=None, declarations=(), *, syntax=None
 ):
-    """The tools of a request and its ToolPolicy: its top-level `tools`, then
-    those its system messages declare, `system_tools`. With `syntax`, the
-    layout the served model writes its calls in (ToolCallSyntax), a
-    function's name holds none of its markup (_name_markup), and its template
-    takes it (ToolCallSyntax.refuses_name): a tool it refuses would fail
-    every request that offers it with the template's error, which may name
-    only part of the tool's name."""
+    """The tools of a request, its top-level `tools` then those of each list
+    its system messages declare, `declarations`, each list normalized, in
+    order, and its ToolPolicy, None where it offers none. A list names a
+    tool once, and the lists declare their tools together (redeclared). With
+    `syntax`, the layout the served model writes its calls in
+    (ToolCallSyntax), a function's name holds none of its markup
+    (_name_markup), and its template takes it (ToolCallSyntax.refuses_name):
+    a tool it refuses would fail every request that offers it with the
+    template's error, which may name only part of the tool's name."""
     if parallel is None:
         parallel = True
     if not isinstance(parallel, bool):
         raise APIError(400, "parallel_tool_calls must be a boolean")
     if tools is not None and not isinstance(tools, list):
         raise APIError(400, "tools must be an array")
-    if system_tools:
-        tools = [*(tools or ()), *system_tools]
-    if tools is None:
+    if tools is None and not declarations:
         if tool_choice not in (None, "none", "auto"):
             raise APIError(400, "tool_choice requires tools")
-        return None, None
-    schemas = {}
-    marked = set()
-    offered = []
-    for tool in tools:
-        # A tool that names no type is a function, the only kind there is,
-        # and the template declares it as one.
-        if not isinstance(tool, dict) or tool.get("type") not in (None, "function"):
-            raise APIError(400, "only function tools are supported")
-        if tool.get("type") is None:
-            tool = {"type": "function"} | {
-                key: value for key, value in tool.items() if key != "type"
-            }
-        offered.append(tool)
-        function = tool.get("function")
-        if not isinstance(function, dict):
-            raise APIError(400, "a function tool needs a function object")
-        name = function.get("name")
-        if not is_tag_name(name):
-            raise APIError(400, f"tool name must be {TAG_NAME_RULE}")
-        if syntax is not None and (markup := _name_markup(syntax, name)):
-            raise APIError(
-                400,
-                f"tool name {name} must not contain {markup!r}, "
-                "the markup of this model's tool calls",
-            )
-        if syntax is not None and syntax.refuses_name(name):
-            raise APIError(
-                400,
-                f"tool name {name} must not contain "
-                f"{syntax.namespace_separator!r} more than once, "
-                "the separator of this model's tool namespaces",
-            )
-        if name in schemas:
-            raise APIError(400, f"duplicate tool name: {name}")
-        schema = function.get("parameters")
-        if schema is None:
-            schema = {}
-        if not isinstance(schema, (dict, bool)):
-            raise APIError(400, f"invalid tool schema for {name}")
-        strict = function.get("strict")
-        if strict is not None and not isinstance(strict, bool):
-            raise APIError(400, f"strict must be a boolean for tool {name}")
-        if strict:
-            _check_tool_schema(name, schema)
-        else:
-            # Only a strict tool's grammar is built from its schema. Any
-            # other's gives the types its values convert by wherever it can
-            # be read, valid or not; one nested too deep to read only
-            # describes the tool, and its values convert as those of a
-            # parameter it does not declare.
-            try:
-                _check_depth(schema, f"invalid tool schema for {name}")
-            except APIError:
-                schema = None
-        schemas[name] = schema
-        if strict:
-            marked.add(name)
+        return [[]], None
+    lists, definitions = [], []
+    for listed in (tools or [], *declarations):
+        normalized, defined = [], {}
+        for tool in listed:
+            # A tool that names no type is a function, the only kind there
+            # is, and the template declares it as one.
+            if not isinstance(tool, dict) or tool.get("type") not in (
+                None,
+                "function",
+            ):
+                raise APIError(400, "only function tools are supported")
+            if tool.get("type") is None:
+                tool = {"type": "function"} | {
+                    key: value for key, value in tool.items() if key != "type"
+                }
+            normalized.append(tool)
+            function = tool.get("function")
+            if not isinstance(function, dict):
+                raise APIError(400, "a function tool needs a function object")
+            name = function.get("name")
+            if not is_tag_name(name):
+                raise APIError(400, f"tool name must be {TAG_NAME_RULE}")
+            if syntax is not None and (markup := _name_markup(syntax, name)):
+                raise APIError(
+                    400,
+                    f"tool name {name} must not contain {markup!r}, "
+                    "the markup of this model's tool calls",
+                )
+            if syntax is not None and syntax.refuses_name(name):
+                raise APIError(
+                    400,
+                    f"tool name {name} must not contain "
+                    f"{syntax.namespace_separator!r} more than once, "
+                    "the separator of this model's tool namespaces",
+                )
+            if name in defined:
+                raise APIError(400, f"duplicate tool name: {name}")
+            schema = function.get("parameters")
+            if schema is None:
+                schema = {}
+            if not isinstance(schema, (dict, bool)):
+                raise APIError(400, f"invalid tool schema for {name}")
+            strict = function.get("strict")
+            if strict is not None and not isinstance(strict, bool):
+                raise APIError(400, f"strict must be a boolean for tool {name}")
+            if strict:
+                _check_tool_schema(name, schema)
+            else:
+                # Only a strict tool's grammar is built from its schema. Any
+                # other's gives the types its values convert by wherever it
+                # can be read, valid or not; one nested too deep to read
+                # only describes the tool, and its values convert as those
+                # of a parameter it does not declare.
+                try:
+                    _check_depth(schema, f"invalid tool schema for {name}")
+                except APIError:
+                    schema = None
+            defined[name] = (schema, bool(strict))
+        lists.append(normalized)
+        definitions.append(defined)
+    latest = redeclared(definitions)
+    schemas = {name: schema for name, (schema, _) in latest.items()}
+    marked = {name for name, (_, strict) in latest.items() if strict}
     choice = "auto" if tool_choice is None else tool_choice
-    if not tools:
+    if not schemas:
         if choice not in ("auto", "none"):
             raise APIError(400, "tool_choice requires at least one tool")
-        return None, None
+        return lists, None
     if choice == "none":
         # The prompt keeps every tool; the grammar lets no call start.
-        return offered, ToolPolicy(
+        return lists, ToolPolicy(
             schemas={},
             required=False,
             parallel=parallel,
             strict=frozenset(),
             constrained=True,
-            namespaces=namespaces or {},
+            responses_tools=responses_tools or {},
             declared=frozenset(schemas),
         )
     declared = frozenset(schemas)
@@ -1688,13 +1870,15 @@ def normalize_tools(
         parallel=parallel,
         strict=strict,
         constrained=choice != "auto" or not parallel or bool(strict),
-        namespaces=namespaces or {},
+        responses_tools=responses_tools or {},
         declared=declared,
     )
-    return offered, policy
+    return lists, policy
 
 
-def tool_grammar(policy, thinking, response_schema=None, *, chat_format):
+def tool_grammar(
+    policy, thinking, response_schema=None, *, chat_format, reasoning=True
+):
     """The output grammar of a request whose tool calls are constrained, or
     whose tools stand beside a response schema: after the reasoning
     chat_format lets come first (_reasoning), each call names an offered tool
@@ -1706,7 +1890,11 @@ def tool_grammar(policy, thinking, response_schema=None, *, chat_format):
     the template writes a turn's calls in one block (DSML's), the block
     holds the calls, after any text, and whitespace alone follows it. Beside
     an auto choice, a response schema admits its JSON answer instead of the
-    calls."""
+    calls. A format whose messages close only where another follows
+    (stop_closes) writes the same choices as a turn of messages (_turn). A
+    request whose model writes no reasoning (reasoning false;
+    Frontend._reasoning_off) lets none come where only the model opens
+    it."""
     syntax = chat_format.call_syntax
     if syntax.arguments == "json":
         strict_arguments = {
@@ -1733,7 +1921,9 @@ def tool_grammar(policy, thinking, response_schema=None, *, chat_format):
             {"name": "free_arguments", "lark_grammar": _free_arguments(syntax)}
         )
     closing = (
-        f" {_tags(syntax, syntax.arguments_close)}" if syntax.arguments_close else ""
+        f" {_tags(syntax, syntax.arguments_close, syntax.block_close)}"
+        if syntax.arguments_close
+        else ""
     )
     if syntax.empty_arguments:
         closing = f" {_tags(syntax, syntax.empty_arguments)}?" + closing
@@ -1752,13 +1942,29 @@ def tool_grammar(policy, thinking, response_schema=None, *, chat_format):
             side_grammars.append(
                 {"name": arguments, "lark_grammar": strict_arguments[name]}
             )
-        opening = _function_opening(syntax, name)
+        opening = _function_opening(chat_format, name)
         if syntax.arguments == "json":
             opening += " " + json.dumps(syntax.json_prefix(name))
-        calls.append(
-            f"call_{index}: {open_tag}{opening} @{arguments}{closing}{close_tag}"
-        )
+        rule = f"call_{index}: {open_tag}{opening} @{arguments}{closing}"
+        # A turn of messages sets each call's close after it (_turn).
+        calls.append(rule if chat_format.stop_closes else f"{rule}{close_tag}")
     call = "(" + " | ".join(f"call_{index}" for index in range(len(calls))) + ")"
+    if chat_format.stop_closes:
+        body, rules = _turn(
+            chat_format,
+            thinking,
+            call if calls else None,
+            parallel=policy.parallel,
+            required=policy.required,
+            schema=response_schema,
+            reasoning=reasoning,
+        )
+        main = ["%llguidance {}", f"start: {body}", *rules, *calls]
+        main += [WHITESPACE_RULE, _turn_text_rule(chat_format)]
+        side_grammars.insert(
+            0, {"name": "tool_output", "lark_grammar": "\n".join(main) + "\n"}
+        )
+        return json.dumps({"grammars": side_grammars}, separators=(",", ":"))
     text, text_rule = _answer_text(chat_format)
     lead = None
     if not calls:
@@ -1793,7 +1999,7 @@ def tool_grammar(policy, thinking, response_schema=None, *, chat_format):
             body = f"(({body}) | answer)"
     else:
         body = f"({text} {call})* {text}" if policy.parallel else f"{text} ({call} WS)?"
-    think, think_rule = _reasoning(thinking, chat_format)
+    think, think_rule = _reasoning(thinking, chat_format, reasoning)
     main = ["%llguidance {}", f"start: {think}{body}"]
     if response_schema is not None and not policy.required:
         main.append(f"answer: {_answer(response_schema, chat_format)} WS")

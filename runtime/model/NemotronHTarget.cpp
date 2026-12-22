@@ -20,9 +20,6 @@ namespace splash::model {
 namespace {
 
 constexpr uint32_t kVerifyRows = ExecutionLimits::targetVerifyRows;
-// A full batch's verify rows, which the decode scratch holds (a step's storage
-// lanes are at most a batch's, model::draftStepLanes).
-constexpr uint64_t kScratchRows = uint64_t{ExecutionLimits::maximumBatchWidth} * kVerifyRows;
 // A prefill chunk's rows and the two slices a sequence's Mamba-2 rows run
 // past its last row: the last slice's and the fold's (addPrefillMamba).
 constexpr uint64_t kPrefillScratchRows = uint64_t{ExecutionLimits::prefillTokenBudget} + 2 * kVerifyRows;
@@ -76,8 +73,12 @@ std::array<MambaPrefillSlice, 3> mambaPrefillPlacement(const QwenTargetGeometry 
   return result;
 }
 
-std::vector<uint64_t> decodeTensorBytes(const QwenTargetGeometry &) {
-  const auto rows = rowTensorBytes(kScratchRows);
+// The decode scratch holds a step of the server's lanes, as the linears store
+// it (QwenTargetGeometry::stepStorageRows), at most the fork's lanes.
+std::vector<uint64_t> decodeTensorBytes(const QwenTargetGeometry &g) {
+  if (!g.lanes || g.lanes > ExecutionLimits::forkFamilyLanes)
+    throw std::invalid_argument("Nemotron-H serves at most 8 requests at once");
+  const auto rows = rowTensorBytes(g.stepStorageRows());
   return {rows.begin(), rows.end()};
 }
 
@@ -249,8 +250,8 @@ void NemotronHTarget::addBlock(PrefillStep &step, const NemotronMambaWeights &bl
   const uint32_t layer = step.gdnLayer++;
   addProjection(step, block.in, b.normalized, packed);
   if (const QwenTargetDecodeBuffers *d = step.decode)
-    ops::Mamba2::addDecode(step.graph, packed, block.mixer, d->currentGdnStates, d->nextGdnStates, d->gdnTape,
-                           std::span(d->gdnTapeLanes).first(d->step.lanes), b.laneRows, d->tree, step.rows, y,
+    ops::Mamba2::addDecode(step.graph, packed, block.mixer, d->gdnStates, d->gdnPendingPaths, b.laneRows, d->tree,
+                           step.rows, y,
                            mamba2Shape(geometry_), layer, geometry_.stateLayout.strides());
   else
     for (const QwenTargetPrefillSequence &sequence : step.sequences)

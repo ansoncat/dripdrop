@@ -75,6 +75,10 @@ TargetWeights readTarget(metal::MetalBackend &backend, const Inkling2LoopLayout 
 TargetWeights readTarget(metal::MetalBackend &backend, const DeepSeek41Layout &layout, const QwenTargetFiles &files) {
   return loadDeepSeek41Weights(backend, layout, files);
 }
+TargetWeights readTarget(metal::MetalBackend &backend, const MuseGlimmerLayout &layout,
+                         const QwenTargetFiles &files) {
+  return loadMuseGlimmerWeights(backend, layout, files);
+}
 
 // A family's target, and a looped Qwen4's with its adapter.
 template <class Layout>
@@ -113,7 +117,8 @@ TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, con
   const ExpertStoreOptions experts{.memoryBytes = options.expertMemoryBytes,
                                    .floorBytes = options.expertFloorBytes,
                                    .floorShare = options.expertFloorShare,
-                                   .readers = options.readers};
+                                   .readers = options.readers,
+                                   .fileCache = options.expertFileCache};
   TargetWeights target = std::visit(
       [&](const auto &layout) -> TargetWeights {
         const std::filesystem::path directory = root / "target";
@@ -171,19 +176,22 @@ QwenTargetGeometry plannedTargetGeometry(metal::MetalBackend &backend, const std
       dspark = readDSparkLayout(file.file(), *layout);
     }
     const DSparkWeights weights = loadDSparkWeights(backend, images, *path, dspark);
-    geometry.draftScratchBytes = DSparkDraft::scratchBytes(weights, deepseek->logitsProjection, *operators);
+    for (uint32_t lanes = 1; lanes <= geometry.draftScratchByLanes.size(); ++lanes)
+      geometry.draftScratchByLanes[lanes - 1] =
+          DSparkDraft::scratchBytes(weights, deepseek->logitsProjection, *operators, lanes);
   }
   return geometry;
 }
 
 uint64_t plannedSelectorBytes(metal::MetalBackend &backend, const std::filesystem::path &root,
-                              const ModelDescriptor &descriptor, const ops::ExecutionPlans &operators) {
+                              const ModelDescriptor &descriptor, const ops::ExecutionPlans &operators,
+                              uint32_t lanes) {
   if (!descriptor.draft.present() || !descriptor.draft.lilicorr) return 0;
   // Released as plannedTargetGeometry's: only the projections' formats count.
   WeightImages images(backend, descriptor.sourceIdentity);
   images.release();
   DraftCheckpointLoader files(backend, images, root / "draft", descriptor.draft);
-  return DFlashDraft::liLiCorrBytes(loadDFlashDraftWeights(backend, files, descriptor.draft), operators);
+  return DFlashDraft::liLiCorrBytes(loadDFlashDraftWeights(backend, files, descriptor.draft), operators, lanes);
 }
 
 LoadedModel loadModel(metal::MetalBackend &backend,

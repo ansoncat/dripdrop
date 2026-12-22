@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <string>
 
 namespace splash::ops {
 namespace {
@@ -20,7 +21,8 @@ constexpr uint64_t kBf16 = sizeof(uint16_t);
 // Rows of a projection's input or output buffer for `rows` rows: its tiles'
 // rows (LinearPlan::storageRows), at most whole prefill tiles.
 constexpr uint64_t storageRows(uint64_t rows) {
-  return (rows + GGUF_PREFILL_ROWS - 1) / GGUF_PREFILL_ROWS * GGUF_PREFILL_ROWS;
+  // 128 rows: 1.8.2's GGUF_PREFILL_ROWS, which 1.9 removed; its widest tile (GGUF_PREFILL_SHARED_ROWS) still.
+  return (rows + GGUF_PREFILL_SHARED_ROWS - 1) / GGUF_PREFILL_SHARED_ROWS * GGUF_PREFILL_SHARED_ROWS;
 }
 
 metal::DispatchSize elementwise(uint32_t width, uint32_t rows) { return {width / 256, rows, 1}; }
@@ -37,19 +39,30 @@ std::vector<const Projection *> LiLiCorrWeights::projections() const {
   return result;
 }
 
-uint32_t LiLiCorr::maximumRows() noexcept {
-  return std::max<uint32_t>(kLanes * kNodes, kLanes * SPLASH_DRAFT_QUERY_ROWS);
+// ponytail: the nodes of every lane in one linear pass, so at most the
+// prefill token budget's rows of them (36 lanes); lane groups if a server
+// runs more requests at once with a LiLiCorr draft.
+uint32_t LiLiCorr::maximumLanes() noexcept {
+  return std::min<uint32_t>(kLanes, SPLASH_PREFILL_TOKEN_BUDGET / std::max<uint32_t>(kNodes, SPLASH_DRAFT_QUERY_ROWS));
 }
 
-std::vector<uint64_t> LiLiCorr::scratchBytes(uint32_t hidden) {
-  const uint64_t nodes = storageRows(kLanes * kNodes), lanes = storageRows(kLanes);
-  return {kLanes * kPositions * sizeof(float),
+uint32_t LiLiCorr::maximumRows(uint32_t lanes) {
+  if (!lanes || lanes > maximumLanes())
+    throw std::invalid_argument("a LiLiCorr selector takes at most " + std::to_string(maximumLanes()) +
+                                " requests at once");
+  return std::max<uint32_t>(lanes * kNodes, lanes * SPLASH_DRAFT_QUERY_ROWS);
+}
+
+std::vector<uint64_t> LiLiCorr::scratchBytes(uint32_t hidden, uint32_t batch) {
+  static_cast<void>(maximumRows(batch));
+  const uint64_t nodes = storageRows(batch * kNodes), lanes = storageRows(batch);
+  return {uint64_t{batch} * kPositions * sizeof(float),
           nodes * sizeof(uint32_t),
           nodes * kWidth * kBf16,
           nodes * kWidth * kBf16,
           nodes * hidden * kBf16,
           nodes * kWidth * kBf16,
-          storageRows(kLanes * SPLASH_DRAFT_QUERY_ROWS) * kWidth * kBf16,
+          storageRows(batch * SPLASH_DRAFT_QUERY_ROWS) * kWidth * kBf16,
           nodes * kWidth * sizeof(float),
           nodes * kWidth * kBf16,
           nodes * 3 * kWidth * kBf16,
@@ -85,16 +98,23 @@ void LiLiCorr::addStoreAcceptedAnchor(metal::CommandGraph &graph, const metal::M
 
 void LiLiCorr::add(metal::CommandGraph &graph, const Linear &linear, const DraftSelector &selector,
                    const DraftSelectorBuffers &buffers, const LiLiCorrWeights &w, const LiLiCorrScratch &s,
-                   const LiLiCorrInputs &inputs, DraftVocabulary vocabulary,
-                   std::span<const DraftTreeLane> treeLanes, uint32_t hidden, uint32_t stride, uint32_t shards) {
+                   const LiLiCorrInputs &inputs, const DraftLogits &logits,
+                   std::span<const DraftTreeLane> treeLanes, uint32_t hidden, uint32_t shards) {
   const uint32_t lanes = static_cast<uint32_t>(treeLanes.size());
-  if (!lanes || lanes > kLanes || inputs.anchorRows.size() != lanes || !inputs.finalHidden ||
+  if (!lanes || lanes > maximumLanes() || inputs.anchorRows.size() != lanes || !inputs.finalHidden ||
       w.layers.size() != SPLASH_LILICORR_LAYERS || !hidden || hidden % 256)
     throw std::invalid_argument("invalid LiLiCorr selector batch");
+  // One block of every lane in its own place (DFlashDraft holds a LiLiCorr
+  // draft to its whole vocabulary): a lane's proposal rows of the logits and
+  // the final hidden rows are rows lane * kPositions on.
+  if (logits.count != 1 || logits.runs[0].logits != 0)
+    throw std::invalid_argument("a LiLiCorr selector reads one block of logits");
+  for (uint32_t lane = 0; lane < lanes; ++lane)
+    if (logits.places[lane] != lane) throw std::invalid_argument("a LiLiCorr selector's lanes keep their places");
   const uint32_t positions = lanes * kPositions, nodes = lanes * kNodes;
-  const DraftSelectorBatch batch = selector.requireBuffers(buffers, vocabulary, stride, treeLanes, shards);
-  // Every scratch buffer holds a full batch's rows (scratchBytes).
-  const std::vector<uint64_t> bytes = scratchBytes(hidden);
+  const DraftSelectorBatch batch = selector.requireBuffers(buffers, logits, treeLanes, shards);
+  // Every scratch buffer holds the batch's rows (scratchBytes).
+  const std::vector<uint64_t> bytes = scratchBytes(hidden, lanes);
   const metal::MetalBuffer *scratch[] = {&s.lse,        &s.ids,        &s.features,       &s.featureDown, &s.embedded,
                                          &s.token,      &s.pass,       &s.x,              &s.normalized,  &s.wide,
                                          &s.attention,  &s.projected,  &s.mlp,            &s.anchorInput, &s.anchorProjected,
@@ -110,7 +130,7 @@ void LiLiCorr::add(metal::CommandGraph &graph, const Linear &linear, const Draft
   // Each position's sixteen best draft tokens, the first eight of them nodes
   // with their features.
   selector.addTopCandidates(graph, buffers, batch);
-  const uint32_t lseShape[2] = {batch.params.columns, batch.params.stride};
+  const uint32_t lseShape[2] = {logits.runs[0].tokens, logits.runs[0].stride};
   graph.add("lilicorr_lse", {buffers.logits, s.lse}, lseShape, {positions, 1, 1}, {1024, 1, 1});
   graph.add("lilicorr_candidates",
             {buffers.partialIds, buffers.partialValues, buffers.candidates, buffers.unary, s.lse, s.ids,
@@ -120,7 +140,7 @@ void LiLiCorr::add(metal::CommandGraph &graph, const Linear &linear, const Draft
   // The nodes' inputs.
   Embedding::add(graph, s.ids, inputs.tokenEmbedding, s.embedded, nodes);
   project(s.embedded, w.tokenProjection, s.token, nodes);
-  project(inputs.finalHidden, w.passProjection, s.pass, lanes * SPLASH_DRAFT_QUERY_ROWS);
+  project(inputs.finalHidden, w.passProjection, s.pass, positions);
   project(s.features, w.featureDown, s.featureDown, nodes);
   graph.add("lilicorr_embed_sum",
             {s.token, w.tokenBias, s.pass, w.passBias, s.featureDown, w.featureDownBias, w.slotEmbedding,

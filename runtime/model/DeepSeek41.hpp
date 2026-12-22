@@ -141,7 +141,9 @@ struct DeepSeek41Layout final : QwenHybridLayout {
                                        .yarnFactor = 16.0F,
                                        .yarnOriginalContextTokens = 65'536,
                                        .yarnBetaFast = 32.0F,
-                                       .yarnBetaSlow = 1.0F}},
+                                       .yarnBetaSlow = 1.0F},
+                          // Its layers hold none of the Qwen projections a LoRA adapter updates.
+                          .loraAdapters = false},
                          "DeepSeek-V4.1-Flash"} {}
   // A family of the architecture.
   constexpr explicit DeepSeek41Layout(const QwenHybridLayout &family) : QwenHybridLayout(family) {}

@@ -752,6 +752,7 @@ def coding_client(args):
         client_args=args.client_args,
         client_version=client_version,
         later_system=args.command == "pi" and _renders_later_system(args.port),
+        reasoning=models[0].get("reasoning"),
     )
     diagnostics.print_line(
         f"Starting {args.command}: {model} · {context:,} context tokens"
@@ -883,7 +884,7 @@ def parse_args(argv=None):
         type=model_artifacts.parse_draft_model,
         metavar="DRAFT",
         help="override the family's default draft with a DFlash2 repository or local "
-        "directory containing BF16 draft weights, or a local DSpark GGUF (a local "
+        "directory containing compatible draft weights, or a local DSpark GGUF (a local "
         "directory or DSpark GGUF with --model-dir), or none to decode without a draft",
     )
     model.add_argument(

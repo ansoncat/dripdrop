@@ -2,6 +2,7 @@
 
 #include "metal/CommandGraph.hpp"
 #include "ops/GDN.hpp"
+#include "ops/LaneTable.hpp"
 
 #include <cstdint>
 #include <span>
@@ -34,7 +35,8 @@ struct Mamba2Shape final {
   bool operator==(const Mamba2Shape &) const = default;
 };
 
-// A layer's tape (metal/abi/Mamba2.h), which GdnTapeLane slots hold.
+// A layer's tape (metal/abi/Mamba2.h), which a lane's cell holds after its
+// state (model::GdnStateLayout::tapeLayerBytes).
 [[nodiscard]] uint64_t mamba2TapeLayerBytes(const Mamba2Shape &shape);
 
 // A layer's F32 tensors: the convolution's taps (conv dim x 4) and bias, A,
@@ -67,9 +69,8 @@ public:
   // the gated rows y (fp32, inner size a row) of the lanes' rows. The state is
   // fp32.
   static void addDecode(metal::CommandGraph &graph, metal::MetalBuffer packed, const Mamba2Weights &weights,
-                        std::span<const metal::MetalBuffer> currentStates,
-                        std::span<const metal::MetalBuffer> nextStates, metal::MetalBuffer tape,
-                        std::span<const GdnTapeLane> tapeLanes, metal::MetalBuffer laneRows, metal::MetalBuffer tree,
+                        const LaneTable &states, std::span<const uint32_t> pendingPaths,
+                        metal::MetalBuffer laneRows, metal::MetalBuffer tree,
                         uint32_t rows, metal::MetalBuffer y, Mamba2Shape shape, uint32_t layer,
                         GdnStateStrides state);
   // One prefill step of eight rows of `packed` from `states`' inputs to

@@ -41,6 +41,8 @@ METADATA = {
     "dflash.conv_group_size": 16,
     "dflash.target_layers": [2, 19, 36, 52, 69, 86],
     "dflash.attention.sliding_window": 1024,
+    # Bolt's, whose draft the fixture installs (Super's is 1e-05).
+    "dflash.attention.layer_norm_rms_epsilon": 1e-06,
     "lilicorr.hidden_size": 1024,
     "lilicorr.candidate_topk": 8,
     "lilicorr.num_heads": 8,
@@ -137,6 +139,18 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(config["num_key_value_heads"], 8)
         self.assertEqual(config["dflash_config"]["mask_token_id"], 990)
         self.assertEqual(config["dflash_config"]["projector_type"], "lilicorr")
+        self.assertEqual(config["rms_norm_eps"], 1e-06)
+        # The config states the GGUF's epsilon, Super's too, not the 1e-06
+        # the converter once wrote for every draft.
+        super_eps = self.root / "super"
+        super_eps.mkdir()
+        epsilon = {**METADATA, "dflash.attention.layer_norm_rms_epsilon": 1e-05}
+        stage = self.root / "super-stage"
+        stage.mkdir()
+        dflash_gguf.write_checkpoint(lilicorr_gguf(super_eps / "draft.gguf", epsilon), stage)
+        self.assertEqual(
+            json.loads((stage / "config.json").read_text())["rms_norm_eps"], 1e-05
+        )
         self.assertEqual(set(tensors), {name for name, _ in dflash_gguf._tensors(1)})
         raw = source.read_bytes()
 

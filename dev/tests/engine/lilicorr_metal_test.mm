@@ -60,7 +60,6 @@ constexpr uint32_t kRows = SPLASH_DRAFT_QUERY_ROWS;
 constexpr uint32_t kPositions = SPLASH_DRAFT_PROPOSAL_TOKENS;
 constexpr uint32_t kCandidates = SPLASH_DRAFT_CANDIDATES;
 constexpr uint32_t kMostShards = SPLASH_DRAFT_SAMPLING_MOST_SHARDS;
-constexpr uint32_t kLanes = SPLASH_MAXIMUM_BATCH_WIDTH;
 constexpr uint32_t kBlock = SPLASH_TARGET_VERIFY_ROWS;
 constexpr uint32_t kHidden = 512;
 constexpr uint32_t kVocabulary = 1003;
@@ -220,7 +219,7 @@ LaneReference reference(const LiLiCorrWeights &w, const EmbeddingWeights &embedd
   // The nodes' features and token embeddings.
   Rows features(uint64_t{kNodes} * kWidth), embedded(uint64_t{kNodes} * kHidden);
   for (uint32_t position = 0; position < kPositions; ++position) {
-    const float *row = logits + (uint64_t{lane} * kRows + position + 1) * kVocabulary;
+    const float *row = logits + (uint64_t{lane} * kPositions + position) * kVocabulary;
     const std::vector<uint32_t> top = top16(row);
     double maximum = row[top[0]], sum = 0.0;
     for (uint32_t token = 0; token < kVocabulary; ++token) sum += std::exp(row[token] - maximum);
@@ -249,17 +248,18 @@ LaneReference reference(const LiLiCorrWeights &w, const EmbeddingWeights &embedd
   }
 
   // x: the nodes' inputs.
-  Rows pass(uint64_t{kRows} * kHidden);
-  for (uint64_t i = 0; i < pass.size(); ++i) pass[i] = at(finalHidden, uint64_t{lane} * kRows * kHidden + i);
+  // Since 1.9 a lane's proposal positions take rows lane * kPositions on.
+  Rows pass(uint64_t{kPositions} * kHidden);
+  for (uint64_t i = 0; i < pass.size(); ++i) pass[i] = at(finalHidden, uint64_t{lane} * kPositions * kHidden + i);
   const Rows token = project(w.tokenProjection, embedded, kNodes);
-  const Rows passed = project(w.passProjection, pass, kRows);
+  const Rows passed = project(w.passProjection, pass, kPositions);
   const Rows featureDown = project(w.featureDown, features, kNodes);
   Rows x(uint64_t{kNodes} * kWidth);
   for (uint32_t node = 0; node < kNodes; ++node) {
     const uint32_t position = node / kRanks, rank = node % kRanks;
     for (uint32_t d = 0; d < kWidth; ++d)
       x[uint64_t{node} * kWidth + d] = token[uint64_t{node} * kWidth + d] + at(w.tokenBias, d) +
-                                       passed[uint64_t{position + 1} * kWidth + d] + at(w.passBias, d) +
+                                       passed[uint64_t{position} * kWidth + d] + at(w.passBias, d) +
                                        featureDown[uint64_t{node} * kWidth + d] + at(w.featureDownBias, d) +
                                        at(w.slotEmbedding, uint64_t{position} * kWidth + d) +
                                        at(w.rankEmbedding, uint64_t{rank} * kWidth + d);
@@ -399,7 +399,8 @@ struct Fixture final {
                zeroed(backend, uint64_t{lanes} * sizeof(SplashLaneRows)),
                zeroed(backend, uint64_t{lanes} * kBlock * sizeof(uint32_t))};
     // The draft's final hidden rows, whole prefill tiles of them.
-    const uint64_t hiddenRows = (rows + GGUF_PREFILL_ROWS - 1) / GGUF_PREFILL_ROWS * GGUF_PREFILL_ROWS;
+    const uint64_t hiddenRows =
+        (rows + GGUF_PREFILL_SHARED_ROWS - 1) / GGUF_PREFILL_SHARED_ROWS * GGUF_PREFILL_SHARED_ROWS;
     finalHidden = weights.table(hiddenRows * kHidden, 1.0F);
     for (uint32_t lane = 0; lane < lanes; ++lane) {
       anchorRows.push_back(weights.table(kHidden, 1.0F));
@@ -407,9 +408,9 @@ struct Fixture final {
       trees.push_back({random.next() % kVocabulary, kBlock - 1, 0, 1});
     }
     std::vector<MetalBuffer> views;
-    for (const uint64_t bytes : LiLiCorr::scratchBytes(kHidden)) views.push_back(zeroed(backend, bytes));
+    for (const uint64_t bytes : LiLiCorr::scratchBytes(kHidden, lanes)) views.push_back(zeroed(backend, bytes));
     LinearScratchSize size;
-    for (const Projection *p : w.projections()) size.include(linear.scratchSize(p->shape(), LiLiCorr::maximumRows()));
+    for (const Projection *p : w.projections()) size.include(linear.scratchSize(p->shape(), LiLiCorr::maximumRows(lanes)));
     const auto optional = [&](uint64_t bytes) { return bytes ? zeroed(backend, bytes) : MetalBuffer{}; };
     scratch = LiLiCorrScratch{views[0],  views[1],  views[2],  views[3],  views[4],  views[5],  views[6],
                               views[7],  views[8],  views[9],  views[10], views[11], views[12], views[13],
@@ -419,8 +420,8 @@ struct Fixture final {
   }
 
   void add(CommandGraph &graph, uint32_t hidden = kHidden, uint32_t shards = 8) const {
-    LiLiCorr::add(graph, linear, selector, buffers, w, scratch, {finalHidden, embedding, anchorRows}, {}, trees,
-                  hidden, kVocabulary, shards);
+    LiLiCorr::add(graph, linear, selector, buffers, w, scratch, {finalHidden, embedding, anchorRows},
+                  DraftLogits::of({}, kVocabulary, kVocabulary, lanes), trees, hidden, shards);
   }
 
   uint32_t lanes;
@@ -464,7 +465,7 @@ void runCase(MetalBackend &backend, uint32_t lanes, uint32_t shards) {
     for (uint32_t position = 0; position < kPositions; ++position) {
       const uint32_t row = lane * kPositions + position;
       const std::vector<uint32_t> top =
-          top16(logits + (uint64_t{lane} * kRows + position + 1) * kVocabulary);
+          top16(logits + (uint64_t{lane} * kPositions + position) * kVocabulary);
       for (uint32_t rank = 0; rank < kCandidates; ++rank) {
         require(candidates[row * kCandidates + rank] == top[rank], "a candidate differs from the exact top sixteen");
         require(unary[row * kCandidates + rank] == (rank < kRanks ? 0.0F : -INFINITY),
@@ -538,9 +539,9 @@ void invalidRequests(MetalBackend &backend) {
 }
 
 // Regression: DFlashDraft::addSelection must use draftDecodeLinear() (Decode +
-// Int8Activations::Off), so B2 (112 rows <= 128) keeps the BF16 decode tile
-// even when the target enables int8 activations, instead of falling into
-// GgufPrefill / GgufPrefillInt8.
+// Int8Activations::Off), so B2 (112 rows) keeps bf16 activations even when the
+// target enables int8 ones. Since 1.9 rows past a matrix row group (64) run on
+// the matrix or the bf16 prefill tile (KernelSelection), so only int8 is refused.
 void selectionDecodePlan(MetalBackend &backend) {
   Fixture f(backend, 2, 0x2b2);
   const auto af4 = [&](uint32_t n, uint32_t k) {
@@ -564,20 +565,29 @@ void selectionDecodePlan(MetalBackend &backend) {
   }
   const std::array<uint32_t, 1> targetLayers{0};
   splash::model::DFlashDraftWeights dw;
-  dw.layout = splash::model::draftLayout(kHidden, kVocabulary, 1, 64, 10000.0F, targetLayers);
+  dw.layout = splash::model::draftLayout(kHidden, kVocabulary, 1, 64, 10000.0F, targetLayers, {},
+                                         SPLASH_RMS_EPSILON);
   dw.layout.lilicorr = true;
   dw.lilicorr = std::move(w);
-  const Projection head = af4(kVocabulary, kHidden);
+  // A head of whole 64-row tiles (Linear), its logits a block of its rows.
+  constexpr uint32_t kHeadRows = 1024;
+  dw.layout.vocabularySize = kHeadRows;
+  const Projection head = af4(kHeadRows, kHidden);
   const ExecutionPlans operators(backend.capabilities(), Int8Activations::On);
-  const splash::model::DFlashDraft draft(dw, backend, operators, head, {}, {.tokens = kVocabulary}, {});
+  const splash::model::DFlashDraft draft(dw, backend, operators, head, {}, {.tokens = kHeadRows}, {});
+  splash::ops::DraftSelectorBuffers buffers = f.buffers;
+  buffers.logits = zeroed(backend, uint64_t{f.trees.size()} * kRows * kHeadRows * sizeof(float));
   CommandGraph graph;
   splash::model::DFlashDraftStep step{};
   step.lanes = f.trees;
-  draft.addSelection(graph, f.buffers, step, f.finalHidden, &f.embedding, f.anchorRows);
+  // Both lanes in the one vocabulary's block, in their own places.
+  step.holding[0] = static_cast<uint32_t>(f.trees.size());
+  std::iota(step.order.begin(), step.order.begin() + f.trees.size(), uint8_t{0});
+  draft.addSelection(graph, buffers, step, f.finalHidden, &f.embedding, f.anchorRows);
   bool sawDecodeTile = false;
   for (const splash::metal::ComputeDispatch &d : graph.dispatches()) {
-    require(d.pipelineName.find("prefill") == std::string::npos && d.pipelineName.find("int8") == std::string::npos,
-            "B2 LiLiCorr selection fell into prefill/int8 pipeline: " + d.pipelineName);
+    require(d.pipelineName.find("int8") == std::string::npos,
+            "B2 LiLiCorr selection fell into an int8 pipeline: " + d.pipelineName);
     if (d.pipelineName.rfind("gguf_matrix", 0) == 0 || d.pipelineName.rfind("gguf_staged", 0) == 0 ||
         d.pipelineName.rfind("gguf_register", 0) == 0)
       sawDecodeTile = true;
@@ -597,8 +607,11 @@ int main(int argc, char **argv) {
     for (const uint32_t shards : {2u, 8u, kMostShards}) {
       runCase(backend, 1, shards);
       runCase(backend, 2, shards);
-      runCase(backend, kLanes, shards);
+      runCase(backend, LiLiCorr::maximumLanes(), shards);
     }
+    // More lanes than a selector's nodes take in one linear pass.
+    rejects([] { static_cast<void>(LiLiCorr::scratchBytes(kHidden, LiLiCorr::maximumLanes() + 1)); },
+            "a LiLiCorr selector takes at most", "a selector's scratch of too many lanes was sized");
     std::cout << "lilicorr_metal_test: PASS\n";
     return 0;
   } catch (const std::exception &error) {

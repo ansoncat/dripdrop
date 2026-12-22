@@ -8,6 +8,7 @@ import struct
 import threading
 import unittest
 import zlib
+from array import array
 from contextlib import nullcontext
 from dataclasses import replace
 from functools import partial
@@ -34,7 +35,7 @@ from dev.tests.server_fixtures import (
     response_events,
     responses_body,
 )
-from server import chat_messages, chat_templates, documents, errors, images
+from server import chat_messages, chat_templates, documents, errors, images, serve_options
 from server import frontend as request_frontend
 from server import protocol as native_wire
 from server import server as api
@@ -583,6 +584,8 @@ class VideoPinsTest(unittest.TestCase):
         app.video_decoder = "splash"
         app.video_fps, app.video_max_frames = 1.0, 128
         app.video_pruning = 0
+        # The fork's Nemotron-H takes video_url parts (_prepare_images).
+        app.chat_format = NEMOTRON
         self.app = app
 
     @staticmethod
@@ -868,7 +871,7 @@ class ImageRequestTest(HarnessTestCase):
         self.assertEqual(status, 200)
         request = runtime.requests[0].frame
         # 64x64 upscales to the 256x256 minimum: a 16x16 patch grid, 64 tokens.
-        self.assertEqual(request.prompt_tokens, (101, *([50] * 64), 102))
+        self.assertEqual(request.prompt_tokens, array("I", (101, *([50] * 64), 102)))
         (span,) = request.image_spans
         self.assertEqual(
             (span.offset, span.tokens, span.grid_height, span.grid_width),
@@ -935,7 +938,10 @@ class ImageRequestTest(HarnessTestCase):
         app.chat_format = NEMOTRON
         app.latencies = LatencyMetrics()
         app.prompt_tokenizer = PromptTokenizer(
-            tokenizer, NEMOTRON.message_boundary, max_context
+            tokenizer,
+            NEMOTRON.message_boundary,
+            max_context,
+            serve_options.DEFAULT_CONCURRENT_REQUESTS,
         )
         app.backend = SimpleNamespace(
             runtime=SimpleNamespace(
@@ -1008,7 +1014,7 @@ class ImageRequestTest(HarnessTestCase):
         expected = list(tokens)
         for position in reversed(positions):
             expected[position : position + 1] = [image_open, *[pad] * 4, image_close]
-        self.assertEqual(expanded, expected)
+        self.assertEqual(list(expanded), expected)
         # The count a request is checked against includes each image's tags.
         self.assertEqual(app._image_token_count(tokens, prepared), len(expected))
         self.assertEqual(
@@ -1680,6 +1686,8 @@ class ImageRequestTest(HarnessTestCase):
         video = SimpleNamespace(tubelets=[tubelet] * 10, labels=())
         messages = [{"content": [{"type": "video_url", "video_url": {"url": "x"}}]}]
         app.video_decoder = "splash"
+        # The fork's Nemotron-H takes video_url parts (_prepare_images).
+        app.chat_format = NEMOTRON
         with (
             mock.patch.object(images, "decode_data_url", return_value=b"v"),
             mock.patch.object(app.images, "describe_video", return_value=(video, None)),
@@ -2200,7 +2208,7 @@ class ImageRequestTest(HarnessTestCase):
             [part["type"] for part in rendered[-1]["content"]], ["text", "image_url"]
         )
         request = runtime.requests[0].frame
-        self.assertEqual(request.prompt_tokens, (101, *([50] * 64), 102))
+        self.assertEqual(request.prompt_tokens, array("I", (101, *([50] * 64), 102)))
         (span,) = request.image_spans
         self.assertEqual((span.offset, span.tokens), (1, 64))
 

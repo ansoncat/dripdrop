@@ -21,6 +21,7 @@
 #include "QwenHybridLayout.hpp"
 #include "QwenTarget.hpp"
 #include "QwenTargetFiles.hpp"
+#include "metal/abi/Mamba2.h"
 #include "metal/abi/RoPE.h"
 #include "ops/Linear.hpp"
 #include "metal/abi/ExecutionGeometry.h"
@@ -79,10 +80,13 @@ struct NemotronHLayout final : QwenHybridLayout {
   static constexpr ops::VisionTower visionTower = ops::VisionTower::Radio;
 
   // Its Mamba-2 state, whose cached states hold it as it runs: StateCodec's
-  // codes are GDN layers'.
+  // codes are GDN layers'. Its cells' tapes are Mamba-2's (mamba2Shape: x B C
+  // of the convolution, B and x, decay and dt).
   [[nodiscard]] constexpr GdnStateLayout gdnStateLayout() const noexcept {
     GdnStateLayout layout = QwenHybridLayout::gdnStateLayout();
     layout.cachedCodes = false;
+    const uint32_t inner = gdnValueHeads * recurrentHeadDimension, groupStates = gdnKeyHeads * gdnHeadDimension;
+    layout.mamba2TapeLayerBytes = mamba2_tape_layer_bytes(inner + 2 * groupStates, groupStates + inner, gdnValueHeads);
     return layout;
   }
 
@@ -96,9 +100,6 @@ struct NemotronHLayout final : QwenHybridLayout {
   uint32_t moeLatentSize = 1024;
   uint32_t sharedIntermediateSize = 5376;
   float routedScale = 5.0F;
-  // The RMS norms' epsilon (the Qwen families' SPLASH_RMS_EPSILON is 1e-6),
-  // the double the norm kernels compile.
-  double rmsEpsilon = SPLASH_RMS_EPSILON_E5;
 
   constexpr NemotronHLayout()
       : QwenHybridLayout{{.nativeContextTokens = 262'144,
@@ -124,6 +125,9 @@ struct NemotronHLayout final : QwenHybridLayout {
                           .rotaryTheta = 10'000'000.0F,
                           // Every attention layer.
                           .unrotatedLayers = 0xFF,
+                          // Its RMS norms' epsilon, 1e-5 (the Qwen families' is 1e-6).
+                          .rmsEpsilon = SPLASH_RMS_EPSILON_E5,
+                          .draftRmsEpsilon = SPLASH_RMS_EPSILON,
                           // <SPECIAL_990>, the LiLiCorr draft's mask token.
                           .maskToken = 990,
                           // <|im_end|>, </s>.
@@ -134,7 +138,9 @@ struct NemotronHLayout final : QwenHybridLayout {
                           .expertIntermediateSize = 2560,
                           .attentionMask = boltMask('A'),
                           .recurrentMask = boltMask('M'),
-                          .recurrentHeadDimension = 64},
+                          .recurrentHeadDimension = 64,
+                          // Its layers hold none of the Qwen projections a LoRA adapter updates.
+                          .loraAdapters = false},
                          "Nemotron-3.5-Bolt"} {}
   // A family of the architecture.
   constexpr explicit NemotronHLayout(const QwenHybridLayout &family) : QwenHybridLayout(family) {}
@@ -183,6 +189,8 @@ inline constexpr NemotronHLayout kNemotronSuperLayout{[] {
   family.expertsPerToken = 22;
   family.expertIntermediateSize = 2688;
   family.family = "Nemotron-3.5-Super";
+  // Its LiLiCorr draft's norms are of its target's 1e-5.
+  family.draftRmsEpsilon = 0.0;
   return family;
 }()};
 static_assert(!NemotronHLayout::boltTables(kNemotronSuperLayout) && kNemotronSuperLayout.moeBlockShape().valid());

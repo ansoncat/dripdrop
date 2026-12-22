@@ -16,7 +16,7 @@
 #include "metal/abi/GDN.h"
 #include "metal/abi/Mamba2.h"
 #include "metal/abi/VerifyTree.h"
-#include "ops/LaneBindings.hpp"
+#include "ops/LaneTable.hpp"
 #include "ops/Mamba2.hpp"
 
 #include <array>
@@ -230,9 +230,13 @@ struct Fixture {
 
   void runPaths(const uint32_t pendingSlots[], const uint32_t stepSlots[], const uint32_t pendingPaths[],
                 const std::vector<SplashTreeRow> &treeRows) {
-    std::array<ops::GdnTapeLane, kLanes> tapes{};
-    for (uint32_t l = 0; l < kLanes; ++l)
-      tapes[l] = {slot(pendingSlots[l]), slot(stepSlots[l]), pendingPaths[l]};
+    // Each lane's tapes are views of the tape's slots, a step of both layers
+    // each, as a lane's cells hold them.
+    std::vector<MetalBuffer> pendingTapes, stepTapes;
+    for (uint32_t l = 0; l < kLanes; ++l) {
+      pendingTapes.push_back(backend.view(tape, slot(pendingSlots[l]), kLayers * kTapeBytes));
+      stepTapes.push_back(backend.view(tape, slot(stepSlots[l]), kLayers * kTapeBytes));
+    }
     const MetalBuffer laneRows = test::sharedBuffer(backend, kLanes * sizeof(SplashLaneRows));
     std::memcpy(laneRows.contents(), this->laneRows.data(), sizeof(this->laneRows));
     uint32_t rows = 0;
@@ -240,10 +244,12 @@ struct Fixture {
     rows = std::max(rows, kLanes);
     const MetalBuffer tree = test::sharedBuffer(backend, uint64_t{rows} * sizeof(SplashTreeRow));
     std::memcpy(tree.contents(), treeRows.data(), std::min<size_t>(treeRows.size(), rows) * sizeof(SplashTreeRow));
-    const auto currentLanes = ops::laneBindings(current), nextLanes = ops::laneBindings(next);
     CommandGraph graph;
-    ops::Mamba2::addDecode(graph, packed, mamba2Weights(), currentLanes, nextLanes, tape, tapes, laneRows, tree,
-                           rows, y, kShape, kLayer, kStrides);
+    ops::Mamba2::addDecode(graph, packed, mamba2Weights(),
+                           ops::laneTable({std::span<const MetalBuffer>(current), std::span<const MetalBuffer>(next),
+                                           pendingTapes, stepTapes}),
+                           std::span<const uint32_t>(pendingPaths, kLanes), laneRows, tree, rows, y, kShape, kLayer,
+                           kStrides);
     ops::Mamba2::addGroupNorm(graph, y, norm, hidden, kEpsilon, kShape, kLanes * kRows);
     (void)backend.submitCommandAsync(graph.dispatches()).wait();
   }

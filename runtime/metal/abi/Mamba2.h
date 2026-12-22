@@ -36,6 +36,17 @@ inline constexpr uint64_t mamba2_tape_layer_bytes(uint32_t conv_dim, uint32_t bx
 // A prefill run's rows (ops::Mamba2::addPrefillRun). Its prepared inputs are
 // each row's B then C rows (each group's) and the heads' decay
 // exp(softplus(dt) A) and softplus(dt), mamba2_prefill_input_width fp32 a row.
+// A prefill step's tape (ops::Mamba2::addPrefillStep): the pending rows'
+// offset and path, and this step's offset, in one tape buffer.
+struct Mamba2StepParams {
+  uint32_t pending_path;
+  uint32_t padding;
+  uint64_t pending_tape;
+  uint64_t step_tape;
+};
+
+static_assert(sizeof(Mamba2StepParams) == 24, "Mamba-2 step parameters are the same size on both sides");
+
 struct Mamba2PrefillParams {
   uint32_t rows;
 };

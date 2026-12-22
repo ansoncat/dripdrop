@@ -306,7 +306,7 @@ std::optional<ProtocolIssue> imageSpansIssue(const RequestFrame &request,
   if (request.imageSpans.size() > limits.maxImageSpans)
     return requestIssue(IssueCode::LimitExceeded, request.requestId, "image span count exceeds its limit");
   if (auto error = imageSpansValidationError(request.imageSpans, request.promptTokens.size(), 0,
-                                             limits.imagePatchPixels))
+                                             limits.imagePatchPixels, limits.videoPool))
     return requestIssue(IssueCode::InvalidCount, request.requestId, std::string(*error));
   for (const ImageSpan &span : request.imageSpans)
     if (span.pixelBytes(limits.imagePatchPixels) > limits.maxFramePayloadBytes - kImagePixelsFixedBytes)
@@ -433,6 +433,12 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
       (!request.thinkingBudget || request.thinkingBudget->start.empty())) {
     return invalid(IssueCode::InvalidCount,
                    "only a thinking budget with a start can open thinking again");
+  }
+  // A header's recipient is the start's token before its close.
+  if ((request.flags & RequestThinkingHeader) &&
+      (!(request.flags & RequestThinkingReturns) || request.thinkingBudget->start.size() < 2)) {
+    return invalid(IssueCode::InvalidCount,
+                   "only thinking that opens again can open at a header of 2 tokens or more");
   }
   return std::nullopt;
 }
@@ -938,6 +944,12 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
     // Its pixels come as the engine asks for them (ImagePixelsFrame).
     span.pixelsOmitted = true;
   }
+  // This fork's spans carry their frames (above), not upstream's trailing
+  // words: a span of more than one frame is a video's group, which its tower
+  // pools (ProtocolLimits::videoPool; RADIO's by 1), and the validation
+  // refuses one it cannot take.
+  for (ImageSpan &span : request.imageSpans)
+    span.pool = span.frames > 1 ? limits.videoPool : 1;
   if (auto issue = imageSpansIssue(request, limits))
     return failure<ClientMessage>(std::move(*issue));
   // Each pruned video's text cuts, a word a tubelet in span order, then the
@@ -970,10 +982,9 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
   if (!reader.words(scoreCount, request.scoreTokens) ||
       !reader.words(thinkingEndCount, thinking.end) ||
       !reader.words(thinkingStartCount, thinking.start)) {
-    return failure<ClientMessage>(
-        requestIssue(IssueCode::InvalidPayloadLength, request.requestId,
-                     "score or thinking token payload does not match its "
-                     "counts"));
+    return failure<ClientMessage>(requestIssue(
+        IssueCode::InvalidPayloadLength, request.requestId,
+        "score or thinking token payload does not match its counts"));
   }
   if (thinking.tokens != kNoThinkingBudget)
     request.thinkingBudget = std::move(thinking);
@@ -1049,24 +1060,15 @@ ProtocolResult<ClientMessage> decodeImagePixels(std::vector<uint8_t> &&payload) 
   return success(ClientMessage{std::move(pixels)});
 }
 
-ProtocolResult<ClientMessage> decodeStatusRequest(const Frame &frame) {
+// Status and Release carry only a correlation id. Zero is valid.
+template <typename Request>
+ProtocolResult<ClientMessage> decodeControl(const Frame &frame, const char *name) {
   Reader reader(frame.payload);
-  StatusRequestFrame request;
+  Request request;
   if (!reader.u64(request.correlationId) || reader.remaining()) {
     return failure<ClientMessage>(
         makeIssue(FailureClass::ProtocolFatal, IssueCode::InvalidPayloadLength,
-                  0, "status request payload has an invalid length"));
-  }
-  return success(ClientMessage{request});
-}
-
-ProtocolResult<ClientMessage> decodeReleaseRequest(const Frame &frame) {
-  Reader reader(frame.payload);
-  ReleaseRequestFrame request;
-  if (!reader.u64(request.correlationId) || reader.remaining()) {
-    return failure<ClientMessage>(
-        makeIssue(FailureClass::ProtocolFatal, IssueCode::InvalidPayloadLength,
-                  0, "release request payload has an invalid length"));
+                  0, std::string(name) + " request payload has an invalid length"));
   }
   return success(ClientMessage{request});
 }
@@ -1241,9 +1243,9 @@ ProtocolResult<ClientMessage> decodeFrame(Frame &&frame,
     case FrameType::MaskResponse:
       return decodeMaskResponse(frame, limits);
     case FrameType::StatusRequest:
-      return decodeStatusRequest(frame);
+      return decodeControl<StatusRequestFrame>(frame, "status");
     case FrameType::ReleaseRequest:
-      return decodeReleaseRequest(frame);
+      return decodeControl<ReleaseRequestFrame>(frame, "release");
     case FrameType::Stop:
       return decodeRequestEnd<StopFrame>(frame);
     case FrameType::GpuShare:

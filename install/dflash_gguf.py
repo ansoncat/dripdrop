@@ -30,10 +30,10 @@ MASK_TOKEN_ID = 990
 VOCABULARY = 131072
 # The engine's draft context ring (ExecutionLimits::draftContextTokens): a
 # draft trained over a wider window (Super's 8192) sees the ring's positions.
-# Super's draft also states RMS epsilon 1e-5 and its own output head; it runs
-# with the kernels' 1e-6 and the target's head. Its head is the target's,
-# rounded to NVFP4 (correlation 0.995 over 256 sampled rows), and its norms'
-# mean squares are 8 or more, where the epsilons' rsqrt differs by under 1e-6.
+# A draft's RMS epsilon is its GGUF's (Bolt's 1e-6, Super's 1e-5, as their
+# releases' config.json state; before 1.9 Super's ran with the kernels' 1e-6).
+# Super's draft also states its own output head; it runs with the target's,
+# which its head is, rounded to NVFP4 (correlation 0.995 over 256 sampled rows).
 # ponytail: its window is 8192, and the ring holds 2048, a compile-time size
 # of every draft kernel; acceptance at 33K tokens (0.50) matches short prompts
 # (0.47-0.51), so a wider ring waits for a prompt where acceptance drops.
@@ -203,7 +203,7 @@ def config(header):
         "num_attention_heads": value("dflash.attention.head_count"),
         "num_hidden_layers": value("dflash.block_count"),
         "num_key_value_heads": KV_HEADS,
-        "rms_norm_eps": 1e-06,
+        "rms_norm_eps": gguf.real(header, "dflash.attention.layer_norm_rms_epsilon"),
         "rope_parameters": {
             "rope_theta": value("dflash.rope.freq_base"),
             "rope_type": "default",

@@ -125,7 +125,7 @@ class TokenizerContractTests(unittest.TestCase):
                     [1, 2] if text == _tag else [vocabulary[text]]
                 )
                 with self.assertRaisesRegex(
-                    generation_constraints.TokenizerContractError, "image tag"
+                    generation_constraints.TokenizerContractError, "image's tag"
                 ):
                     generation_constraints.check_capabilities(
                         tokenizer, chat_format, ready

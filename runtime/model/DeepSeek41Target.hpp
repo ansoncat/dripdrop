@@ -78,10 +78,10 @@ public:
 
   // The step scratch a target of `layout` keeps, whose prefill commands run
   // up to `prefillChunks` chunks and whose Engram rows stage rows of
-  // `tableRowBytes` bytes.
+  // `tableRowBytes` bytes, for `lanes` lanes (at most ExecutionLimits::forkFamilyLanes).
   [[nodiscard]] static QwenTargetScratchBytes scratchBytes(const DeepSeek41Layout &layout,
                                                            const ops::ManifoldHyperShape &mhc, uint32_t prefillChunks,
-                                                           uint64_t tableRowBytes);
+                                                           uint64_t tableRowBytes, uint32_t lanes);
 
 private:
   struct Scratch;

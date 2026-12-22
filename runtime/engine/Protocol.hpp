@@ -119,6 +119,9 @@ struct ProtocolLimits {
   uint32_t maxMaskWords = 1U << 20;
   uint32_t maxImageSpans = 1024; // server/protocol.py's MAX_IMAGE_SPANS; checked, sizes nothing
   uint32_t imagePatchPixels = ops::kImagePatchPixels; // the side of a grid's patch (ImageSpan)
+  // The pool of a span of two frames, a video's group (ImageSpan::pool), the
+  // served tower's (ModelCapabilities::videoPool); 0 refuses such spans.
+  uint32_t videoPool = 0;
 };
 
 [[nodiscard]] std::optional<ProtocolIssue>
@@ -149,11 +152,14 @@ validateLimits(const ProtocolLimits &limits);
 // low and high halves, u32 frames, tubelets and text tokens: ImageSpan's
 // fields), each pruned video's text cuts (a u32 per tubelet, in span order:
 // videoCuts), the score tokens, the thinking end tokens and the thinking start
-// tokens. The cuts are the fork's: its version is upstream's 20 and one, so
-// an upstream peer's frames are refused. A request carries no pixels: the engine asks for the pixels of the
+// tokens. The frames and cuts are the fork's: its version is upstream's 20 and
+// one, so an upstream peer's frames are refused, and it takes none of
+// upstream's trailing frame counts (each span holds its frames; a span's
+// pool is its tower's).
+// A request carries no pixels: the engine asks for the pixels of the
 // images its start encodes (PixelsRequestEvent), which the client sends one
-// image a frame (ImagePixelsFrame; a pruned video's, its tubelets' pixels and
-// then its cuts: ImageSpan).
+// image a frame (ImagePixelsFrame, a video group's two frames in one; a
+// pruned video's, its tubelets' pixels and then its cuts: ImageSpan).
 inline constexpr uint64_t kRequestFixedBytes = 122;
 inline constexpr uint32_t kNoThinkingBudget = 0xFFFFFFFFU;
 // A thinking budget's end holds 1 to kMaximumThinkingEndTokens tokens, and
@@ -161,11 +167,18 @@ inline constexpr uint32_t kNoThinkingBudget = 0xFFFFFFFFU;
 // kMaximumThinkingStartTokens.
 inline constexpr uint32_t kMaximumThinkingEndTokens = 64;
 inline constexpr uint32_t kMaximumThinkingStartTokens = 8;
+// A spent header budget's rows exclude its recipient after the header's
+// tokens before it, the start less its recipient and close: the most a start
+// holds fits the sampling kernel's context (SPLASH_EXCLUSION_CONTEXT_TOKENS,
+// ops::SamplingPolicy::excludedAfter), or a request would throw as it ran.
+static_assert(kMaximumThinkingStartTokens - 2 <= SPLASH_EXCLUSION_CONTEXT_TOKENS);
 
 // The request flags word holds the RequestFlag bits and this one, which asks
-// for PromptProgressEvents while the prompt prefills.
+// for PromptProgressEvents while the prompt prefills. Upstream's bit 5, which
+// ends a request with its spans' frame counts, is refused: this fork's spans
+// hold theirs. Bit 4 is left to the RequestFlag bits.
 inline constexpr uint32_t kReturnProgressFlag = 1U << 1;
-static_assert(!(kReturnProgressFlag & kRequestFlagBits));
+static_assert(!((kReturnProgressFlag | (1U << 5)) & kRequestFlagBits));
 
 struct RequestFrame {
   uint64_t requestId = 0;
@@ -298,8 +311,8 @@ struct GpuShareFrame {
 };
 
 // The prepared uint8 RGB pixels of the image of a request's span, its grid's
-// patches of imagePatchPixels a side (ImageSpan::pixelBytes), which the engine
-// asked for (PixelsRequestEvent).
+// patches of imagePatchPixels a side (ImageSpan::pixelBytes), each of its
+// frames' back to back, which the engine asked for (PixelsRequestEvent).
 struct ImagePixelsFrame {
   uint64_t requestId = 0;
   uint32_t span = 0;

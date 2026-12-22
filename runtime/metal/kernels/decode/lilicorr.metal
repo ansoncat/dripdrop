@@ -27,16 +27,16 @@ inline float group_sum(float value, threadgroup float *scratch, uint threads, ui
 }
 
 // One group per proposal row: the logsumexp of the lane's draft logits row
-// that drafts it, row position + 1 of its query rows.
+// that drafts it, its row of the logits (lane * Positions + position: the
+// draft's head computes no anchor row, DFlashDraft::addHead).
 kernel void lilicorr_lse(device const float *logits [[buffer(0)]], device float *lse [[buffer(1)]],
                          constant uint *shape [[buffer(2)]], uint row [[threadgroup_position_in_grid]],
                          uint thread_index [[thread_index_in_threadgroup]],
                          uint threads [[threads_per_threadgroup]], uint lane [[thread_index_in_simdgroup]],
                          uint simd_group [[simdgroup_index_in_threadgroup]]) {
-  constexpr uint Positions = SPLASH_DRAFT_PROPOSAL_TOKENS;
   const uint vocabulary = shape[0];
   device const float *values =
-      logits + (ulong(row / Positions) * SPLASH_DRAFT_QUERY_ROWS + row % Positions + 1) * shape[1];
+      logits + ulong(row) * shape[1];
   threadgroup float scratch[32];
   float maximum = -INFINITY;
   for (uint i = thread_index; i < vocabulary; i += threads) maximum = max(maximum, values[i]);
@@ -54,7 +54,7 @@ kernel void lilicorr_lse(device const float *logits [[buffer(0)]], device float 
 
 // x = token + pass + features (each with its bias) + slot and rank
 // embeddings; a lane's pass row is its draft's final hidden row of the
-// node's position, row position + 1 of its query rows.
+// node's position, row lane * SPLASH_DRAFT_PROPOSAL_TOKENS + position.
 kernel void lilicorr_embed_sum(device const bfloat *token [[buffer(0)]], device const bfloat *token_bias [[buffer(1)]],
                                device const bfloat *pass [[buffer(2)]], device const bfloat *pass_bias [[buffer(3)]],
                                device const bfloat *feature [[buffer(4)]],
@@ -65,7 +65,7 @@ kernel void lilicorr_embed_sum(device const bfloat *token [[buffer(0)]], device 
   const uint lane = node / kNodes, position = node % kNodes / kRanks, candidate = node % kRanks;
   const ulong i = ulong(node) * kWidth + d;
   x[i] = float(token[i]) + float(token_bias[d]) +
-         float(pass[(ulong(lane) * SPLASH_DRAFT_QUERY_ROWS + position + 1) * kWidth + d]) + float(pass_bias[d]) +
+         float(pass[(ulong(lane) * SPLASH_DRAFT_PROPOSAL_TOKENS + position) * kWidth + d]) + float(pass_bias[d]) +
          float(feature[i]) + float(feature_bias[d]) + float(slot[position * kWidth + d]) +
          float(rank[candidate * kWidth + d]);
 }

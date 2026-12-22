@@ -1,6 +1,6 @@
 #include "metal/abi/KernelABI.h"
 #include "metal/kernels/common/gdn_primitives.h"
-#include "metal/kernels/common/lane_bindings.h"
+#include "metal/kernels/common/lane_table.h"
 
 // Mamba-2 (Nemotron-H's mixer, ops/Mamba2.hpp), after llama.cpp's
 // build_mamba2_layer and the CPU ssm_scan: a packed row of the in projection
@@ -259,20 +259,20 @@ inline void mamba2_decode_scan(device const float *state_in, device float *state
 
 // One lane's step of one layer from its state (the convolution's carried rows
 // and the recurrent state) to the state before its own rows; the pending rows
-// come from the tape at `pending_tape` along `pending_path`, the step's rows
-// go to `step_tape`.
+// come from the layer's tape at `pending_base` along `pending_path`, the
+// step's rows go to its tape at `step_base`.
 template <uint Groups, uint Heads, uint P, uint N, uint ConvDim, uint PackedWidth, uint ZOffset, uint XbcOffset,
           uint DtOffset>
 inline void mamba2_decode_step(device const bfloat *packed, device const float *conv_weights,
                                device const float *conv_bias, device const bfloat *conv_state_in,
                                device bfloat *conv_state_out, device const float *state_in, device float *state_out,
-                               device uchar *tape, ulong pending_offset, ulong step_offset, uint pending_path,
+                               device uchar *pending_base, device uchar *step_base, uint pending_path,
                                device const SplashTreeRow *tree, uint rows, device const float *a,
                                device const float *dt_bias, device const float *d, device float *y, uint head,
                                uint lane, uint simd_group, threadgroup Mamba2DecodeShared<P, N> &shared) {
   const uint pending = uint(popcount(pending_path));
-  const Mamba2Tape pending_tape = mamba2_tape<Groups, Heads, P, N, ConvDim>(tape, pending_offset);
-  const Mamba2Tape step_tape = mamba2_tape<Groups, Heads, P, N, ConvDim>(tape, step_offset);
+  const Mamba2Tape pending_tape = mamba2_tape<Groups, Heads, P, N, ConvDim>(pending_base, 0);
+  const Mamba2Tape step_tape = mamba2_tape<Groups, Heads, P, N, ConvDim>(step_base, 0);
   const GdnConvHistory history =
       gdn_conv_history(conv_state_in, pending_tape.inputs, ConvDim, ConvDim, pending, pending_path);
 
@@ -288,23 +288,21 @@ inline void mamba2_decode_step(device const bfloat *packed, device const float *
         state_in, state_out, shared, pending_tape, pending_path, rows, packed, d, y, head, lane, simd_group);
 }
 
-// Grid {heads, lanes}.
+// Grid {heads, lanes}. `lanes` holds each lane's cells before and after the
+// step, then their tapes (ops::Mamba2::addDecode), as the GDN kernels' do.
 template <uint Groups, uint Heads, uint P, uint N, uint ConvDim, uint PackedWidth, uint ZOffset, uint XbcOffset,
           uint DtOffset>
-inline void mamba2_decode_batch_phase(
-    device const bfloat *packed, device const float *conv_weights, device const float *conv_bias,
-    device const uchar *current0, device const uchar *current1, device const uchar *current2,
-    device const uchar *current3, device const uchar *current4, device const uchar *current5,
-    device const uchar *current6, device const uchar *current7, device uchar *next0, device uchar *next1,
-    device uchar *next2, device uchar *next3, device uchar *next4, device uchar *next5, device uchar *next6,
-    device uchar *next7, device uchar *tape, device const float *a, device const float *dt_bias,
-    device const float *d, device float *y, device const SplashLaneRows *lane_rows,
-    device const SplashTreeRow *tree, constant GDNDecodeBatchParams &params, uint2 group, uint lane, uint simd_group,
-    threadgroup Mamba2DecodeShared<P, N> &shared) {
+inline void mamba2_decode_batch_phase(device const bfloat *packed, device const float *conv_weights,
+                                      device const float *conv_bias, device const float *a,
+                                      device const float *dt_bias, device const float *d, device float *y,
+                                      device const SplashLaneRows *lane_rows, device const SplashTreeRow *tree,
+                                      constant GDNDecodeBatchParams &params, constant ulong *lanes, uint2 group,
+                                      uint lane, uint simd_group, threadgroup Mamba2DecodeShared<P, N> &shared) {
   const uint batch = group.y;
   const SplashLaneRows rows = lane_rows[batch];
-  device const uchar *current = SPLASH_LANE_BINDING(batch, current0, current1, current2, current3, current4, current5, current6, current7);
-  device uchar *next = SPLASH_LANE_BINDING(batch, next0, next1, next2, next3, next4, next5, next6, next7);
+  device const uchar *current = splash_lane_buffer<const uchar>(lanes, batch, 4, 0);
+  device uchar *next = splash_lane_buffer<uchar>(lanes, batch, 4, 1);
+  const ulong tape = ulong(params.layer) * mamba2_tape_layer_bytes(ConvDim, Groups * N + Heads * P, Heads);
   mamba2_decode_step<Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, DtOffset>(
       packed + ulong(rows.first) * PackedWidth, conv_weights, conv_bias,
       reinterpret_cast<device const bfloat *>(current + ulong(params.layer) * params.conv_layer_bytes),
@@ -313,34 +311,24 @@ inline void mamba2_decode_batch_phase(
                                              ulong(params.layer) * params.recurrent_layer_bytes),
       reinterpret_cast<device float *>(next + params.convolution_state_bytes +
                                        ulong(params.layer) * params.recurrent_layer_bytes),
-      tape, params.pending_tape[batch], params.step_tape[batch], params.pending_path[batch], tree + rows.first,
-      min(rows.rows, uint(SPLASH_TARGET_VERIFY_ROWS)), a, dt_bias, d, y + ulong(rows.first) * Heads * P, group.x,
-      lane, simd_group, shared);
+      splash_lane_buffer<uchar>(lanes, batch, 4, 2) + tape, splash_lane_buffer<uchar>(lanes, batch, 4, 3) + tape,
+      params.pending_path[batch], tree + rows.first, min(rows.rows, uint(SPLASH_TARGET_VERIFY_ROWS)), a, dt_bias, d,
+      y + ulong(rows.first) * Heads * P, group.x, lane, simd_group, shared);
 }
 
 #define MAMBA2_DECODE_KERNEL(Name, Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, DtOffset)   \
   kernel void Name(device const bfloat *packed [[buffer(0)]], device const float *conv_weights [[buffer(1)]],  \
-                   device const float *conv_bias [[buffer(2)]], device const uchar *current0 [[buffer(3)]],    \
-                   device const uchar *current1 [[buffer(4)]], device const uchar *current2 [[buffer(5)]],     \
-                   device const uchar *current3 [[buffer(6)]], device const uchar *current4 [[buffer(7)]],     \
-                   device const uchar *current5 [[buffer(8)]], device const uchar *current6 [[buffer(9)]],     \
-                   device const uchar *current7 [[buffer(10)]], device uchar *next0 [[buffer(11)]],            \
-                   device uchar *next1 [[buffer(12)]], device uchar *next2 [[buffer(13)]],                     \
-                   device uchar *next3 [[buffer(14)]], device uchar *next4 [[buffer(15)]],                     \
-                   device uchar *next5 [[buffer(16)]], device uchar *next6 [[buffer(17)]],                     \
-                   device uchar *next7 [[buffer(18)]], device uchar *tape [[buffer(19)]],                      \
-                   device const float *a [[buffer(20)]], device const float *dt_bias [[buffer(21)]],           \
-                   device const float *d [[buffer(22)]], device float *y [[buffer(23)]],                       \
-                   device const SplashLaneRows *lane_rows [[buffer(24)]],                                      \
-                   device const SplashTreeRow *tree [[buffer(25)]],                                            \
-                   constant GDNDecodeBatchParams &params [[buffer(26)]],                                       \
+                   device const float *conv_bias [[buffer(2)]], device const float *a [[buffer(3)]],           \
+                   device const float *dt_bias [[buffer(4)]], device const float *d [[buffer(5)]],             \
+                   device float *y [[buffer(6)]], device const SplashLaneRows *lane_rows [[buffer(7)]],        \
+                   device const SplashTreeRow *tree [[buffer(8)]],                                             \
+                   constant GDNDecodeBatchParams &params [[buffer(9)]], constant ulong *lanes [[buffer(10)]], \
                    uint2 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],      \
                    uint simd_group [[simdgroup_index_in_threadgroup]]) {                                       \
     threadgroup Mamba2DecodeShared<P, N> shared;                                                               \
     mamba2_decode_batch_phase<Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, DtOffset>(        \
-        packed, conv_weights, conv_bias, current0, current1, current2, current3, current4, current5, current6,   \
-        current7, next0, next1, next2, next3, next4, next5, next6, next7,                                     \
-        tape, a, dt_bias, d, y, lane_rows, tree, params, group, lane, simd_group, shared);                    \
+        packed, conv_weights, conv_bias, a, dt_bias, d, y, lane_rows, tree, params, lanes, group, lane,          \
+        simd_group, shared);                                                                                   \
   }
 
 // The compiled geometries (ops/Mamba2.cpp, kCompiledMamba2), named for their
@@ -350,8 +338,8 @@ MAMBA2_DECODE_KERNEL(verify_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 81
 #undef MAMBA2_DECODE_KERNEL
 
 // A prefill's step of up to eight rows of one sequence's layer, its states in
-// their own buffers (a cell's layer views): lane 0 of the parameters names
-// the tapes and pending rows; their layer and strides are unused. Grid {heads}.
+// their own buffers (a cell's layer views), its pending rows and this step's
+// at their offsets of one tape (Mamba2StepParams). Grid {heads}.
 #define MAMBA2_PREFILL_KERNEL(Name, Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, DtOffset)  \
   kernel void Name(device const bfloat *packed [[buffer(0)]], device const float *conv_weights [[buffer(1)]],  \
                    device const float *conv_bias [[buffer(2)]], device const bfloat *conv_state_in [[buffer(3)]], \
@@ -359,13 +347,13 @@ MAMBA2_DECODE_KERNEL(verify_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 81
                    device float *state_out [[buffer(6)]], device uchar *tape [[buffer(7)]],                    \
                    device const float *a [[buffer(8)]], device const float *dt_bias [[buffer(9)]],             \
                    device const float *d [[buffer(10)]], device float *y [[buffer(11)]],                       \
-                   constant GDNDecodeBatchParams &params [[buffer(12)]],                                       \
+                   constant Mamba2StepParams &params [[buffer(12)]],                                           \
                    uint2 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],      \
                    uint simd_group [[simdgroup_index_in_threadgroup]]) {                                       \
     threadgroup Mamba2DecodeShared<P, N> shared;                                                               \
     mamba2_decode_step<Groups, Heads, P, N, ConvDim, PackedWidth, ZOffset, XbcOffset, DtOffset>(               \
-        packed, conv_weights, conv_bias, conv_state_in, conv_state_out, state_in, state_out, tape,             \
-        params.pending_tape[0], params.step_tape[0], params.pending_path[0], nullptr,                          \
+        packed, conv_weights, conv_bias, conv_state_in, conv_state_out, state_in, state_out,                   \
+        tape + params.pending_tape, tape + params.step_tape, params.pending_path, nullptr,                     \
         SPLASH_TARGET_VERIFY_ROWS, a, dt_bias, d, y, group.x, lane, simd_group, shared);                       \
   }
 MAMBA2_PREFILL_KERNEL(prefill_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 8192, 18432)

@@ -17,6 +17,7 @@
 #include "model/Qwen3_8.hpp"
 #include "ops/Vision.hpp"
 
+#include <array>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -138,6 +139,16 @@ void run(metal::MetalBackend &backend, const ops::VisionLayout &layout, bool rad
   requireAffineExtent(&VisionWeights::mergerUpProjection, intermediate, merged, "vision merger up projection");
   requireAffineExtent(&VisionWeights::mergerDownProjection, layout.outputHiddenSize, intermediate,
                       "vision merger down projection");
+  // Every encoder's scratch (ops::ScratchArena): a positive multiple of four
+  // patches, and sizes whose pages do not overflow.
+  for (const uint32_t patches : {0U, 6U})
+    test::rejects([&] { const ops::Vision vision(backend, model, patches); },
+                  "vision scratch must cover a positive multiple of four patches",
+                  "an encoder of " + std::to_string(patches) + " patches was accepted");
+  for (const auto sizes : {std::array<uint64_t, 2>{uint64_t{1} << 63, uint64_t{1} << 63},
+                           std::array<uint64_t, 2>{~uint64_t{0} - 1, 0}})
+    test::rejects([&] { static_cast<void>(ops::ScratchArena::bytes(sizes)); }, "vision scratch byte count overflows",
+                  "an overflowing scratch was sized");
   for (const uint32_t depth : {layout.depth - 1, layout.depth + 1}) {
     VisionWeights changed = model;
     changed.blocks.resize(depth, model.blocks.back());
@@ -281,7 +292,8 @@ int main(int argc, char **argv) {
     pruning(backend, 7, true);
     // A tower the kernels do not compile.
     radio.heads = 20;
-    test::rejects([&] { static_cast<void>(ops::Vision::scratchBytes(radio, 4)); }, "no vision kernels for the tower",
+    test::rejects([&] { static_cast<void>(ops::Vision::scratchBytes(radio, 4)); },
+                  "vision kernels are specialized for the Qwen3.5 27-block tower",
                   "an uncompiled tower was accepted");
     std::cout << "vision_metal_test: PASS\n";
     return 0;

@@ -47,7 +47,7 @@ from server.chat_templates import (
 )
 from server.dialects import scoring
 from server.errors import APIError
-from server.serve_options import REASONING_EFFORTS
+from server.serve_options import DEFAULT_CONCURRENT_REQUESTS, REASONING_EFFORTS
 from server.tokenization import PromptTokenizer, unquoted
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/chat_templates"
@@ -695,7 +695,7 @@ class DeepSeekTokenizerContractTests(unittest.TestCase):
         )
         self.assertIs(DEEPSEEK.call_syntax, DEEPSEEK_DSML)
         self.assertTrue(DEEPSEEK.reasoning_switch)
-        self.assertFalse(DEEPSEEK.calls_end_reasoning)
+        self.assertFalse(DEEPSEEK.calls_in_reasoning)
         # The image placeholder its template writes and refuses in text.
         self.assertEqual(DEEPSEEK.refused_placeholder, "<｜deepseek_image｜>")
         self.assertIn(f'set IMG = "{DEEPSEEK_IMAGE}"', TEMPLATE)
@@ -1185,7 +1185,8 @@ class DeepSeekPromptTests(unittest.TestCase):
                 with self.subTest(body=index, effort=effort):
                     text, tokens = prompt(frontend, request)
                     self.assertEqual(
-                        tokens, tokenizer(text, add_special_tokens=False)["input_ids"]
+                        list(tokens),
+                        tokenizer(text, add_special_tokens=False)["input_ids"],
                     )
 
     def test_a_judgment_of_text_quoting_the_image_placeholder_is_scored(self):
@@ -1304,14 +1305,17 @@ class DeepSeekPromptTests(unittest.TestCase):
         )
         backend.post_processor = processors.ByteLevel(trim_offsets=False)
         cache = PromptTokenizer(
-            tokenizer, DEEPSEEK.message_boundary, fixtures.NATIVE_CONTEXT
+            tokenizer,
+            DEEPSEEK.message_boundary,
+            fixtures.NATIVE_CONTEXT,
+            DEFAULT_CONCURRENT_REQUESTS,
         )
         self.assertTrue(cache.enabled)
         first = "<｜User｜>" + "Paris 12345 " * 400 + "<｜Assistant｜></think>"
         later = first + "Sunny.<｜end▁of▁sentence｜><｜User｜>Rome?<｜Assistant｜>"
         for text in (first, later):
             self.assertEqual(
-                cache.encode(text),
+                list(cache.encode(text)),
                 tokenizer(text, add_special_tokens=False)["input_ids"],
             )
         self.assertEqual(cache.stats()["hits"], 1)

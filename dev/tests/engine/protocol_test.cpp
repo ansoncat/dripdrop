@@ -30,6 +30,7 @@ using splash::ImageSpan;
 using splash::kNoMaskParent;
 using splash::RequestIgnoreEndOfSequence;
 using splash::RequestStrictThinking;
+using splash::RequestThinkingHeader;
 using splash::RequestThinkingReturns;
 using splash::SamplingParameters;
 using splash::ThinkingBudget;
@@ -52,6 +53,22 @@ void check(bool condition, std::string_view expression, std::string_view test,
   check(static_cast<bool>(expression), #expression, testName, __LINE__)
 
 const ProtocolLimits kLimits{};
+// The fork's Nemotron-H RADIO tower: 16-pixel patches, its tubelets of two
+// frames pooled by 1 (ops::kRadioVisionLayout).
+const ProtocolLimits kRadioVideoLimits = [] {
+  ProtocolLimits limits;
+  limits.imagePatchPixels = 16;
+  limits.videoPool = 1;
+  return limits;
+}();
+// A server whose tower takes video: Muse Glimmer's 14-pixel patches and its
+// groups' 2x2 pool.
+const ProtocolLimits kVideoLimits = [] {
+  ProtocolLimits limits;
+  limits.imagePatchPixels = 14;
+  limits.videoPool = 2;
+  return limits;
+}();
 
 // Payload offsets of the request's fixed fields, each the previous field's
 // offset plus that field's size.
@@ -153,8 +170,8 @@ ProtocolResult<ClientMessage> decodeClient(const std::vector<uint8_t> &wire,
   return decodeFrame(singleFrame(wire, limits), limits);
 }
 
-template <typename T> T roundTrip(const T &message) {
-  auto decoded = decodeClient(peer::serialize(message), kLimits);
+template <typename T> T roundTrip(const T &message, const ProtocolLimits &limits = kLimits) {
+  auto decoded = decodeClient(peer::serialize(message), limits);
   if (!decoded)
     throw std::runtime_error(decoded.issue->describe());
   return std::get<T>(std::move(*decoded.value));
@@ -255,6 +272,28 @@ RequestFrame exampleProgressRequest() {
   return request;
 }
 
+// An image, then a video's two groups of two frames, 4x8 patches pooled into
+// two tokens each, as test_protocol_python.py's; each span holds its frames.
+RequestFrame exampleVideoRequest() {
+  RequestFrame request = exampleRequest();
+  request.promptTokens = {7, 3, 9, 4, 4, 8, 4, 4, 6};
+  ImageSpan image = exampleSpan(1, 0x1111222233334444ULL, 0x5555666677778888ULL);
+  ImageSpan first{3, 2, 4, 8, 0x0102030405060708ULL, 0x1112131415161718ULL};
+  first.frames = 2;
+  first.pool = 2;
+  first.pixelsOmitted = true;
+  ImageSpan second = first;
+  second.offset = 6;
+  second.digestLo = 0x2122232425262728ULL;
+  request.imageSpans = {image, first, second};
+  return request;
+}
+
+// The messages decoded with a video tower's limits.
+const ProtocolLimits &limitsOf(std::string_view name) {
+  return name == "request_video" ? kVideoLimits : name == "request_image_and_video" ? kRadioVideoLimits : kLimits;
+}
+
 const std::vector<std::pair<std::string, ClientMessage>> &clientMessages() {
   static const std::vector<std::pair<std::string, ClientMessage>> messages{
       {"request", exampleRequest()},
@@ -264,6 +303,7 @@ const std::vector<std::pair<std::string, ClientMessage>> &clientMessages() {
       {"request_score", exampleScoreRequest()},
       {"request_ignore_eos", exampleIgnoreEosRequest()},
       {"request_progress", exampleProgressRequest()},
+      {"request_video", exampleVideoRequest()},
       {"cancel", CancelFrame{91}},
       // Mask row 1 forces two tokens after its path, row 2 one.
       {"mask_response",
@@ -395,7 +435,7 @@ void testGoldenVectors(const char *path) {
     const auto found = golden.find(name);
     const auto decoded = found == golden.end()
                              ? ProtocolResult<ClientMessage>{}
-                             : decodeClient(found->second, kLimits);
+                             : decodeClient(found->second, limitsOf(name));
     check(decoded && *decoded.value == expected, name, test, __LINE__);
   }
   for (const auto &[name, expected] : engineEvents()) {
@@ -415,6 +455,12 @@ void testRequestRoundTrip() {
   CHECK(test, roundTrip(withImage) == withImage);
   RequestFrame progress = exampleProgressRequest();
   CHECK(test, roundTrip(progress) == progress);
+  RequestFrame video = exampleVideoRequest();
+  CHECK(test, roundTrip(video, kVideoLimits) == video);
+  for (uint64_t id : {uint64_t{0}, uint64_t{1} << 32, std::numeric_limits<uint64_t>::max()}) {
+    CHECK(test, roundTrip(StatusRequestFrame{id}) == StatusRequestFrame{id});
+    CHECK(test, roundTrip(ReleaseRequestFrame{id}) == ReleaseRequestFrame{id});
+  }
 }
 
 // A request's error carries its id, so the stream survives it.
@@ -449,17 +495,17 @@ RequestFrame examplePrunedVideoRequest(std::vector<uint32_t> cuts) {
 void testPrunedVideoCuts() {
   constexpr std::string_view test = "pruned video cuts";
   const RequestFrame video = examplePrunedVideoRequest({0, 4});
-  CHECK(test, roundTrip(video) == video);
+  CHECK(test, roundTrip(video, kRadioVideoLimits) == video);
   CHECK(test, video.imageSpans[0].cutsDigest != examplePrunedVideoRequest({0, 3}).imageSpans[0].cutsDigest);
-  expectRequestIssue(test, examplePrunedVideoRequest({4, 0}), IssueCode::InvalidCount);
-  expectRequestIssue(test, examplePrunedVideoRequest({0, 5}), IssueCode::InvalidCount);
+  expectRequestIssue(test, examplePrunedVideoRequest({4, 0}), IssueCode::InvalidCount, kRadioVideoLimits);
+  expectRequestIssue(test, examplePrunedVideoRequest({0, 5}), IssueCode::InvalidCount, kRadioVideoLimits);
   // Too few or too many cuts break the payload's length, before the words
   // after them are read as cuts.
-  expectRequestIssue(test, examplePrunedVideoRequest({0}), IssueCode::InvalidPayloadLength);
-  expectRequestIssue(test, examplePrunedVideoRequest({0, 2, 4}), IssueCode::InvalidPayloadLength);
+  expectRequestIssue(test, examplePrunedVideoRequest({0}), IssueCode::InvalidPayloadLength, kRadioVideoLimits);
+  expectRequestIssue(test, examplePrunedVideoRequest({0, 2, 4}), IssueCode::InvalidPayloadLength, kRadioVideoLimits);
   // A span whose pixels outgrow a frame fails before its cuts are read: its
   // misordered cuts are not what it reports.
-  ProtocolLimits small = kLimits;
+  ProtocolLimits small = kRadioVideoLimits;
   small.maxFramePayloadBytes = 4096;
   expectRequestIssue(test, examplePrunedVideoRequest({4, 0}), IssueCode::LimitExceeded, small);
 }
@@ -474,6 +520,47 @@ void expectEventIssue(std::string_view test, const EngineEvent &invalid,
           serialized.issue->failureClass == FailureClass::EngineUnhealthy);
     CHECK(test, serialized.issue->code == code);
   }
+}
+
+// A span of two frames is a video's group, which only a tower that pools
+// them takes, pooled by its pool: its tokens a sixteenth of its patches, its
+// sides multiples of four; the frame counts are a word a span, after the
+// thinking tokens, with the flag alone; one frame needs none.
+void testVideoSpans() {
+  constexpr std::string_view test = "video spans";
+  const RequestFrame video = exampleVideoRequest();
+  CHECK(test, video.imageSpans[1].pixelBytes(14) == 2 * 4 * 14 * 8 * 14 * 3);
+  expectRequestIssue(test, video, IssueCode::InvalidCount, kLimits);
+  auto withGroup = [&](auto change) {
+    RequestFrame result = video;
+    change(result.imageSpans[1]);
+    return result;
+  };
+  expectRequestIssue(test, withGroup([](ImageSpan &span) { span.frames = 3; }), IssueCode::InvalidCount,
+                     kVideoLimits);
+  expectRequestIssue(test, withGroup([](ImageSpan &span) { span.tokens = 8; }), IssueCode::InvalidCount,
+                     kVideoLimits);
+  expectRequestIssue(test, withGroup([](ImageSpan &span) { span.gridWidth = 6; }), IssueCode::InvalidCount,
+                     kVideoLimits);
+  // This fork's spans carry their frames: upstream's flag of trailing frame
+  // counts (bit 5) is refused.
+  RequestFrame flagged = video;
+  flagged.flags = 1U << 5;
+  expectRequestIssue(test, flagged, IssueCode::InvalidEnumValue, kVideoLimits);
+  // A group's grid is pooled by any side its tower gives (the protocol holds
+  // it to the tower's), never by none; an image's never. A grid of no sides
+  // is never valid, under a pool of none or one whose unit, 2 * pool, wraps
+  // to 0.
+  CHECK(test, (splash::ops::ImageGrid{12, 12, 0, 0, 2, 3}.valid()) &&
+                  !(splash::ops::ImageGrid{0, 0, 0, 0, 2, 0}.valid()) &&
+                  !(splash::ops::ImageGrid{0, 0, 0, 0, 2, 1U << 31}.valid()) &&
+                  !(splash::ops::ImageGrid{4, 4, 0, 0, 2, 0}.valid()) &&
+                  !(splash::ops::ImageGrid{4, 4, 0, 0, 1, 2}.valid()) &&
+                  !(splash::ops::ImageGrid{4, 4, 0, 0, 3, 2}.valid()));
+  // A request of an image alone is the same.
+  RequestFrame image = video;
+  image.imageSpans.resize(1);
+  CHECK(test, roundTrip(image, kVideoLimits) == image);
 }
 
 void testScoreRequestAndDoneLogits() {
@@ -602,7 +689,7 @@ void testClientAndEventStreams() {
   CHECK(test, frames.size() == clientMessages().size());
   for (size_t index = 0;
        index < std::min(frames.size(), clientMessages().size()); ++index) {
-    auto decoded = decodeFrame(std::move(frames[index]), kLimits);
+    auto decoded = decodeFrame(std::move(frames[index]), limitsOf(clientMessages()[index].first));
     CHECK(test, decoded && *decoded.value == clientMessages()[index].second);
   }
 
@@ -1066,7 +1153,8 @@ void testSamplingBlock() {
 // The flags word follows the generation prompt count. Any request can ask
 // for its prompt's progress, unconstrained generation can ignore
 // end-of-sequence; an undefined bit, or that flag on a constrained or score
-// request, is the request's own error.
+// request, is the request's own error. Thinking that opens again at a header
+// needs to open again and a start of 2 tokens or more.
 void testRequestFlags() {
   constexpr std::string_view test = "request flags";
   RequestFrame request = exampleIgnoreEosRequest();
@@ -1085,7 +1173,11 @@ void testRequestFlags() {
   RequestFrame returns = request;
   returns.flags = RequestThinkingReturns;
   CHECK(test, roundTrip(returns) == returns);
-  for (const uint32_t flags : {1U << 4, 1U << 31, 0xffffffffU}) {
+  // ... at a header, whose recipient is the start's token before its last.
+  RequestFrame header = request;
+  header.flags = RequestThinkingReturns | RequestThinkingHeader;
+  CHECK(test, roundTrip(header) == header);
+  for (const uint32_t flags : {1U << 6, 1U << 31, 0xffffffffU}) {
     RequestFrame undefined = request;
     undefined.flags = flags;
     expectRequestIssue(test, undefined, IssueCode::InvalidEnumValue);
@@ -1104,6 +1196,13 @@ void testRequestFlags() {
   expectRequestIssue(test, returns, IssueCode::InvalidCount);
   returns.thinkingBudget.reset();
   expectRequestIssue(test, returns, IssueCode::InvalidCount);
+  RequestFrame alone = header;
+  alone.flags = RequestThinkingHeader;
+  expectRequestIssue(test, alone, IssueCode::InvalidCount);
+  header.thinkingBudget->start.pop_back();
+  expectRequestIssue(test, header, IssueCode::InvalidCount);
+  header.thinkingBudget.reset();
+  expectRequestIssue(test, header, IssueCode::InvalidCount);
 }
 
 // A thinking budget's tokens, end and start token counts and alsoEnds follow
@@ -1447,6 +1546,7 @@ int main(int argc, char **argv) {
     testGoldenVectors(argv[1]);
     testRequestRoundTrip();
     testPrunedVideoCuts();
+    testVideoSpans();
     testScoreRequestAndDoneLogits();
     testClientAndEventStreams();
     testOneByteIncrementalParsing();

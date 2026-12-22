@@ -69,8 +69,8 @@ struct LiLiCorrWeights final {
   [[nodiscard]] std::vector<const Projection *> projections() const;
 };
 
-// The selector's scratch for a batch of up to SPLASH_MAXIMUM_BATCH_WIDTH
-// lanes (LiLiCorr::scratchBytes); its projections' inputs and outputs hold
+// The selector's scratch for a batch of up to the server's lanes
+// (LiLiCorr::scratchBytes); its projections' inputs and outputs hold
 // their tiles' rows.
 struct LiLiCorrScratch final {
   metal::MetalBuffer lse, ids, features, featureDown, embedded, token, pass, x, normalized, wide, attention,
@@ -90,19 +90,21 @@ struct LiLiCorrInputs final {
 class LiLiCorr final {
 public:
   // The bytes of each of LiLiCorrScratch's buffers but linear, in order, for
-  // a draft of `hidden` width.
-  [[nodiscard]] static std::vector<uint64_t> scratchBytes(uint32_t hidden);
-  // The most rows a selector's projection runs: a full batch's nodes or
-  // pass rows.
-  [[nodiscard]] static uint32_t maximumRows() noexcept;
+  // a draft of `hidden` width and a batch of up to `lanes` lanes.
+  [[nodiscard]] static std::vector<uint64_t> scratchBytes(uint32_t hidden, uint32_t lanes);
+  // The most rows a selector's projection runs: the batch's nodes or pass
+  // rows.
+  [[nodiscard]] static uint32_t maximumRows(uint32_t lanes);
+  // The most lanes a selector runs at once (its nodes in one linear pass).
+  [[nodiscard]] static uint32_t maximumLanes() noexcept;
 
   // Each lane's proposals: DraftSelector's candidates, the selector's edge
   // tables in their place in buffers.partialValues, then DraftSelector's
   // trees over them.
   static void add(metal::CommandGraph &graph, const Linear &linear, const DraftSelector &selector,
                   const DraftSelectorBuffers &buffers, const LiLiCorrWeights &weights,
-                  const LiLiCorrScratch &scratch, const LiLiCorrInputs &inputs, DraftVocabulary vocabulary,
-                  std::span<const DraftTreeLane> lanes, uint32_t hidden, uint32_t stride, uint32_t shards);
+                  const LiLiCorrScratch &scratch, const LiLiCorrInputs &inputs, const DraftLogits &logits,
+                  std::span<const DraftTreeLane> lanes, uint32_t hidden, uint32_t shards);
   // Copies row `row` of `rows` (or with `counts`, row counts[0] - 1) of
   // `hidden` bf16 values into row `anchorRow` of `anchor`: a lane's anchor
   // context row.

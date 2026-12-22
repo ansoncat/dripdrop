@@ -116,6 +116,8 @@ CONCRETE_MODEL_HEADERS = (
     "model/Inkling2LoopSteps.hpp",
     "model/Inkling2LoopTarget.hpp",
     "model/ModelFactory.hpp",
+    "model/MuseGlimmer.hpp",
+    "model/MuseGlimmerTarget.hpp",
     "model/Qwen3_6Moe.hpp",
     "model/Qwen3_8.hpp",
     "model/Qwen4Exp.hpp",
@@ -233,21 +235,21 @@ NOTE_ALLOWANCE: dict[str, int] = {
 }
 # runtime/engine's production lines, which go down unless the owner raises
 # them; why each raise was made is in the git log of this line.
-# The DripDrop fork adds 60 on upstream's budget (36,500 on 1.8.2): Nemotron
-# (44) and DeepSeek-V4.1 (8: a table that only streams,
-# StreamedPart::streamsOnly; a CED prefill's planned checkpoints left out; a
-# draftless target's verify rows reported) as on 1.7.8, 7 that name a CED
-# prefill's persistent cache apart (RuntimeCacheIdentity), and 1 for the
-# request layout's note, which names both the video span's fields and the
-# thinking start tokens; and 7 on 1.8.2 that check a pruned video's cuts as
-# its pixels arrive (Engine::providePixels), not in its request, and 3 that
+# The DripDrop fork adds 104 on upstream's budget (37,316 on 1.9.1; 36,604
+# against 1.8.2's 36,500): Nemotron (44) and DeepSeek-V4.1 (8: a table that
+# only streams, StreamedPart::streamsOnly; a CED prefill's planned checkpoints
+# left out; a draftless target's verify rows reported) as on 1.7.8, 7 that
+# name a CED prefill's persistent cache apart (RuntimeCacheIdentity), and 1
+# for the request layout's note, which names both the video span's fields and
+# the thinking start tokens; and 7 on 1.8.2 that check a pruned video's cuts
+# as its pixels arrive (Engine::providePixels), not in its request, and 3 that
 # hold each span's pixels to one frame (Protocol.cpp); and 26 that read a
 # pruned video's cuts from its request (RequestFrame::videoCuts), its
 # payload's length checked first, so that its cache identity holds them; and
 # 6 that check the request's image spans as they are read, before those cuts
 # their tubelets count (imageSpansIssue); and 2 that price a start's images
 # with its prompt (Engine::imagesFit), which keys a pruned video by its text.
-ENGINE_LINE_BUDGET = 36_604
+ENGINE_LINE_BUDGET = 37_420
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(

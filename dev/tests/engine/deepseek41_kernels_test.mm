@@ -322,7 +322,7 @@ void routerTest(MetalBackend &backend, uint32_t rows) {
   MetalBuffer weights = scratch(backend, uint64_t{rows} * routes * sizeof(float));
   CommandGraph graph;
   ops::MoE::addRoutes(graph, inputBuffer, ops::QuantizedSegment::floats(experts, hidden, routerBuffer), {}, biasBuffer,
-                      scores, selected, weights, rows, shape, ops::FloatTile::Simdgroup);
+                      scores, selected, weights, rows, shape, ops::FloatPlan{});
   run(backend, graph);
   const std::vector<uint32_t> gotSelected = download<uint32_t>(selected, size_t(rows) * routes);
   const std::vector<float> gotWeights = download<float>(weights, size_t(rows) * routes);

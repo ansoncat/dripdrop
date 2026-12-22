@@ -35,7 +35,7 @@ class SsdReaders;
 class VisionLoader;
 
 using TargetWeights = std::variant<Qwen3_8Weights, Qwen3_6MoeWeights, Qwen4ExpWeights, FlintWeights, Inkling2LoopWeights,
-                                   NemotronHWeights, DeepSeek41Weights>;
+                                   MuseGlimmerWeights, NemotronHWeights, DeepSeek41Weights>;
 
 // How a model loads beside its descriptor: with streamedTableBytes, the rows
 // of a table the target's GGUF holds (model/ModelSizing.hpp) stream from its
@@ -55,6 +55,7 @@ struct ModelLoadOptions final {
   uint64_t streamedTableBytes = 0;
   TableFileCache tableFileCache = TableFileCache::Auto;
   uint64_t expertMemoryBytes = 0;
+  bool expertFileCache = false;
   uint64_t expertFloorBytes = 0;
   double expertFloorShare = kExpertFloorShare;
   std::shared_ptr<SsdReaders> readers;
@@ -206,7 +207,7 @@ loadModel(metal::MetalBackend &backend,
 // bytes on `readers`, as its whole image may exceed that buffer (Flash-Next's
 // 27,466 MiB). Its 16-bit projections plan as `weights` says. With
 // `operators`, a draft that keeps scratch of its own (DSpark's) reads its
-// images so too, and the geometry holds that scratch
+// images so too, and the geometry holds that scratch of each lane count
 // (QwenTargetGeometry::draftScratchBytes).
 [[nodiscard]] QwenTargetGeometry plannedTargetGeometry(metal::MetalBackend &backend,
                                                        const std::filesystem::path &root,
@@ -221,7 +222,7 @@ loadModel(metal::MetalBackend &backend,
 // one. The stores are planned beside it, as the loaded model's plan holds it.
 [[nodiscard]] uint64_t plannedSelectorBytes(metal::MetalBackend &backend, const std::filesystem::path &root,
                                             const ModelDescriptor &descriptor,
-                                            const ops::ExecutionPlans &operators);
+                                            const ops::ExecutionPlans &operators, uint32_t lanes);
 
 // The FFN layers of a target whose every layer's FFN is dense (denseFfn),
 // which the prefill FFN's Neural Engine split (ops::AneFfn) may take; none

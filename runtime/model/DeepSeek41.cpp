@@ -241,7 +241,7 @@ DeepSeek41Weights loadDeepSeek41Weights(metal::MetalBackend &backend, DeepSeek41
   if (!gguf) throw WeightStoreError(std::string(layout.family) + " loads from a GGUF only");
   const uint64_t allocationBaseline = backend.memoryStats().allocatedBytes;
   const MoeExperts experts = openMoeExperts(backend, files, layout);
-  const BlockTargetFormat format;
+  const BlockTargetFormat format{.rmsEpsilon = layout.rmsEpsilon};
   GgufTargetLoader &loader = gguf->get();
   DeepSeek41Weights result;
   result.layout = layout;

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 
 namespace splash::test {
@@ -60,6 +61,13 @@ struct AttentionGeometry final {
   return row;
 }
 
+// An attention row as a device of `cores` GPU cores has it
+// (KernelCalibration::of), by which its decode steps of several lanes plan.
+[[nodiscard]] constexpr ops::AttentionCalibration onCores(ops::AttentionCalibration row, uint32_t cores) noexcept {
+  row.cores = cores;
+  return row;
+}
+
 // The history splits of each tile of a sequence of `rows` rows after
 // `history` tokens (ops::PagedAttention's rule, written out): one tile, a
 // split per 16 pages it reads, between 32 and 128; more tiles, a whole split
@@ -87,9 +95,9 @@ template <class Family> [[nodiscard]] AttentionGeometry attentionGeometry(const 
 }
 // Each family's full attention of 256-wide heads, the paged and sparse
 // attention tests' (q8_flash_attention_metal_test, paged_attention_plan_test).
-// Flint's heads of 128, with its sinks, windows and NoPE, run in
-// attention_variants_metal_test (its kGeometry) against an fp64 reference of
-// their own.
+// Flint's heads of 128, with its sinks, windows and NoPE, and Muse Glimmer's,
+// with their gates, run in attention_variants_metal_test (its kGeometry)
+// against an fp64 reference of their own.
 [[nodiscard]] inline std::vector<AttentionGeometry> familyAttentionGeometries() {
   std::vector<AttentionGeometry> geometries;
   model::forEachFamily([&](const auto &family) {
@@ -138,7 +146,11 @@ template <class Runs> [[nodiscard]] std::vector<bool> normsOfFamilies(Runs runs)
 // layers attend through the shared attention.
 [[nodiscard]] inline std::vector<bool> familyNorms(const AttentionGeometry &geometry) {
   return normsOfFamilies(
-      [&](const auto &family) { return family.relativeAttention().empty() && attentionGeometry(family) == geometry; });
+      [&](const auto &family) {
+        // The fork's Nemotron-H shares Muse Glimmer's heads but has no q/k norms.
+        if constexpr (std::is_same_v<std::decay_t<decltype(family)>, model::NemotronHLayout>) return false;
+        else return family.relativeAttention().empty() && attentionGeometry(family) == geometry;
+      });
 }
 
 } // namespace splash::test

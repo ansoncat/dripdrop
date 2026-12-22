@@ -92,7 +92,7 @@ DSparkWeights loadDSparkWeights(metal::MetalBackend &backend, WeightImages &imag
                             }};
   GgufTargetLoader loader(backend, images, {path}, plan, {}, {}, gguf::Float16Weights::Published, "draft/");
   const MoeExperts experts = openMoeExperts(backend, QwenTargetFiles{std::ref(loader)}, layers);
-  const BlockTargetFormat format;
+  const BlockTargetFormat format{.rmsEpsilon = layers.rmsEpsilon};
   DSparkWeights result;
   result.layout = layout;
   result.expertSlots = experts.resident;

@@ -249,6 +249,14 @@ class RequestFlag(IntFlag):
     # in or with. Only a request whose thinking budget has a start can carry
     # it.
     THINKING_RETURNS = 1 << 3
+    # The model's opening of its thinking is a message's header, which names
+    # the message's recipient in its token before the last (ChatFormat's
+    # think_header_ids): a block opens where the request's tokens come to
+    # end with the whole start, and once the budget has run out, the model
+    # never writes that recipient after the start's tokens before it. Only a
+    # request that carries THINKING_RETURNS and whose start holds 2 tokens or
+    # more can carry it.
+    THINKING_HEADER = 1 << 4
 
 
 # A request with any other bit set is a request error.
@@ -258,6 +266,7 @@ _REQUEST_FLAG_BITS = int(
     | RequestFlag.SKIP_CONTROL_VECTOR
     | RequestFlag.STRICT_THINKING
     | RequestFlag.THINKING_RETURNS
+    | RequestFlag.THINKING_HEADER
 )
 
 
@@ -300,6 +309,13 @@ class ImageSpan:
     keeps; its pixels are the tubelets', then a u32 per tubelet, how many of
     those text tokens precede its rows (runtime/model/Model.hpp ImageSpan),
     which the engine checks as they come.
+
+    A span of two frames is a video's temporal group (a RADIO tubelet), whose
+    tower embeds each patch across both and pools its grid pool x pool before
+    the merge (RADIO's pool is 1): its pixels are both frames back to back,
+    each the grid's, its tokens those of the pooled grid, and its digest that
+    of both frames. The frame count is in the span (this fork's wire format,
+    not upstream's trailing words); pool, like patch, is the served tower's.
     """
 
     offset: int
@@ -317,6 +333,7 @@ class ImageSpan:
     # A pruned video's text cuts, one per tubelet, which its pixels repeat
     # after its tubelets'; the request carries them after its spans.
     cuts: tuple = ()
+    pool: int = 1
 
     @property
     def pixel_bytes(self) -> int:
@@ -343,7 +360,11 @@ class ThinkingBudget:
     start where the prompt ends with that token, and the budget ends with the
     block, as its output opens no other (RequestFlag.THINKING_RETURNS), or
     counts the thinking of every block the output opens together; once it
-    has run out, the model opens no other block."""
+    has run out, the model opens no other block. Where the start is a
+    message's header (RequestFlag.THINKING_HEADER), a block opens where the
+    request's tokens, its prompt's then its output's, end with all of it, and
+    once the budget has run out, the model writes the header's recipient, its
+    token before the last, after none of the header's tokens before it."""
 
     tokens: int
     end: tuple[int, ...]
@@ -362,7 +383,10 @@ class RequestFrame:
     absolute_deadline_unix_micros: int
     remaining_deadline_micros: int
     logical_max_output_tokens: int
-    prompt_tokens: tuple[int, ...]
+    # Its uint32 words ("I"), the form the server keeps a prompt in from its
+    # tokenization on, which the frame copies as they are: a prompt runs to a
+    # million tokens.
+    prompt_tokens: array.array
     sampling: SamplingParameters
     seed: int
     constraint: ConstraintMode
@@ -829,14 +853,6 @@ def _words(values: object, label: str) -> array.array:
     """A tuple of uint32 words as an array, laid out as the frame carries them."""
     if type(values) is not tuple:
         raise ValueError(f"{label} must be a tuple of uint32 values")
-    # Prompts run to a million words, so accept the common valid case in C:
-    # the array refuses an int outside uint32. Anything else falls through to
-    # the per-word check for its exact error.
-    if set(map(type, values)) == {int}:
-        try:
-            return array.array("I", values)
-        except OverflowError:
-            pass
     return array.array("I", (_u32(value, f"{label} element") for value in values))
 
 
@@ -929,15 +945,23 @@ def _image_spans_check(request: RequestFrame, prompt_tokens: int) -> None:
             raise ValueError("image span frames must be 1 or 2")
         content_height = _u32(span.content_height, "image content height")
         content_width = _u32(span.content_width, "image content width")
+        frames, pool = _u32(span.frames, "image span frames"), span.pool
+        # A RADIO tubelet is a group of two frames its tower pools by 1.
+        if frames not in (1, 2) or (frames == 1 and pool != 1) or pool not in (1, 2):
+            raise ValueError("image span holds frames the model's tower does not take")
+        unit = 2 * pool
         if (
-            grid_height < 2
-            or grid_width < 2
-            or grid_height % 2
-            or grid_width % 2
+            grid_height < unit
+            or grid_width < unit
+            or grid_height % unit
+            or grid_width % unit
             or grid_height * grid_width > MAX_IMAGE_PATCHES
         ):
-            raise ValueError("image grid must be even-sided and within the patch limit")
-        rows = (grid_height // 2) * (grid_width // 2)
+            raise ValueError(
+                "image grid must span whole merged tokens a side and stay within "
+                "the patch limit"
+            )
+        rows = (grid_height // unit) * (grid_width // unit)
         tubelets = _u32(span.tubelets, "image span tubelets")
         text_tokens = _u32(span.text_tokens, "image span text tokens")
         if type(span.cuts) is not tuple:
@@ -974,9 +998,9 @@ def _image_spans_check(request: RequestFrame, prompt_tokens: int) -> None:
 
 def _validated_request(
     request: RequestFrame,
-) -> tuple[array.array, array.array, tuple, array.array]:
+) -> tuple[array.array, array.array, tuple, array.array, array.array]:
     """The request's prompt and score words as uint32 arrays, its float32
-    sampling block and its thinking end words, each checked once; raises a
+    sampling block and its thinking end and start words, checked once; raises a
     ProtocolError with the first rule the request breaks."""
     try:
         request_id = _u64(request.request_id, "request id")
@@ -1006,7 +1030,9 @@ def _validated_request(
         _fail_request(IssueCode.INVALID_DEADLINE, str(error), request_id)
     try:
         output_tokens = _u32(request.logical_max_output_tokens, "logical max output")
-        prompt = _words(request.prompt_tokens, "prompt tokens")
+        prompt = request.prompt_tokens
+        if type(prompt) is not array.array or prompt.typecode != "I":
+            raise ValueError("prompt tokens must be an array of uint32 values")
         scores = _words(request.score_tokens, "score tokens")
         if scores:
             if output_tokens:
@@ -1131,6 +1157,15 @@ def _validated_request(
             "only a thinking budget with a start can open thinking again",
             request_id,
         )
+    # A header's recipient is the start's token before its close.
+    if flags & RequestFlag.THINKING_HEADER and (
+        not flags & RequestFlag.THINKING_RETURNS or len(start) < 2
+    ):
+        _fail_request(
+            IssueCode.INVALID_COUNT,
+            "only thinking that opens again can open at a header of 2 tokens or more",
+            request_id,
+        )
     try:
         _u64(request.seed, "seed")
         _integer(request.cache_salt, 0, (1 << 128) - 1, "cache salt")
@@ -1160,10 +1195,11 @@ def _request_frame(request: RequestFrame) -> bytearray:
     """The whole request frame, header included, in one buffer that each part
     is copied into once: a prompt runs to a million tokens."""
     prompt, scores, sampling, end, start = _validated_request(request)
+    spans = request.image_spans
     prompt_offset = FRAME_HEADER_BYTES + _REQUEST.size
     spans_offset = prompt_offset + 4 * len(prompt)
-    cuts = array.array("I", [cut for span in request.image_spans for cut in span.cuts])
-    cuts_offset = spans_offset + _IMAGE_SPAN.size * len(request.image_spans)
+    cuts = array.array("I", [cut for span in spans for cut in span.cuts])
+    cuts_offset = spans_offset + _IMAGE_SPAN.size * len(spans)
     scores_offset = cuts_offset + 4 * len(cuts)
     end_offset = scores_offset + 4 * len(scores)
     start_offset = end_offset + 4 * len(end)
@@ -1186,7 +1222,7 @@ def _request_frame(request: RequestFrame) -> bytearray:
         request.seed,
         len(request.score_tokens),
         request.generation_prompt_tokens,
-        request.flags,
+        int(request.flags),
         request.cache_salt & 0xFFFFFFFFFFFFFFFF,
         request.cache_salt >> 64,
         *(

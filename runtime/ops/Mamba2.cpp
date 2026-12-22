@@ -3,7 +3,6 @@
 #include "metal/abi/Mamba2.h"
 #include "metal/abi/VerifyTree.h"
 #include "ops/BufferExtent.hpp"
-#include "ops/LaneBindings.hpp"
 
 #include <algorithm>
 #include <array>
@@ -55,12 +54,11 @@ uint64_t mamba2TapeLayerBytes(const Mamba2Shape &shape) {
 }
 
 void Mamba2::addDecode(metal::CommandGraph &graph, metal::MetalBuffer packed, const Mamba2Weights &weights,
-                       std::span<const metal::MetalBuffer> currentStates,
-                       std::span<const metal::MetalBuffer> nextStates, metal::MetalBuffer tape,
-                       std::span<const GdnTapeLane> tapeLanes, metal::MetalBuffer laneRows, metal::MetalBuffer tree,
+                       const LaneTable &states, std::span<const uint32_t> pendingPaths,
+                       metal::MetalBuffer laneRows, metal::MetalBuffer tree,
                        uint32_t rows, metal::MetalBuffer y, Mamba2Shape shape, uint32_t layer, GdnStateStrides state) {
   const std::string_view suffix = suffixOf(shape);
-  const auto lanes = uint32_t(tapeLanes.size());
+  const auto lanes = uint32_t(pendingPaths.size());
   if (!lanes || lanes > SPLASH_MAXIMUM_BATCH_WIDTH) throw std::invalid_argument("invalid Mamba-2 decode batch width");
   if (!state.valid() || state.format != GdnStateFormat::Float32)
     throw std::invalid_argument("Mamba-2 keeps its state in fp32");
@@ -70,22 +68,30 @@ void Mamba2::addDecode(metal::CommandGraph &graph, metal::MetalBuffer packed, co
   requireBytes(y, uint64_t{rows} * shape.innerSize() * 4, "Mamba-2 gated rows");
   requireBytes(laneRows, uint64_t{lanes} * sizeof(SplashLaneRows), "Mamba-2 lane rows");
   requireBytes(tree, uint64_t{rows} * sizeof(SplashTreeRow), "Mamba-2 tree rows");
-  const uint64_t tapeBytes = mamba2TapeLayerBytes(shape);
   GDNDecodeBatchParams params{0, layer, state.convolutionLayerBytes, state.recurrentLayerBytes,
-                              state.convolutionStateBytes, {}, {}, {}};
+                              state.convolutionStateBytes, {}};
   for (uint32_t lane = 0; lane < lanes; ++lane) {
-    const GdnTapeLane &t = tapeLanes[lane];
-    if (t.pendingPath >> kRows) throw std::invalid_argument("invalid Mamba-2 pending path");
-    params.pending_tape[lane] = t.pendingSlot + layer * tapeBytes;
-    params.step_tape[lane] = t.stepSlot + layer * tapeBytes;
-    params.pending_path[lane] = t.pendingPath;
-    requireBytes(tape, std::max(params.pending_tape[lane], params.step_tape[lane]) + tapeBytes, "Mamba-2 tape");
+    if (pendingPaths[lane] >> kRows) throw std::invalid_argument("invalid Mamba-2 pending path");
+    params.pending_path[lane] = pendingPaths[lane];
   }
-  metal::BufferList bindings{std::move(packed), weights.convolution, weights.convolutionBias};
-  appendLaneBindings(bindings, currentStates, nextStates);
-  bindings.insert(bindings.end(), {std::move(tape), weights.a, weights.dtBias, weights.d, std::move(y),
-                                   std::move(laneRows), std::move(tree)});
-  graph.add("verify_mamba2" + std::string(suffix), std::move(bindings), params, {shape.heads, lanes, 1});
+  // Each lane's cells reach the end of layer `layer`'s state, and their tapes
+  // the end of its tape.
+  const uint64_t convolution = uint64_t{SPLASH_GDN_CONVOLUTION_TAPS - 1} * shape.convolutionDimension() * 2;
+  const uint64_t recurrent = uint64_t{shape.innerSize()} * shape.stateDimension * 4;
+  const uint64_t cellBytes = std::max(uint64_t{layer} * state.convolutionLayerBytes + convolution,
+                                      state.convolutionStateBytes + uint64_t{layer} * state.recurrentLayerBytes +
+                                          recurrent);
+  const uint64_t tapeBytes = (uint64_t{layer} + 1) * mamba2TapeLayerBytes(shape);
+  requireLaneTable(states, lanes,
+                   {{cellBytes, "Mamba-2 current state"},
+                    {cellBytes, "Mamba-2 next state"},
+                    {tapeBytes, "Mamba-2 pending tape"},
+                    {tapeBytes, "Mamba-2 step tape"}});
+  graph.add("verify_mamba2" + std::string(suffix),
+            {std::move(packed), weights.convolution, weights.convolutionBias, weights.a, weights.dtBias, weights.d,
+             std::move(y), std::move(laneRows), std::move(tree)},
+            params, {shape.heads, lanes, 1});
+  graph.addresses(states, true);
 }
 
 void Mamba2::addPrefillStep(metal::CommandGraph &graph, metal::MetalBuffer packed, const Mamba2Weights &weights,
@@ -104,10 +110,7 @@ void Mamba2::addPrefillStep(metal::CommandGraph &graph, metal::MetalBuffer packe
   requireBytes(states.recurrentOut, recurrent, "Mamba-2 recurrent state");
   const uint64_t tapeBytes = mamba2TapeLayerBytes(shape);
   requireBytes(tape, std::max(pendingTape, stepTape) + tapeBytes, "Mamba-2 tape");
-  GDNDecodeBatchParams params{};
-  params.pending_tape[0] = pendingTape;
-  params.step_tape[0] = stepTape;
-  params.pending_path[0] = (1u << pendingRows) - 1u;
+  const Mamba2StepParams params{(1u << pendingRows) - 1u, 0, pendingTape, stepTape};
   graph.add("prefill_mamba2" + std::string(suffix),
             {std::move(packed), weights.convolution, weights.convolutionBias, states.convolutionIn,
              states.recurrentIn, states.convolutionOut, states.recurrentOut, std::move(tape), weights.a,

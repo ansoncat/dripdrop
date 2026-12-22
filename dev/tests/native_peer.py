@@ -28,7 +28,7 @@ def request_frame(**overrides) -> wire.RequestFrame:
         absolute_deadline_unix_micros=1,
         remaining_deadline_micros=1,
         logical_max_output_tokens=1,
-        prompt_tokens=(1,),
+        prompt_tokens=array.array("I", (1,)),
         sampling=wire.SamplingParameters(),
         seed=0,
         constraint=wire.ConstraintMode.NONE,
@@ -182,7 +182,12 @@ def _words(payload: bytes, offset: int, count: int) -> tuple[int, ...]:
     return struct.unpack_from(f"<{count}I", payload, offset)
 
 
-def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
+# A span of two frames is a video's group, pooled 2x2 by the tower the peer
+# serves by default, Muse Glimmer's (a RADIO tubelet's pool is 1).
+_VIDEO_POOL = 2
+
+
+def _decode_request(payload: bytes, patch: int, video_pool: int) -> wire.RequestFrame:
     (
         request_id,
         priority,
@@ -206,7 +211,7 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
         thinking_start_count,
     ) = _REQUEST.unpack_from(payload)
     offset = _REQUEST.size
-    prompt = _words(payload, offset, prompt_count)
+    prompt = array.array("I", payload[offset : offset + 4 * prompt_count])
     offset += 4 * prompt_count
     spans = []
     for index in range(span_count):
@@ -253,6 +258,9 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
         offset + 4 * (score_count + thinking_end_count),
         thinking_start_count,
     )
+    # A span of two frames is a video's group, which the tower pools
+    # (video_pool); this fork's spans carry their frames.
+    spans = tuple(replace(span, pool=video_pool if span.frames > 1 else 1) for span in spans)
     return wire.RequestFrame(
         request_id,
         wire.RequestPriority(priority),
@@ -278,15 +286,16 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
 
 
 def decode_client_frame(
-    frame_type: int, payload: bytes, patch: int = 16
+    frame_type: int, payload: bytes, patch: int = 16, video_pool: int = _VIDEO_POOL
 ) -> wire.ClientMessage:
     """One client frame's message, read as the engine reads it but without
     checking the rules the server's encoder already enforced. patch is the
     side of an image's patch, the served tower's, which the engine knows and
-    the frame does not state: Qwen's 16 pixels, Inkling's 20."""
+    the frame does not state: Qwen's 16 pixels, Inkling's 20. video_pool, the
+    pool of a video's group, is the served tower's too (Glimmer's 2, RADIO's 1)."""
     match frame_type:
         case wire.FrameType.REQUEST:
-            return _decode_request(payload, patch)
+            return _decode_request(payload, patch, video_pool)
         case wire.FrameType.CANCEL:
             return wire.CancelFrame(*_ID.unpack(payload))
         case wire.FrameType.MASK_RESPONSE:
@@ -320,10 +329,11 @@ def decode_client_frame(
 class ClientFrameReader:
     """Splits the server's byte stream into client frames."""
 
-    def __init__(self, patch: int = 16):
+    def __init__(self, patch: int = 16, video_pool: int = _VIDEO_POOL):
         self._buffer = bytearray()
-        # The served tower's patch side (decode_client_frame).
+        # The served tower's patch side and video pool (decode_client_frame).
         self._patch = patch
+        self._video_pool = video_pool
 
     def feed(self, data) -> list[tuple[wire.ClientMessage, bytes]]:
         """Each complete frame in what has arrived so far, as its message and
@@ -344,7 +354,10 @@ class ClientFrameReader:
             frames.append(
                 (
                     decode_client_frame(
-                        frame_type, raw[wire.FRAME_HEADER_BYTES :], self._patch
+                        frame_type,
+                        raw[wire.FRAME_HEADER_BYTES :],
+                        self._patch,
+                        self._video_pool,
                     ),
                     raw,
                 )

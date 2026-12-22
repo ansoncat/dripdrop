@@ -16,10 +16,9 @@ namespace {
 // `experts` (openMoeExperts).
 NemotronHLayerWeights readLayer(WeightFile &file, const NemotronHLayout &layout, uint32_t index,
                                 const MoeExperts &experts, uint32_t block) {
-  const auto f32 = [&](uint32_t width, std::string_view label) { return readNorm(file, width, true, label).buffer; };
+  const auto f32 = [&](uint32_t width, std::string_view label) { return readNorm(file, width, true, label, layout.rmsEpsilon).buffer; };
   NemotronHLayerWeights layer;
-  layer.norm = readNorm(file, layout.hiddenSize, true, "block-norm");
-  layer.norm.epsilon = layout.rmsEpsilon;
+  layer.norm = readNorm(file, layout.hiddenSize, true, "block-norm", layout.rmsEpsilon);
   switch (NemotronHLayout::block(index)) {
   case NemotronBlock::Mamba: {
     NemotronMambaWeights m;
@@ -111,8 +110,7 @@ NemotronHWeights loadNemotronHWeights(metal::MetalBackend &backend, const Nemotr
   }
   {
     WeightFile file = gguf.head();
-    result.finalNorm = readNorm(file, layout.hiddenSize, true, "final-norm");
-    result.finalNorm.epsilon = layout.rmsEpsilon;
+    result.finalNorm = readNorm(file, layout.hiddenSize, true, "final-norm", layout.rmsEpsilon);
     result.logitsProjection = readBlockProjection(file, layout.vocabularySize, layout.hiddenSize, "logits");
     result.logitsProjection.destination = ops::FloatOutput::Float32;
     file.finish();

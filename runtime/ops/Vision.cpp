@@ -6,6 +6,7 @@
 #include "ops/BufferExtent.hpp"
 #include "ops/DenseAttention.hpp"
 #include "ops/InklingVision.hpp"
+#include "ops/MuseGlimmerVision.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
 namespace splash::ops {
 namespace {
@@ -128,18 +130,27 @@ std::array<uint64_t, 12> scratchLayout(const VisionLayout &layout, uint32_t maxi
 // Qwen3.5's 27 blocks on the shared dense operators, or RADIO on the Nemotron
 // fork's own kernels. Only the language-space projection width varies with
 // the text model, and whether RADIO has its final norm.
+// The arena's tensors: each Scratch's, then RADIO's zero bias.
+std::vector<uint64_t> arenaSizes(const VisionLayout &layout, uint32_t maximumPatches, bool radio) {
+  const auto layoutSizes = scratchLayout(layout, maximumPatches, radio);
+  std::vector<uint64_t> sizes(layoutSizes.begin(), layoutSizes.end());
+  if (radio) sizes.push_back(zeroBiasBytes(layout));
+  return sizes;
+}
+
+// Whether the layout is RADIO's; throws unless the kernels compile its tower:
+// Qwen3.5's 27 blocks on the shared dense operators, or RADIO on the Nemotron
+// fork's own kernels. Only the language-space projection width varies with
+// the text model (kernelsTake), and whether RADIO has its final norm.
 bool requireLayout(const VisionLayout &layout) {
-  VisionLayout tower = layout;
-  tower.outputHiddenSize = 0;
-  tower.finalNorm = false;
-  if (isRadioVision(tower)) {
-    if (!layout.outputHiddenSize || layout.outputHiddenSize % kMergerColumnTile)
-      throw std::invalid_argument("no vision kernels for the tower");
+  if (layout.tower == VisionTower::Radio && kernelsTake(layout)) {
+    if (layout.outputHiddenSize % kMergerColumnTile) throw std::invalid_argument("no vision kernels for the tower");
     return true;
   }
-  tower.outputHiddenSize = kTower.outputHiddenSize;
-  if (tower != kTower || !layout.outputHiddenSize || layout.finalNorm)
-    throw std::invalid_argument("no vision kernels for the tower");
+  if (layout.tower != VisionTower::Qwen || !kernelsTake(layout)) {
+    throw std::invalid_argument(
+        "vision kernels are specialized for the Qwen3.5 27-block tower");
+  }
   return false;
 }
 
@@ -225,9 +236,38 @@ void requireWeights(const VisionWeights &model, bool radio) {
 
 } // namespace
 
+void requireEncoderPatches(uint32_t maximumPatches) {
+  if (!maximumPatches || maximumPatches % 4)
+    throw std::invalid_argument("vision scratch must cover a positive multiple of four patches");
+}
+
+uint64_t ScratchArena::bytes(std::span<const uint64_t> sizes) {
+  uint64_t total = 0;
+  for (const uint64_t size : sizes) {
+    // A size within a page of 2^64 would round up past it, to 0.
+    if (size > std::numeric_limits<uint64_t>::max() - (kHostPageBytes - 1))
+      throw std::overflow_error("vision scratch byte count overflows");
+    const uint64_t aligned = alignUp(size);
+    if (aligned > std::numeric_limits<uint64_t>::max() - total)
+      throw std::overflow_error("vision scratch byte count overflows");
+    total += aligned;
+  }
+  return total;
+}
+
+ScratchArena::ScratchArena(metal::MetalBackend &backend, std::span<const uint64_t> sizes)
+    : arena_(backend.allocateBuffer(bytes(sizes), metal::BufferStorage::Shared, "vision-scratch")) {
+  uint64_t cursor = 0;
+  for (const uint64_t size : sizes) {
+    views_.push_back(backend.view(arena_, cursor, size));
+    cursor += alignUp(size);
+  }
+}
+
 // Whole pages, each tower's the sum of its tensors' (alignUp), so the arena
 // Metal allocates is as large (arenaBytes).
 uint64_t ImageEncoder::scratchBytes(const VisionLayout &layout, uint32_t maximumPatches) {
+  if (layout.tower == VisionTower::MuseGlimmer) return MuseGlimmerVision::scratchBytes(layout, maximumPatches);
   return layout.tower == VisionTower::Inkling ? InklingVision::scratchBytes(layout, maximumPatches)
                                               : Vision::scratchBytes(layout, maximumPatches);
 }
@@ -236,15 +276,17 @@ std::shared_ptr<ImageEncoder> ImageEncoder::make(metal::MetalBackend &backend, c
                                                  uint32_t maximumPatches) {
   if (model.layout.tower == VisionTower::Inkling)
     return std::make_shared<InklingVision>(backend, model, maximumPatches);
+  if (model.layout.tower == VisionTower::MuseGlimmer)
+    return std::make_shared<MuseGlimmerVision>(backend, model, maximumPatches);
   return std::make_shared<Vision>(backend, model, maximumPatches);
 }
 
 // An image's kernels differ from another's only in the projections' tiles,
 // which the graph's alternates add (DenseLinear::add).
 void ImageEncoder::preparePipelines(metal::MetalBackend &backend, const VisionWeights &model) {
-  // A tower of another layout than its kernels' encodes no image: make
-  // refuses it.
-  if (model.layout != visionLayout(model.layout.tower, model.layout.outputHiddenSize))
+  // A tower its kernels do not take encodes no image: make refuses it, by
+  // the same rule.
+  if (!kernelsTake(model.layout))
     return;
   constexpr ImageGrid grid{2, 2};
   const std::shared_ptr<ImageEncoder> encoder = make(backend, model, static_cast<uint32_t>(grid.patches()));
@@ -264,21 +306,11 @@ void ImageEncoder::preparePipelines(metal::MetalBackend &backend, const VisionWe
 uint64_t Vision::scratchBytes(const VisionLayout &layout,
                               uint32_t maximumPatches) {
   const bool radio = requireLayout(layout);
-  if (!maximumPatches || maximumPatches % 4) {
-    throw std::invalid_argument(
-        "vision scratch must cover a positive multiple of four patches");
-  }
-  uint64_t total = 0;
-  for (uint64_t bytes : scratchLayout(layout, maximumPatches, radio)) {
-    const uint64_t aligned = alignUp(bytes);
-    if (aligned > std::numeric_limits<uint64_t>::max() - total) {
-      throw std::overflow_error("vision scratch byte count overflows");
-    }
-    total += aligned;
-  }
-  if (radio)
-    total += alignUp(zeroBiasBytes(layout));
-  return total;
+  requireEncoderPatches(maximumPatches);
+  // A tensor of each Scratch, in their order (arenaSizes).
+  static_assert(std::tuple_size_v<decltype(scratchLayout(layout, maximumPatches, radio))> ==
+                static_cast<size_t>(Scratch::Count));
+  return ScratchArena::bytes(arenaSizes(layout, maximumPatches, radio));
 }
 
 uint32_t Vision::embeddingRows(ImageGrid grid) noexcept {
@@ -289,24 +321,11 @@ Vision::Vision(metal::MetalBackend &backend, const VisionWeights &model,
                uint32_t maximumPatches)
     : model_(model), maximumPatches_(maximumPatches), radio_(requireLayout(model.layout)),
       dense_(backend.capabilities()) {
-  const uint64_t total = scratchBytes(model.layout, maximumPatches);
+  // Its layout, patches and scratch's size first, then its weights.
+  static_cast<void>(scratchBytes(model.layout, maximumPatches));
   requireWeights(model, radio_);
-  // New backend buffers are zero-filled, so padding rows read by whole tiles
-  // start finite.
-  arena_ = backend.allocateBuffer(total, metal::BufferStorage::Shared,
-                                  "vision-scratch");
-  uint64_t cursor = 0;
-  const auto layout = scratchLayout(model.layout, maximumPatches, radio_);
-  for (uint32_t index = 0; index < layout.size(); ++index) {
-    scratch_[index] = backend.view(arena_, cursor, layout[index]);
-    cursor += alignUp(layout[index]);
-  }
-  if (radio_) {
-    zeros_ = backend.view(arena_, cursor, zeroBiasBytes(model.layout));
-    cursor += alignUp(zeroBiasBytes(model.layout));
-  }
-  if (cursor != total)
-    throw std::logic_error("vision scratch arena mismatch");
+  arena_ = ScratchArena(backend, arenaSizes(model.layout, maximumPatches, radio_));
+  if (radio_) zeros_ = arena_[static_cast<uint32_t>(Scratch::Count)];
 }
 
 void Vision::addGemm(CommandGraph &graph, const char *pipeline,
@@ -337,7 +356,8 @@ void Vision::encode(CommandGraph &graph, ImageGrid grid,
     encodeRadio(graph, grid, pixels, embeddings);
     return;
   }
-  if (grid.frames != 1) throw std::invalid_argument("only RADIO encodes video");
+  if (grid.frames != 1)
+    throw std::invalid_argument("the vision encoder takes images of one frame");
   const auto tokens = static_cast<uint32_t>(grid.patches());
   requireBytes(pixels, grid.pixelBytes(layout.patchSize), "image pixel");
   requireBytes(embeddings, uint64_t{grid.mergedTokens()} * layout.outputHiddenSize * kBf16Bytes,
