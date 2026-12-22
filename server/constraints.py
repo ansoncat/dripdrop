@@ -276,12 +276,15 @@ def check_capabilities(tokenizer, chat_format, ready):
                 raise TokenizerContractError(
                     f"tokenizer must encode the image's tag {tag!r} as one token"
                 )
+        # A video's tags are tokens where the server widens its placeholder
+        # by token (video_open, Muse Glimmer's); the fork's Nemotron-H's
+        # <video> is text its images widen (images.prepare_video).
         video = (
             chat_format.video_pad,
             chat_format.video_open,
             chat_format.video_separator,
             chat_format.video_close,
-        )
+        ) if chat_format.video_open else ()
         for tag in filter(None, video):
             if len(tokenizer.encode(tag, add_special_tokens=False)) != 1:
                 raise TokenizerContractError(

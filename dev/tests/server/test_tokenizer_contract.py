@@ -131,6 +131,22 @@ class TokenizerContractTests(unittest.TestCase):
                         tokenizer, chat_format, ready
                     )
 
+    def test_a_video_placeholder_widened_as_text_need_not_be_one_token(self):
+        # The fork's Nemotron-H writes <video> as text its images widen
+        # (no video_open); a Muse Glimmer video's tags stay checked.
+        tokenizer = self.tokenizer()
+        vocabulary = tokenizer.get_vocab()
+        vocabulary |= {"<|image_pad|>": 1, "<img>": 2, "</img>": 3}
+        chat_format = replace(
+            QWEN, image_open=NEMOTRON.image_open, image_close=NEMOTRON.image_close,
+            video_pad=NEMOTRON.video_pad, video_sites=NEMOTRON.video_sites,
+        )
+        tokenizer.encode.side_effect = lambda text, **_: (
+            [4, 5] if text == "<video>" else [vocabulary[text]]
+        )
+        ready = engine_ready(vision=True)
+        generation_constraints.check_capabilities(tokenizer, chat_format, ready)
+
     def test_startup_rejects_tokenizer(self):
         args = server.parse_args(["model", "--model", "owner/model"])
         tokenizer = self.tokenizer()
