@@ -551,6 +551,32 @@ class GgufMetadataTests(unittest.TestCase):
             ):
                 upstream._validate_processor(processor(values), family)
 
+    def test_nemotron_towers_take_radio_projectors_alone(self):
+        # Bolt's and Super's published mmproj state nemotron_omni; a Qwen
+        # tower's projector is no Nemotron one, nor a RADIO one a Qwen tower's.
+        families_by_name = {family.name: family for family in families.FAMILIES}
+        radio = self.metadata(
+            vision_fixture() | {"clip.projector_type": "nemotron_omni"}
+        )
+        qwen_projector = self.metadata(vision_fixture())
+        for name in ("Nemotron-3.5-Bolt", "Nemotron-3.5-Super"):
+            family = families_by_name[name]
+            with self.subTest(family=name):
+                self.assertEqual(
+                    upstream.projector_fit(radio, "BF16", "clip: BF16, F32", family),
+                    (True, "clip: BF16, F32"),
+                )
+                self.assertFalse(
+                    upstream.projector_fit(
+                        qwen_projector, "BF16", "clip: BF16, F32", family
+                    )[0]
+                )
+        self.assertFalse(
+            upstream.projector_fit(
+                radio, "BF16", "clip: BF16, F32", families_by_name["Qwen3.8-27B"]
+            )[0]
+        )
+
     def derived(self, models_root, path):
         """The metadata derived from a target GGUF, as installations derive
         it, under the lock."""

@@ -278,6 +278,7 @@ FAMILIES = (
         NEMOTRON_SAMPLING,
         state_formats=("fp32",),
         image_format=NEMOTRON_IMAGES,
+        projector_type=gguf.NEMOTRON_PROJECTOR,
     ),
     # No draft is installed for it yet: an installation names one with
     # --draft-model, or serves the target alone as Bolt can.
@@ -288,6 +289,7 @@ FAMILIES = (
         NEMOTRON_SAMPLING,
         state_formats=("fp32",),
         image_format=NEMOTRON_IMAGES,
+        projector_type=gguf.NEMOTRON_PROJECTOR,
     ),
     # Splash serves its text alone, and an installation decodes without its
     # DSpark drafter unless --draft-model names one (its 8 GB of weights

@@ -916,10 +916,12 @@ def muse_glimmer_text_config(metadata, arch):
     }
 
 
-# The projector types of Qwen's and Inkling 2's towers
-# (ModelFamily.projector_type); Muse Glimmer's is MUSE_GLIMMER_PROJECTOR.
+# The projector types of Qwen's, Inkling 2's and Nemotron 3.5's (RADIO)
+# towers (ModelFamily.projector_type); Muse Glimmer's is
+# MUSE_GLIMMER_PROJECTOR.
 QWEN_PROJECTOR = "qwen3vl_merger"
 INKLING_PROJECTOR = "inkling2v"
+NEMOTRON_PROJECTOR = "nemotron_omni"
 
 
 def projector_type(vision):
@@ -1088,11 +1090,11 @@ def vision_config(vision):
     if kind == MUSE_GLIMMER_PROJECTOR:
         return muse_glimmer_vision_config(vision)
     if (
-        kind not in (QWEN_PROJECTOR, "nemotron_omni")
+        kind not in (QWEN_PROJECTOR, NEMOTRON_PROJECTOR)
         or vision.require("clip.use_gelu", bool) is not True
     ):
         raise ModelError("unsupported GGUF vision architecture")
-    if kind == "nemotron_omni":
+    if kind == NEMOTRON_PROJECTOR:
         return radio_vision_config(vision)
     fields = {
         "depth": "block_count",
