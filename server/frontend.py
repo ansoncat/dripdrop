@@ -875,7 +875,9 @@ class Frontend:
         placeholder per row EVS keeps. The engine lays them out as the
         processor would once it has chosen the rows."""
         starts = dict(ranges)
-        tokens, folded, staged = [], [], []
+        # Packed as the unpruned prompt is (1.9's native submission takes an
+        # array of uint32 only, protocol._encode_request).
+        tokens, folded, staged = array("I"), [], []
         cursor = index = 0
         while index < len(spans):
             count = starts.get(index, 1)

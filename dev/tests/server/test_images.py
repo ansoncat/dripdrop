@@ -1154,8 +1154,10 @@ class ImageRequestTest(HarnessTestCase):
             )
 
         tokens, folded, pixels = prune(0.5)
+        # Packed as native submission takes a prompt (protocol._encode_request).
+        self.assertEqual(tokens.typecode, "I")
         self.assertEqual(
-            tokens, [100, 10, 1, 2, 11, 12, 1, *[0] * 4, 2, 99, 1, *[0] * 4, 2]
+            list(tokens), [100, 10, 1, 2, 11, 12, 1, *[0] * 4, 2, 99, 1, *[0] * 4, 2]
         )
         video, picture = folded
         self.assertEqual(
