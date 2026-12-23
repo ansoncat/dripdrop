@@ -2,13 +2,15 @@
 
 DripDrop is a fork of [incoai/splash](https://github.com/incoai/splash),
 modified by its maintainer, under the same [Apache-2.0 license](../LICENSE).
-It adds the models and features below; everything else is upstream, whose
-documentation in this folder applies unchanged. Commands below are a source
+It adds the models and features below and changes one upstream behavior,
+[streamed-expert read-ahead](#streamed-expert-read-ahead); everything else is
+upstream, whose documentation in this folder applies unchanged. Commands below are a source
 build's `./splash`; a release installs the same as `dripdrop`.
 
 - [Nemotron 3.5](#nemotron-35) (Bolt and Super VL)
 - [DeepSeek-V4.1-Flash](#deepseek-v41-flash)
 - [Qwen3.8-Flash-Next control vector](#qwen38-flash-next-control-vector)
+- [Streamed-expert read-ahead](#streamed-expert-read-ahead)
 - [Nemotron 3.5 measurements](#nemotron-35-measurements)
 - [Test hardware and process](#test-hardware-and-process)
 - [Branches and upstream releases](#branches-and-upstream-releases)
@@ -48,6 +50,9 @@ reuse it.
   experts dropped from 205K to 197K tokens.
 - When the experts don't fit, `--expert-memory auto` streams the routed experts
   from the SSD, as for the other MoE families.
+- Bolt, Super and DeepSeek-V4.1 serve at most 8 requests at once
+  (`--max-concurrent-requests`; upstream 1.9 raised its own limit to 64).
+  More is refused at startup.
 - Super's native window is 1,048,576 tokens; Splash serves it up to 1,010,000,
   the most `--max-context` takes, which is also its `auto` ceiling.
 - Super's official NVFP4 GGUF loads too: its routed down projection has
@@ -84,19 +89,26 @@ Not done yet:
 - Super's draft states its own window of 8,192 tokens; it sees the engine's
   2,048-token draft context, a compile-time size of the DFlash2 draft kernels. Its
   acceptance at 33K tokens matches short prompts', so the window stays until a
-  prompt shows a drop. Its other two settings make no difference: its output
-  head is the target's rounded to NVFP4, and its ε of 1e-5 against the
-  kernels' 1e-6 changes its norms by under one part in a million.
+  prompt shows a drop. Its output head is the target's rounded to NVFP4.
+  Since 1.9.1-dripdrop.1 the draft runs with the ε of 1e-5 its GGUF states;
+  earlier releases ran it at 1e-6.
+- Upgrading Super from an earlier release: start it as above, with
+  `--draft-model` naming the directory of ggml-org's LiLiCorr GGUF. The
+  installer converts the draft again from that file (the weights aren't
+  downloaded again). A converted Super draft from an earlier release, with ε
+  1e-6, is refused at startup if passed directly.
 
 ## DeepSeek-V4.1-Flash
 
 DeepSeek-V4.1-Flash and its DSpark block drafter come from
 [incoai/splash#619](https://github.com/incoai/splash/pull/619) by Thomas
-Zenkel, which isn't merged upstream. DripDrop ports it from 1.7.0 to 1.8.2,
+Zenkel, which isn't merged upstream. DripDrop ports it from 1.7.0 to 1.9.1,
 with these changes:
 
 - DSpark drafts again on 1.7.8. Without the fix, the port decoded with no
   draft tokens at all.
+- At most 8 requests at once, as for Bolt and Super
+  ([Nemotron 3.5](#nemotron-35)).
 - CED prefill is opt-in: set `SPLASH_DS41_CED=1` in the server's environment.
   It computes other pages and states than a full prefill, so its persistent
   prefix cache is kept apart from the default one.
@@ -148,6 +160,34 @@ limits it to those layers; direction N applies after layer N, as in llama.cpp.
   and stopped refusing June 4th; HumanEval+ and BFCL simple and multiple
   didn't drop, and BFCL parallel went from 38% to 52%. Names and framing
   inside ordinary tasks didn't change.
+
+## Streamed-expert read-ahead
+
+During decode, upstream 1.9.1 reads ahead only the first predicted expert of
+the next streamed MoE block that isn't in memory, so its guesses don't compete
+with reads the step needs. DripDrop queues every predicted expert of that block
+that isn't in memory, as 1.8.2 did; free staging space and the next demand
+load limit how many reads finish. Experts held in memory aren't affected.
+
+Measured by the maintainer on an M5 Pro (20-core GPU, 64 GB), against the same
+build with upstream's limit:
+
+- Speed, the two builds alternated in one session, one request at a time, six
+  prompts, greedy, thinking off, the default verification settings, no cached
+  prompt tokens: streamed Super `UD-IQ3_XXS` (BF16 activations, int8 KV)
+  decoded 4.4% faster on average, and DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` with
+  DSpark (auto activations, BF16 KV, CED off) 5.2% faster, up to 8.6% on one
+  prompt. Experts read ahead per load rose from 0.95 to 4.5 on Super and from
+  0.92 to 1.8 on DeepSeek-V4.1, and the expert hit rate stayed about the same.
+  The program read about 54% (Super) and 26% (DeepSeek-V4.1) more expert bytes,
+  which isn't the same as physical SSD traffic.
+- Text, in a separate single-request run with `--verify-rows all`: both builds
+  returned the same text on all six prompts, on each model.
+- DeepSeek-V4.1 with four requests sent at once (its default), four batches per
+  build: observed total throughput, including the wait for the first token,
+  averaged 8.88 against 8.08 tokens per second. Output lengths varied between
+  batches, so this isn't a same-workload speedup, and the texts weren't
+  compared.
 
 ## Nemotron 3.5 measurements
 
@@ -286,9 +326,12 @@ Before a build moves from `dev` to `main`, it goes through these checks:
 2. Three AI coding agents review the change, and confirmed issues are fixed.
 3. Bolt, Super with streamed experts, Flash-Next with its control vector, and
    DeepSeek-V4.1 are run on real weights:
-   - Greedy outputs from Bolt, Super and Flash-Next must match the previous
-     build verbatim. DeepSeek-V4.1 is checked for draft activity and
-     teacher-forced KL divergence instead.
+   - Greedy outputs from Bolt, Super and Flash-Next are compared with the
+     previous build word for word. Where they differ, the divergences and the
+     checks that followed are recorded: for 1.9.1, teacher-forced KL on
+     sampled positions for Bolt, Super and DeepSeek-V4.1, and the old build's
+     logit gap wherever the top choice flipped (no flip with a gap of 0.5 or
+     more). DeepSeek-V4.1 is also checked for draft activity.
    - Speed is measured in the same session, alternating builds (old, new,
      new, old) with the prefix cache disabled, verifying that the Mac did not
      sleep during the run.

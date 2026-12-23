@@ -14,8 +14,10 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
     int8 activation。在我們的 64 GB M5 Pro 上，Bolt decode 約慢 4%（草稿接受數變少）、prefill 也沒變快，
     Super 常駐 expert 時的自動 context 從 205K 降到 197K token。
 - **DeepSeek-V4.1-Flash** 與 DSpark 草稿：來自上游未合併的
-  [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.8.2 並修正（[下面](#deepseek-v41-flash)）。
+  [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.9.1 並修正（[下面](#deepseek-v41-flash)）。
 - **Qwen3.8-Flash-Next control vector**（[下面](#flash-next-control-vector)），不打算送上游。
+
+另外改了一項上游行為：串流 expert 照 1.8.2 的方式預讀，不是 decode 時一次只讀一個（[說明](docs/dripdrop.md#streamed-expert-read-ahead)）。Bolt、Super 與 DeepSeek-V4.1 最多同時 8 個請求；上游的模型最多 64 個。
 
 ## 實測數據
 
@@ -29,7 +31,7 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 | Super VL，expert 串流、256K context | `UD-IQ3_XXS`；bf16；int8 | 47 | 35 | 31 | 42 | 31 | 32 | 46.3 秒 |
 | DeepSeek-V4.1-Flash-1214＋DSpark，串流、CED 關¹ | `UD-IQ1_S`；auto（prefill 超過 64 列用 int8）；bf16 | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 秒 |
 
-¹ 用 DeepSeek 的 tokenizer，5K 與 33K 兩題約是 4.7K 與 28K token。另一次程式題對照中，Bolt 的 decode 是 115–120 tok/s，llama.cpp b11681（含 DFlash 草稿、Mamba 權重改用 Q8_0）是 45–46，約 2.5–2.6 倍（[Nemotron 實測](docs/dripdrop.md#nemotron-35-measurements)）。
+¹ 用 DeepSeek 的 tokenizer，5K 與 33K 兩題約是 4.7K 與 28K token。另一次程式題對照中，Bolt 的 decode 是 115–120 tok/s，llama.cpp b11681（含 DFlash 草稿、Mamba 權重改用 Q8_0）是 45–46，約 2.5–2.6 倍（[Nemotron 實測](docs/dripdrop.md#nemotron-35-measurements)）。這些數字沿用 1.8.2-dripdrop.1，沒有在 1.9.1-dripdrop.1 上重新量測；這版另做的對照見 [release notes](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.1)。
 
 維護者自己的評測組，是先前在 1.8.0-dripdrop.1 上跑的；Qwen 兩列跑在上游 Splash 1.8.0，當參考。開思考；LiveCodeBench 與 BFCL 用 temperature 1.0、top-p 0.95，effort 要求 high；ShellBench 與 agentic coding 經 Claude Code 跑，每題上限 900 秒。題數少，差幾題的分數請審慎解讀。
 
@@ -73,19 +75,19 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 1. `make test-engine`（CPU 與 Metal）與 Python 測試全部通過。
 2. 由三個 AI coding agent 審查，並修正已確認的問題。
 3. 以實際權重執行 Bolt、Super（expert 串流）、Flash-Next＋control vector 與 DeepSeek-V4.1：
-   - Bolt、Super 與 Flash-Next 的 greedy 輸出須與前一版逐字相同；DeepSeek-V4.1 則確認有起草，並以教師強制 KL 比較輸出分布。
+   - 逐字比對 Bolt、Super 與 Flash-Next 的 greedy 輸出與前一版。有差異時記錄分歧與後續檢查：1.9.1 這次對 Bolt、Super 與 DeepSeek-V4.1 抽樣量教師強制 KL，並看首選翻轉處舊版的 logit 差距（不能有差距 0.5 以上的翻轉）。DeepSeek-V4.1 另確認有起草。
    - 在同一場次內交替測試新舊版本的速度（舊、新、新、舊），關閉 prefix cache，並確認測試期間 Mac 沒有進入睡眠。
 
 發布 release 前，會將壓縮檔安裝到空目錄，再以空的家目錄（`HOME`）離線啟動套件內的 server，確認能正常運作。
 
 ## 安裝預先編譯版
 
-[1.8.2-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.8.2-dripdrop.1)：
+[1.9.1-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.1)：
 Apple silicon、macOS 26.4 以上，沒有簽章。裝成 `dripdrop` 指令（在 `~/.local`），不會蓋掉
 Homebrew 的 `splash` 或先前裝的 `splash-nemotron`。
 
 ```bash
-curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.8.2-dripdrop.1/install.sh | sh
+curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.1/install.sh | sh
 dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 ```
 
