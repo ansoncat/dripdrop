@@ -59,7 +59,8 @@
 // block's experts that are likely routed and not resident, those the next
 // block's router picks from the rows this block's input routes (the rows
 // change little from block to block), by their summed routing weights.
-// Decode reads ahead only the highest-ranked missing expert. A long chunk
+// Decode queues every predicted missing expert too (1.9.1 kept it to the
+// highest-ranked; the fork reverts that, ExpertStore.cpp). A long chunk
 // (rows * topK >= 3 * experts) routes nearly every expert of the next block:
 // one more host step after its last repack reads them ahead into the whole
 // staging, while the GPU runs this block's experts and the next block's

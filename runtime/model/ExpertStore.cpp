@@ -1322,10 +1322,11 @@ void ExpertStore::Impl::load(uint32_t index, LoadUse loadUse, uint32_t rows, boo
       std::vector<uint32_t> experts;
       for (const uint32_t expert : predictedExperts(index + 1, rows, routed)) {
         if (blocks[index + 1].slot[expert] != kNoSlot) continue;
+        // Queue every predicted miss, decode's too; staging space and the
+        // next demand load limit how many reads finish. 1.9.1 kept a decode
+        // step to the first (its guesses compete with demand reads), which
+        // decoded slower streamed on an M5 Pro, one request and four alike.
         experts.push_back(expert);
-        // Further guesses compete with demand reads on decode. A short
-        // prefill can overlap more reads and keeps the full prediction.
-        if (loadUse == LoadUse::Decode) break;
       }
       planAhead(index + 1, experts, use);
     }

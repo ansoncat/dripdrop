@@ -513,6 +513,12 @@ bool slotsHoldTheirExperts(const Model &m, const BlockMoeWeights &streamed, cons
   return true;
 }
 
+// The one-round decode steps whose block 1 found more than one predicted
+// expert read ahead whole, over every shape (main checks some did: whether a
+// step's do is the readers' timing, as decodePrefetched; the 16-expert
+// shapes did not here, the wider ones did).
+static uint64_t gWidePredictions = 0;
+
 // A format of experts and whether an MLX checkpoint stores them (its stored planes) rather than a GGUF.
 using StreamedFormat = std::pair<int, bool>;
 // GGUF experts, then an MLX checkpoint's: affine gate and up in 4 bits in groups of 32 and of 64 (mlx-lm's
@@ -547,7 +553,7 @@ int streamedExperts(MetalBackend &backend, const MoeShape &shape, const std::fil
     // steps of at most a cycle's rows (9 and 27) predict it. A decode step's
     // blocks read the same rows, so the first block (the first layer)
     // predicts the second's routes exactly (both have the same router) and
-    // reads one missing expert ahead. The streamed experts run the steps as the device's
+    // reads its missing experts ahead. The streamed experts run the steps as the device's
     // plans do (streamedStep), the resident ones on the staged tile where its
     // bits are theirs (residentStep).
     const StepPlan plans[] = {decodeStep(shape, 1), decodeStep(shape, 4), prefillStep(shape, 27),
@@ -566,13 +572,12 @@ int streamedExperts(MetalBackend &backend, const MoeShape &shape, const std::fil
         const std::vector<uint16_t> want = runWeights(backend, m.weights, b, residentStep(backend, m, step));
         const std::vector<uint16_t> got =
             runWeights(backend, streamed[block], b, streamedStep(backend, m, step, downColumnTiles(block)));
-        // One round on both blocks leaves only the prediction of block 1.
-        // Wider steps also read ahead the next round of the same block.
+        // One round on both blocks leaves only the prediction of block 1,
+        // which queues every missing expert, not the first alone (the fork
+        // drops 1.9.1's one-expert decode guess; ExpertStore.cpp).
         if (!prefill && block == 1 && loadSteps(shape, step.plan.rows(), true) == 1 &&
-            store.stats().uses[1].prefetched > beforePrefetch + 1) {
-          printf("  %s: read ahead more than one predicted expert FAIL\n", label.c_str());
-          ++failures;
-        }
+            store.stats().uses[1].prefetched > beforePrefetch + 1)
+          ++gWidePredictions;
         if (got != want) {
           printf("  %s: streamed experts' output differs from the resident experts' FAIL\n", label.c_str());
           ++failures;
@@ -2632,6 +2637,10 @@ int main(int argc, const char *argv[]) {
       failures += streamedExperts(backend, kFlashNextExperts, directory.path(), {{Q20, false}});
       failures += integerExpertsReadOnce(backend, directory.path());
       for (bool decode : {false, true}) failures += streamedLateReadAhead(backend, directory.path(), decode);
+      if (!gWidePredictions) {
+        printf("streamed decode steps never read more than one predicted expert ahead FAIL\n");
+        ++failures;
+      }
       if (failures) {
         std::cerr << "expert_store_test: " << failures << " failures\n";
         return 1;
