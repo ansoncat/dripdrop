@@ -528,7 +528,7 @@ MAMBA2_PREFILL_RUN_KERNELS(_g8_h64, 8, 64, 64, 128, 6144, 10304, 0, 4096, 10240)
 #undef MAMBA2_PREFILL_SCAN_KERNEL
 
 // The grouped RMS norm of the gated rows: one threadgroup of 256 threads per
-// (group, row), each thread four of the group's Width values; ggml's
+// (group, row), each thread Width / 256 of the group's values; ggml's
 // rms_norm (the mean of squares, 1 / sqrt(mean + epsilon)) times the
 // weights, rounded to bf16 for the out projection. Grid {groups, rows}.
 template <uint Width, uint Groups>

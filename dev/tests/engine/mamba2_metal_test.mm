@@ -1,7 +1,7 @@
 // The Mamba-2 mixer (ops::Mamba2, kernels/shared/mamba2.metal) against an
 // fp64 reference written from llama.cpp's build_mamba2_layer and its CPU
-// ssm_scan, on the compiled geometry of 8 groups and 128 heads of 64 rows
-// (Nemotron 3.5 Bolt's), with random weights, packed rows, states and
+// ssm_scan, on a compiled geometry of 8 groups of 64-row heads: 128 heads
+// (Nemotron 3.5 Bolt's), or 64 (Lightning's, mamba2-h64), with random weights, packed rows, states and
 // carries: two lanes on layer 1 of a two-layer cell. A first decode step folds
 // no pending rows; a second folds 0, 3 or 8 of the first's rows from its tape.
 // Checked: the gated rows y, the state and convolution carry the step
@@ -37,9 +37,14 @@ using metal::MetalBuffer;
 using test::bf16ToFloat;
 using test::floatToBf16;
 
-constexpr uint32_t kGroups = 8, kHeads = 128, kP = 64, kN = 128;
+#ifndef MAMBA2_TEST_HEADS
+#define MAMBA2_TEST_HEADS 128
+#endif
+constexpr uint32_t kGroups = 8, kHeads = MAMBA2_TEST_HEADS, kP = 64, kN = 128;
 constexpr ops::Mamba2Shape kShape{kGroups, kHeads, kP, kN};
 constexpr uint32_t kXWidth = kHeads * kP, kConv = kXWidth + 2 * kGroups * kN;
+// The grouped norm's width: 1024 at 128 heads, 512 at 64.
+constexpr uint32_t kNormWidth = kXWidth / kGroups;
 constexpr uint32_t kPacked = 2 * kXWidth + 2 * kGroups * kN + kHeads, kXbc = kXWidth, kDt = kPacked - kHeads;
 constexpr uint32_t kRows = SPLASH_TARGET_VERIFY_ROWS, kTaps = SPLASH_GDN_CONVOLUTION_TAPS, kCarried = kTaps - 1;
 constexpr uint32_t kLanes = 2, kLayers = 2, kLayer = 1, kBxWidth = kGroups * kN + kXWidth;
@@ -301,25 +306,25 @@ void checkStep(Fixture &f, uint32_t lane, const LaneReference &committed, const 
   // The grouped norm of the kernel's own y, and of y with the norm before the gate.
   for (uint32_t t = 0; t < rows; ++t)
     for (uint32_t g = 0; g < kGroups; ++g) {
-      const uint32_t base = t * kXWidth + g * 1024;
+      const uint32_t base = t * kXWidth + g * kNormWidth;
       double squares = 0.0, ungatedSquares = 0.0;
-      for (uint32_t i = 0; i < 1024; ++i) squares += double(y[base + i]) * y[base + i];
-      const double inverse = 1.0 / std::sqrt(squares / 1024 + kEpsilon);
-      std::vector<double> ungated(1024);
-      for (uint32_t i = 0; i < 1024; ++i) {
-        const uint32_t column = g * 1024 + i;
+      for (uint32_t i = 0; i < kNormWidth; ++i) squares += double(y[base + i]) * y[base + i];
+      const double inverse = 1.0 / std::sqrt(squares / kNormWidth + kEpsilon);
+      std::vector<double> ungated(kNormWidth);
+      for (uint32_t i = 0; i < kNormWidth; ++i) {
+        const uint32_t column = g * kNormWidth + i;
         const double z = bf16ToFloat(f.packedRows(lane)[t * kPacked + column]);
         ungated[i] = step.y[base + i] / silu(z);
         ungatedSquares += ungated[i] * ungated[i];
       }
-      const double ungatedInverse = 1.0 / std::sqrt(ungatedSquares / 1024 + kEpsilon);
-      for (uint32_t i = 0; i < 1024; ++i) {
-        const double want = double(y[base + i]) * inverse * f.weights.norm[g * 1024 + i];
+      const double ungatedInverse = 1.0 / std::sqrt(ungatedSquares / kNormWidth + kEpsilon);
+      for (uint32_t i = 0; i < kNormWidth; ++i) {
+        const double want = double(y[base + i]) * inverse * f.weights.norm[g * kNormWidth + i];
         const double got = bf16ToFloat(hidden[base + i]);
         check(std::fabs(got - want) <= std::ldexp(std::fabs(want), -8) + 1e-30,
               name + " norm[" + std::to_string(base + i) + "]");
-        const double z = bf16ToFloat(f.packedRows(lane)[t * kPacked + g * 1024 + i]);
-        const double normFirst = ungated[i] * ungatedInverse * f.weights.norm[g * 1024 + i] * silu(z);
+        const double z = bf16ToFloat(f.packedRows(lane)[t * kPacked + g * kNormWidth + i]);
+        const double normFirst = ungated[i] * ungatedInverse * f.weights.norm[g * kNormWidth + i] * silu(z);
         normFirstAgrees += std::fabs(got - normFirst) <= std::ldexp(std::fabs(normFirst), -8);
       }
     }
@@ -675,5 +680,5 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "%d failures\n", failures);
     return 1;
   }
-  std::printf("Mamba-2: PASS\n");
+  std::printf("Mamba-2 (%u heads): PASS\n", kHeads);
 }

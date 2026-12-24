@@ -257,6 +257,15 @@ inline constexpr NemotronHLayout kNemotronBoltLayout{};
 [[nodiscard]] constexpr const NemotronHLayout &nemotronFamily(const QwenTargetDimensions &target) noexcept {
   return target.layers == kNemotronLightningLayout.layers ? kNemotronLightningLayout : kNemotronBoltLayout;
 }
+// Each pair shares the sizes nemotronFamily states, and the pairs' layers differ.
+constexpr bool sameFamilySizes(const NemotronHLayout &a, const NemotronHLayout &b) {
+  return a.layers == b.layers && a.mambaInnerSize == b.mambaInnerSize &&
+         a.mambaInProjectionRows == b.mambaInProjectionRows && a.moeLatentSize == b.moeLatentSize &&
+         a.sharedIntermediateSize == b.sharedIntermediateSize && a.routedScale == b.routedScale;
+}
+static_assert(sameFamilySizes(kNemotronBoltLayout, kNemotronSuperLayout) &&
+              sameFamilySizes(kNemotronLightningLayout, kNemotronCascade3Layout) &&
+              kNemotronBoltLayout.layers != kNemotronLightningLayout.layers);
 
 static_assert(NemotronHLayout::boltTables(NemotronHLayout{}) && NemotronHLayout{}.moeBlockShape().valid());
 static_assert(!NemotronHLayout::boltTables(kNemotronLightningLayout) &&

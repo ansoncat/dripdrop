@@ -336,15 +336,18 @@ def tokenizer_files(metadata):
     add_bos = metadata.values.get(key, False)
     if type(add_bos) is not bool:
         raise ModelError("invalid GGUF metadata: " + key)
-    # Nemotron-H's tokenizer.json lists <s> among its post-processor's
+    template = metadata.require("tokenizer.chat_template", str)
+    # Nemotron-H 30B's tokenizer.json lists <s> among its post-processor's
     # special tokens but puts none before a text, which llama.cpp's converter
     # writes as add_bos_token true (Cascade-3's GGUFs); NVIDIA's releases
     # state false, and their chat templates name no bos_token. Such a header
-    # serves as the release does, without a BOS.
+    # of 52 layers (Lightning's and Cascade-3's) serves as the release does,
+    # without a BOS; another is refused below.
     if (
         add_bos
         and metadata.values.get("general.architecture") == "nemotron_h_moe"
-        and "bos_token" not in metadata.require("tokenizer.chat_template", str)
+        and metadata.values.get("nemotron_h_moe.block_count") == 52
+        and "bos_token" not in template
     ):
         add_bos = False
     try:
@@ -370,7 +373,6 @@ def tokenizer_files(metadata):
             ),
         ]
     )
-    template = metadata.require("tokenizer.chat_template", str)
     if not template.strip():
         raise ModelError("GGUF chat template is empty")
     if add_bos:

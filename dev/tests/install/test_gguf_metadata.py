@@ -268,12 +268,17 @@ class GgufMetadataTests(unittest.TestCase):
     ):
         """Cascade-3's GGUFs state add_bos_token true, where NVIDIA's release
         states false and its template names no bos_token: such a Nemotron-H
-        header serves as the release does, without a BOS; another
-        architecture's is refused (test_invalid_tokenizer_metadata_is_rejected)."""
+        header of 52 layers serves as the release does, without a BOS; one of
+        Bolt's and Super's 88 is refused, as another architecture's is
+        (test_invalid_tokenizer_metadata_is_rejected)."""
         values = fixture()
         values["general.architecture"] = "nemotron_h_moe"
-        values["nemotron_h_moe.context_length"] = 262144
+        values["nemotron_h_moe.context_length"] = 1048576
+        values["nemotron_h_moe.block_count"] = 88
         values["tokenizer.ggml.add_bos_token"] = True
+        with self.assertRaises(models.ModelError):
+            gguf.tokenizer_files(self.metadata(values))
+        values["nemotron_h_moe.block_count"] = 52
         files = gguf.tokenizer_files(self.metadata(values))
         backend = Tokenizer.from_str(files["tokenizer/tokenizer.json"].decode())
         self.assertEqual(backend.encode("ab").ids, [256])
