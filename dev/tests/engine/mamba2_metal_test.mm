@@ -444,11 +444,12 @@ void checkPrefillRun(Fixture &f, uint32_t lane) {
   std::printf("prefill runs: lane %u's decode rows and slices state bit for bit, every scan width, in place\n", lane);
 }
 
-// A geometry the kernels do not compile is refused.
+// A geometry the kernels do not compile is refused: 32 heads (Bolt's and
+// Super's 128 and Lightning's 64 are compiled).
 void checkRefusals(MetalBackend &backend) {
   const MetalBuffer buffer = test::sharedBuffer(backend, 1 << 20);
   CommandGraph graph;
-  test::rejects([&] { ops::Mamba2::addGroupNorm(graph, buffer, buffer, buffer, kEpsilon, {8, 64, 64, 128}, 1); },
+  test::rejects([&] { ops::Mamba2::addGroupNorm(graph, buffer, buffer, buffer, kEpsilon, {8, 32, 64, 128}, 1); },
                 "no Mamba-2 kernel for the geometry", "a geometry without kernels was accepted");
   check(graph.empty(), "a refused Mamba-2 dispatch was encoded");
 }

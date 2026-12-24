@@ -17,12 +17,14 @@ namespace {
 constexpr uint32_t kRows = SPLASH_TARGET_VERIFY_ROWS;
 
 // The geometries the kernels compile (kernels/shared/mamba2.metal) and their
-// name suffix: Nemotron 3.5 Bolt's.
+// name suffix: Nemotron 3.5 Bolt's (and Super's), Lightning's (and
+// Cascade-3's).
 struct CompiledMamba2 final {
   Mamba2Shape shape;
   std::string_view suffix;
 };
-constexpr std::array kCompiledMamba2{CompiledMamba2{{8, 128, 64, 128}, "_g8_h128"}};
+constexpr std::array kCompiledMamba2{CompiledMamba2{{8, 128, 64, 128}, "_g8_h128"},
+                                     CompiledMamba2{{8, 64, 64, 128}, "_g8_h64"}};
 
 std::string_view suffixOf(const Mamba2Shape &shape) {
   const std::string_view suffix = shape.compiledSuffix();

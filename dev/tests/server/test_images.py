@@ -1037,7 +1037,8 @@ class ImageRequestTest(HarnessTestCase):
 
         for family in families.FAMILIES:
             with self.subTest(family=family.name):
-                if family.chat_format is NEMOTRON:
+                # Lightning and Cascade-3 serve text alone.
+                if family.chat_format is NEMOTRON and family.vision:
                     self.assertIs(family.image_format, images.NEMOTRON_IMAGES)
                 elif family.chat_format is QWEN:
                     self.assertIs(family.image_format, images.QWEN_IMAGES)

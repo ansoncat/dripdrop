@@ -291,6 +291,25 @@ FAMILIES = (
         image_format=NEMOTRON_IMAGES,
         projector_type=gguf.NEMOTRON_PROJECTOR,
     ),
+    # Nemotron 3.5 Lightning and Nemotron-Labs Cascade-3 (30B-A3B, one
+    # architecture, text alone): no draft is installed for them yet; their
+    # GGUFs' MTP layer is never loaded.
+    ModelFamily(
+        "Nemotron-3.5-Lightning",
+        None,
+        NEMOTRON,
+        NEMOTRON_SAMPLING,
+        vision=False,
+        state_formats=("fp32",),
+    ),
+    ModelFamily(
+        "Nemotron-Labs-Cascade-3",
+        None,
+        NEMOTRON,
+        NEMOTRON_SAMPLING,
+        vision=False,
+        state_formats=("fp32",),
+    ),
     # Splash serves its text alone, and an installation decodes without its
     # DSpark drafter unless --draft-model names one (its 8 GB of weights
     # beside the target's).

@@ -19,7 +19,7 @@ NemotronHLayerWeights readLayer(WeightFile &file, const NemotronHLayout &layout,
   const auto f32 = [&](uint32_t width, std::string_view label) { return readNorm(file, width, true, label, layout.rmsEpsilon).buffer; };
   NemotronHLayerWeights layer;
   layer.norm = readNorm(file, layout.hiddenSize, true, "block-norm", layout.rmsEpsilon);
-  switch (NemotronHLayout::block(index)) {
+  switch (NemotronHLayout::block(layout, index)) {
   case NemotronBlock::Mamba: {
     NemotronMambaWeights m;
     m.in = readBlockProjection(file, layout.mambaInProjectionRows, layout.hiddenSize, "ssm-in");
@@ -54,7 +54,10 @@ NemotronHLayerWeights readLayer(WeightFile &file, const NemotronHLayout &layout,
     const uint32_t count = NemotronHLayout::layerExperts(layout, index);
     m.experts.router = readQuantizedSegment(file, "router");
     m.experts.selectionBias = f32(count, "exp-probs-bias");
-    m.latentDown = readBlockProjection(file, layout.moeLatentSize, layout.hiddenSize, "latent-down");
+    // Without a latent (Lightning's, Cascade-3's), the experts read the
+    // hidden rows and add to them.
+    if (layout.moeLatentSize)
+      m.latentDown = readBlockProjection(file, layout.moeLatentSize, layout.hiddenSize, "latent-down");
     if (!experts.store) {
       m.experts.up.routed = readQuantizedSegment(file, "experts-up");
       m.experts.down.routed = readQuantizedSegment(file, "experts-down");
@@ -64,7 +67,8 @@ NemotronHLayerWeights readLayer(WeightFile &file, const NemotronHLayout &layout,
     }
     m.experts.expertScales = file.section(
         checkedMultiply<WeightStoreError>(uint64_t{3} * count, kFloat32Bytes, "expert scale bytes"), "expert-scales");
-    m.latentUp = readBlockProjection(file, layout.hiddenSize, layout.moeLatentSize, "latent-up");
+    if (layout.moeLatentSize)
+      m.latentUp = readBlockProjection(file, layout.hiddenSize, layout.moeLatentSize, "latent-up");
     m.sharedUp = readBlockProjection(file, layout.sharedIntermediateSize, layout.hiddenSize, "shared-up");
     m.sharedDown = readBlockProjection(file, layout.hiddenSize, layout.sharedIntermediateSize, "shared-down");
     // The store keeps the block's router and selection bias, which predict
@@ -104,7 +108,7 @@ NemotronHWeights loadNemotronHWeights(metal::MetalBackend &backend, const Nemotr
   for (uint32_t index = 0, block = 0; index < layout.layers; ++index) {
     WeightFile file = gguf.layer(index);
     result.layers.push_back(readLayer(file, layout, index, experts, block));
-    block += NemotronHLayout::block(index) == NemotronBlock::Moe;
+    block += NemotronHLayout::block(layout, index) == NemotronBlock::Moe;
     file.finish();
     result.files.push_back(file.record());
   }
@@ -142,7 +146,7 @@ QwenTargetGeometry qwenTargetGeometry(const NemotronHWeights &weights, std::span
           using Block = std::decay_t<decltype(block)>;
           if constexpr (std::is_same_v<Block, NemotronMoeWeights>) {
             for (const ops::Projection *p : {&block.latentDown, &block.latentUp, &block.sharedUp, &block.sharedDown})
-              geometry.include(*p);
+              if (p->outputSize) geometry.include(*p);
             moeBlocks.push_back(&block.experts);
             geometry.moeMinExperts =
                 geometry.moeMinExperts ? std::min(geometry.moeMinExperts, block.shape.experts) : block.shape.experts;

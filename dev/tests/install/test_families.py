@@ -86,6 +86,20 @@ UNUSABLE = {
         "--recalibrate-ane",
         "--loop-adapter",
     },
+    # Their models serve text alone.
+    **{
+        name: {
+            "--language-only",
+            "--ple-memory",
+            "--ple-file-cache",
+            "--sparse-kv-memory",
+            "--disable-ane",
+            "--recalibrate-ane",
+            "--max-image-pixels",
+            "--loop-adapter",
+        }
+        for name in ("Nemotron-3.5-Lightning", "Nemotron-Labs-Cascade-3")
+    },
     # It serves text alone, in its own KV format and without a recurrent
     # state.
     "DeepSeek-V4.1-Flash": {
@@ -124,6 +138,8 @@ CONTEXT = {
     "Inkling-2-Mini": (1010000, 1010000),
     "Nemotron-3.5-Bolt": (262144, 262144),
     "Nemotron-3.5-Super": (1048576, 1010000),
+    "Nemotron-3.5-Lightning": (262144, 262144),
+    "Nemotron-Labs-Cascade-3": (1048576, 1010000),
     "Qwen4-35B-A3B": (1048576, 1048576),
     "Muse-Glimmer-1.5-30B": (1048576, 1048576),
 }

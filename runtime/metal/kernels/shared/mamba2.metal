@@ -333,8 +333,11 @@ inline void mamba2_decode_batch_phase(device const bfloat *packed, device const 
 
 // The compiled geometries (ops/Mamba2.cpp, kCompiledMamba2), named for their
 // groups and heads: 8 groups of 128-column B and C and 128 heads of 64 rows
-// (Nemotron 3.5 Bolt's), packed rows z (8192) | x B C (10240) | dt (128).
+// (Nemotron 3.5 Bolt's), packed rows z (8192) | x B C (10240) | dt (128);
+// 8 groups and 64 heads (Lightning's and Cascade-3's), z (4096) | x B C
+// (6144) | dt (64).
 MAMBA2_DECODE_KERNEL(verify_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 8192, 18432)
+MAMBA2_DECODE_KERNEL(verify_mamba2_g8_h64, 8, 64, 64, 128, 6144, 10304, 0, 4096, 10240)
 #undef MAMBA2_DECODE_KERNEL
 
 // A prefill's step of up to eight rows of one sequence's layer, its states in
@@ -357,6 +360,7 @@ MAMBA2_DECODE_KERNEL(verify_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 81
         SPLASH_TARGET_VERIFY_ROWS, a, dt_bias, d, y, group.x, lane, simd_group, shared);                       \
   }
 MAMBA2_PREFILL_KERNEL(prefill_mamba2_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 8192, 18432)
+MAMBA2_PREFILL_KERNEL(prefill_mamba2_g8_h64, 8, 64, 64, 128, 6144, 10304, 0, 4096, 10240)
 #undef MAMBA2_PREFILL_KERNEL
 
 // A prefill run (ops::Mamba2::addPrefillRun): every row of one sequence from
@@ -519,6 +523,7 @@ inline void mamba2_prefill_scan(device const bfloat *packed, device const bfloat
   }
 
 MAMBA2_PREFILL_RUN_KERNELS(_g8_h128, 8, 128, 64, 128, 10240, 18560, 0, 8192, 18432)
+MAMBA2_PREFILL_RUN_KERNELS(_g8_h64, 8, 64, 64, 128, 6144, 10304, 0, 4096, 10240)
 #undef MAMBA2_PREFILL_RUN_KERNELS
 #undef MAMBA2_PREFILL_SCAN_KERNEL
 
@@ -561,6 +566,8 @@ inline void mamba2_group_norm_phase(device const float *y, device const float *w
     mamba2_group_norm_phase<Width, Groups>(y, weights, hidden, params, group, thread_index, lane, simd_group,   \
                                            partials);                                                          \
   }
-// The groups of 1024 of the geometry of 8 groups and 128 heads of 64.
+// The groups of 1024 of the geometry of 8 groups and 128 heads of 64, of 512
+// of 8 groups and 64 heads.
 MAMBA2_GROUP_NORM_KERNEL(mamba2_group_norm_g8_h128, 1024, 8)
+MAMBA2_GROUP_NORM_KERNEL(mamba2_group_norm_g8_h64, 512, 8)
 #undef MAMBA2_GROUP_NORM_KERNEL

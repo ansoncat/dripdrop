@@ -35,13 +35,26 @@ MUSE_GLIMMER = families.named("Muse-Glimmer-1.5-30B")
 BOLT = families.named("Nemotron-3.5-Bolt")
 SUPER = families.named("Nemotron-3.5-Super")
 DEEPSEEK = families.named("DeepSeek-V4.1-Flash")
+LIGHTNING = families.named("Nemotron-3.5-Lightning")
+CASCADE3 = families.named("Nemotron-Labs-Cascade-3")
 # The families of a fixture of the config the installer derives from their
 # GGUF (gguf_config): their gguf-config.json, beside the release's
 # config.json (Muse Glimmer's), or else their config.json, that config or the
 # release's where it holds the keys of that one (Inkling 2's); an MLX
-# config.json of one is mlx-config.json. Bolt, Super and DeepSeek-V4.1-Flash
-# load from a GGUF only.
-GGUF_CONFIGS = (FLASH_NEXT, QWEN4, FLINT, INKLING, MUSE_GLIMMER, BOLT, SUPER, DEEPSEEK)
+# config.json of one is mlx-config.json. Bolt, Super, Lightning, Cascade-3
+# and DeepSeek-V4.1-Flash load from a GGUF only.
+GGUF_CONFIGS = (
+    FLASH_NEXT,
+    QWEN4,
+    FLINT,
+    INKLING,
+    MUSE_GLIMMER,
+    BOLT,
+    SUPER,
+    LIGHTNING,
+    CASCADE3,
+    DEEPSEEK,
+)
 # The families without a released DFlash2 draft, which decode a token a
 # cycle: the engine refuses a draft for them.
 DRAFTLESS = (DEEPSEEK,)
@@ -330,8 +343,11 @@ def tensor_table(family=MOE, tensors="gguf-tensors.json"):
     a1d33fca9a3f7cab8a959f600ff3afb9a02d3aa3), its MTP layer in the first and
     its n-gram table in the second, Nemotron 3.5 Bolt's
     nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF's, Nemotron 3.5 Super's
-    ggml-org's NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4.gguf, whose
-    headers alone were read."""
+    ggml-org's NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4.gguf, Nemotron
+    3.5 Lightning's ggml-org's NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf
+    and Nemotron-Labs Cascade-3's bartowski's
+    Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf (its extents padded to four),
+    whose headers alone were read."""
     return [
         (name, extents, GGML[kind])
         for name, (kind, extents) in family_config(family, tensors).items()

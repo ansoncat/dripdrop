@@ -263,6 +263,27 @@ class GgufMetadataTests(unittest.TestCase):
                 with self.assertRaises(models.ModelError):
                     gguf.tokenizer_files(self.metadata(values))
 
+    def test_a_nemotron_h_header_that_inserts_a_bos_its_template_omits_serves_none(
+        self,
+    ):
+        """Cascade-3's GGUFs state add_bos_token true, where NVIDIA's release
+        states false and its template names no bos_token: such a Nemotron-H
+        header serves as the release does, without a BOS; another
+        architecture's is refused (test_invalid_tokenizer_metadata_is_rejected)."""
+        values = fixture()
+        values["general.architecture"] = "nemotron_h_moe"
+        values["nemotron_h_moe.context_length"] = 262144
+        values["tokenizer.ggml.add_bos_token"] = True
+        files = gguf.tokenizer_files(self.metadata(values))
+        backend = Tokenizer.from_str(files["tokenizer/tokenizer.json"].decode())
+        self.assertEqual(backend.encode("ab").ids, [256])
+        values["tokenizer.chat_template"] = (
+            "{{ bos_token }}" + values["tokenizer.chat_template"]
+        )
+        files = gguf.tokenizer_files(self.metadata(values))
+        backend = Tokenizer.from_str(files["tokenizer/tokenizer.json"].decode())
+        self.assertEqual(backend.encode("ab").ids, [257, 256])
+
     def test_the_qwen4_profile_neither_normalizes_nor_merges_a_whole_piece(self):
         """Qwen4's GGUFs (tokenizer.ggml.pre qwen4) split text as Qwen3.5's
         do, but as its tiktoken tokenizer and tokenizer-compat tokenizer.json

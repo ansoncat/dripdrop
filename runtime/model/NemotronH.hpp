@@ -2,7 +2,11 @@
 
 // Nemotron 3.5 Bolt and Super (GGUF architecture nemotron_h_moe, model type
 // nemotron_h_moe_text): 88 layers of one block each, behind its own RMS norm,
-// in the same order.
+// in the same order. Nemotron 3.5 Lightning and Nemotron-Labs Cascade-3
+// (30B-A3B, one architecture) run 52 layers of the same blocks, 2688 wide:
+// Mamba-2 of 64 heads, attention of 32 query heads, and a MoE whose routed
+// experts (128, top-6 scaled by 2.5, 1856 wide) and shared expert (3712) read
+// the hidden row itself, no latent.
 //  - Mamba-2 (40): in projection to z | x B C | dt, a 4-tap causal
 //    convolution with bias over x B C and SiLU, the selective scan of 128
 //    heads of 64 rows over a 128-column state shared by 8 groups, a D skip,
@@ -58,18 +62,25 @@ inline constexpr std::array<uint16_t, kBoltLayers> kBoltExpertWidths = {
     0,    2560, 0, 0,    2560, 0, 2560, 0, 2304, 0, 2304, 0, 2560, 0, 0,    2048, 0, 2304, 0, 2304, 0, 2048,
     0,    2048, 0, 0,    2048, 0, 2304, 0, 2304, 0, 2560, 0, 0,    2560, 0, 2560, 0, 2560, 0, 2560, 0, 2560};
 
+// Lightning's and Cascade-3's blocks (their configs' hybrid_override_pattern,
+// * for attention there).
+inline constexpr std::string_view kNemotron30bBlocks = "MEMEMAEMEMEMAEMEMEMAEMEMEMAEMEMEMAEMEMEMEMAEMEMEMEME";
+static_assert(kNemotron30bBlocks.size() == 52);
+
 constexpr NemotronBlock boltBlock(uint32_t layer) noexcept {
   return kBoltBlocks[layer] == 'M' ? NemotronBlock::Mamba
          : kBoltBlocks[layer] == 'A' ? NemotronBlock::Attention
                                      : NemotronBlock::Moe;
 }
 
-constexpr std::array<uint64_t, 2> boltMask(char block) noexcept {
+// The layers of `blocks` that are `block`'s.
+constexpr std::array<uint64_t, 2> blockMask(std::string_view blocks, char block) noexcept {
   std::array<uint64_t, 2> mask{};
-  for (uint32_t layer = 0; layer < kBoltLayers; ++layer)
-    if (kBoltBlocks[layer] == block) mask[layer / 64] |= uint64_t{1} << (layer % 64);
+  for (uint32_t layer = 0; layer < blocks.size(); ++layer)
+    if (blocks[layer] == block) mask[layer / 64] |= uint64_t{1} << (layer % 64);
   return mask;
 }
+constexpr std::array<uint64_t, 2> boltMask(char block) noexcept { return blockMask(kBoltBlocks, block); }
 
 struct NemotronHLayout final : QwenHybridLayout {
   static constexpr std::string_view modelType = "nemotron_h_moe_text";
@@ -93,10 +104,10 @@ struct NemotronHLayout final : QwenHybridLayout {
   // Mamba-2: the in projection's rows (z | x B C | dt) and the inner width.
   uint32_t mambaInnerSize = 8192;
   uint32_t mambaInProjectionRows = 18560;
-  // The MoE: the latent the routed experts run in, the shared expert's width
-  // and the routed weights' scale; the most experts and the widest of any
-  // layer, which size the plans' scratch (QwenTargetDimensions::experts and
-  // expertIntermediateSize hold them).
+  // The MoE: the latent the routed experts run in (0 for none: they read the
+  // hidden row), the shared expert's width and the routed weights' scale; the
+  // most experts and the widest of any layer, which size the plans' scratch
+  // (QwenTargetDimensions::experts and expertIntermediateSize hold them).
   uint32_t moeLatentSize = 1024;
   uint32_t sharedIntermediateSize = 5376;
   float routedScale = 5.0F;
@@ -150,7 +161,7 @@ struct NemotronHLayout final : QwenHybridLayout {
   // its expert store's, which each layer's narrows to its own (this hides
   // QwenHybridLayout's, of the Qwen families' MoE).
   [[nodiscard]] constexpr ops::MoeShape moeBlockShape() const noexcept {
-    return {.hiddenSize = moeLatentSize,
+    return {.hiddenSize = moeLatentSize ? moeLatentSize : hiddenSize,
             .experts = experts,
             .expertsPerToken = expertsPerToken,
             .expertIntermediateSize = expertIntermediateSize,
@@ -158,10 +169,17 @@ struct NemotronHLayout final : QwenHybridLayout {
             .sharedSlices = 0,
             .sharedGate = false,
             .activation = ops::MoeActivation::ReluSquared,
-            .routerInputSize = hiddenSize,
+            // Without a latent the router reads the experts' own rows.
+            .routerInputSize = moeLatentSize ? hiddenSize : 0,
             .routedScale = routedScale};
   }
-  [[nodiscard]] static constexpr NemotronBlock block(uint32_t layer) noexcept { return boltBlock(layer); }
+  // A layer's block, as the target's masks name it: attention, Mamba-2, else
+  // a MoE.
+  [[nodiscard]] static constexpr NemotronBlock block(const QwenTargetDimensions &target, uint32_t layer) noexcept {
+    return target.isFullAttentionLayer(layer) ? NemotronBlock::Attention
+           : target.isRecurrentLayer(layer)   ? NemotronBlock::Mamba
+                                              : NemotronBlock::Moe;
+  }
   // A MoE layer's routed experts and their width, 0 elsewhere: Bolt's own
   // (kBoltExperts, kBoltExpertWidths), told apart by the experts a token
   // takes; any other family's every MoE layer has the target's.
@@ -169,12 +187,12 @@ struct NemotronHLayout final : QwenHybridLayout {
     return target.expertsPerToken == 9;
   }
   [[nodiscard]] static constexpr uint32_t layerExperts(const QwenTargetDimensions &target, uint32_t layer) noexcept {
-    if (block(layer) != NemotronBlock::Moe) return 0;
+    if (block(target, layer) != NemotronBlock::Moe) return 0;
     return boltTables(target) ? kBoltExperts[layer] : target.experts;
   }
   [[nodiscard]] static constexpr uint32_t layerExpertWidth(const QwenTargetDimensions &target,
                                                            uint32_t layer) noexcept {
-    if (block(layer) != NemotronBlock::Moe) return 0;
+    if (block(target, layer) != NemotronBlock::Moe) return 0;
     return boltTables(target) ? kBoltExpertWidths[layer] : target.expertIntermediateSize;
   }
 };
@@ -196,7 +214,61 @@ inline constexpr NemotronHLayout kNemotronSuperLayout{[] {
 static_assert(!NemotronHLayout::boltTables(kNemotronSuperLayout) && kNemotronSuperLayout.moeBlockShape().valid());
 static_assert(kNemotronSuperLayout.maximumContextTokens() == kMaximumServedContextTokens);
 
+// Nemotron 3.5 Lightning 30B-A3B: 52 layers 2688 wide, its MoE without a
+// latent; served from its 262K window.
+inline constexpr NemotronHLayout kNemotronLightningLayout{[] {
+  QwenHybridLayout family = NemotronHLayout{};
+  family.layers = static_cast<uint32_t>(kNemotron30bBlocks.size());
+  family.hiddenSize = 2688;
+  // x | B | C: 4096 + 2 * 8 groups * 128.
+  family.convolutionDimension = 6144;
+  family.gdnValueHeads = 64;
+  family.experts = 128;
+  family.expertsPerToken = 6;
+  family.expertIntermediateSize = 1856;
+  family.attentionMask = blockMask(kNemotron30bBlocks, 'A');
+  family.recurrentMask = blockMask(kNemotron30bBlocks, 'M');
+  family.family = "Nemotron-3.5-Lightning";
+  NemotronHLayout layout{family};
+  layout.mambaInnerSize = 4096;
+  // z | x B C | dt: 4096 + 6144 + 64.
+  layout.mambaInProjectionRows = 10304;
+  layout.moeLatentSize = 0;
+  layout.sharedIntermediateSize = 3712;
+  layout.routedScale = 2.5F;
+  return layout;
+}()};
+// Nemotron-Labs Cascade-3 30B-A3B: Lightning's blocks and widths,
+// post-trained again from its base, with a 1M-token window served to
+// kMaximumServedContextTokens.
+inline constexpr NemotronHLayout kNemotronCascade3Layout{[] {
+  NemotronHLayout layout = kNemotronLightningLayout;
+  layout.nativeContextTokens = 1'048'576;
+  layout.servedContextLimit = kMaximumServedContextTokens;
+  layout.family = "Nemotron-Labs-Cascade-3";
+  return layout;
+}()};
+
+// The family a target of `target`'s dimensions is of, which states the sizes
+// its dimensions do not (the Mamba-2 inner width, the latent, the shared
+// expert's width and the routed scale): Lightning's and Cascade-3's, of 52
+// layers, else Bolt's and Super's.
+inline constexpr NemotronHLayout kNemotronBoltLayout{};
+[[nodiscard]] constexpr const NemotronHLayout &nemotronFamily(const QwenTargetDimensions &target) noexcept {
+  return target.layers == kNemotronLightningLayout.layers ? kNemotronLightningLayout : kNemotronBoltLayout;
+}
+
 static_assert(NemotronHLayout::boltTables(NemotronHLayout{}) && NemotronHLayout{}.moeBlockShape().valid());
+static_assert(!NemotronHLayout::boltTables(kNemotronLightningLayout) &&
+              kNemotronLightningLayout.moeBlockShape().valid() &&
+              kNemotronLightningLayout.moeBlockShape().hiddenSize == 2688);
+static_assert(kNemotronLightningLayout.attentionLayerCount() == 6 &&
+              kNemotronLightningLayout.recurrentLayerCount() == 23);
+static_assert(kNemotronCascade3Layout.maximumContextTokens() == kMaximumServedContextTokens);
+static_assert(kNemotronLightningLayout.mambaInProjectionRows ==
+              2 * kNemotronLightningLayout.mambaInnerSize +
+                  2 * kNemotronLightningLayout.gdnKeyHeads * kNemotronLightningLayout.gdnHeadDimension +
+                  kNemotronLightningLayout.gdnValueHeads);
 static_assert(NemotronHLayout{}.attentionLayerCount() == 8 && NemotronHLayout{}.recurrentLayerCount() == 40);
 static_assert(NemotronHLayout{}.gdnStateLayout().recurrentRows == 64 &&
                   NemotronHLayout{}.gdnStateLayout().recurrentColumns == 128,

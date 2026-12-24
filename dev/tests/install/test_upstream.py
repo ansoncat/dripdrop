@@ -28,6 +28,7 @@ from dev.tests import fixture_files
 from dev.tests.install.test_cached import cached_main, qwen4_gguf, vision_target
 from dev.tests.installer_fixtures import (
     BOLT,
+    CASCADE3,
     CONFIGS,
     DENSE,
     DRAFT_COMMIT,
@@ -38,6 +39,7 @@ from dev.tests.installer_fixtures import (
     ISTA,
     ISTA_FIRST,
     ISTA_TABLES,
+    LIGHTNING,
     MODEL,
     MOE,
     PROCESSOR,
@@ -261,7 +263,7 @@ class UpstreamTest(unittest.TestCase):
         # Glimmer's release's).
         for family in families.FAMILIES:
             # Nemotron's and DeepSeek-V4.1's releases are GGUF alone.
-            if family in (BOLT, SUPER, *DRAFTLESS):
+            if family in (BOLT, SUPER, LIGHTNING, CASCADE3, *DRAFTLESS):
                 continue
             config = mlx_target(self.root / family.name, family) / "config.json"
             draft = draft_dir(self.root / family.name / "draft", family)
@@ -293,7 +295,8 @@ class UpstreamTest(unittest.TestCase):
             gguf_check = headers(family)
             drafts = (
                 ({},)
-                if family in DRAFTLESS
+                # Lightning and Cascade-3 have no draft installed yet.
+                if family in (*DRAFTLESS, LIGHTNING, CASCADE3)
                 else ({}, {"draft": configs / "draft" / "config.json"})
             )
             for arguments in drafts:

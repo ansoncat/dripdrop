@@ -782,7 +782,9 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
     // grid keeps the cores busy anyway, each runs several column tiles in turn.
     const uint64_t downThreadgroups =
         uint64_t{rows} * shape.routesPerToken() / uint32_t(MoeExpertTile::M32) * downColumns;
+    // Of rows of whole threadgroups' column tiles alone (Lightning's 2688 are 42).
     if (!config.chainedPasses && shape.expertIntermediateSize <= calibration.moe.wideDownInputs &&
+        downColumns % kMoeDownColumnTiles == 0 &&
         downThreadgroups >= uint64_t{calibration.moe.wideDownFromThreadgroups} * calibration.cores)
       config.downColumnTiles = kMoeDownColumnTiles;
     return config;

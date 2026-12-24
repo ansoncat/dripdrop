@@ -161,6 +161,33 @@ namespace bf16 fp32 64db31cf058d2ad07c0a0ad6121182bb
 state bf16 cell 86507520 lane 294404096 cached 91226112
 namespace int8 bf16 458059b655584c3236b927ff6409b59c
 namespace bf16 bf16 7f337b48f7ddee464fd7dd89ae35a4e3
+family Nemotron-3.5-Lightning
+facts experts 1 recurrent-state 1 ple-table 0 sparse-kv 0 dense-ffn 0 context 262144..262144 activations auto
+kv layers 6 heads 2 dimension 128 index 0
+kv int8 page 101376 index-page 0 alignment 256 extents 768..1792
+kv int8 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:0 512:0 1000:768 4095:1280 4096:1024 10000:768 65535:1280 65536:1024 100000:1280 262144:1024 1000000:1792
+kv bf16 page 196608 index-page 0 alignment 4 extents 344..1024
+kv bf16 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:508 512:512 1000:500 4095:372 4096:512 10000:500 65535:516 65536:512 100000:500 262144:512 1000000:500
+state fp32 cell 49364992 lane 123240448 cached 49364992
+namespace int8 fp32 aefee4ebafca57110117e6c124aaf977
+namespace bf16 fp32 986eb74ca75db39bdb4d0bc89831dc5d
+state bf16 cell 25247744 lane 75005952 cached 25247744
+namespace int8 bf16 7d80a2792d4bea45e8bea5f212428e8f
+namespace bf16 bf16 96b6704d935c8a0988b9290e6802d30e
+family Nemotron-Labs-Cascade-3
+facts experts 1 recurrent-state 1 ple-table 0 sparse-kv 0 dense-ffn 0 context 1048576..1010000 activations auto
+kv layers 6 heads 2 dimension 128 index 0
+kv int8 page 101376 index-page 0 alignment 256 extents 768..1792
+kv int8 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:0 512:0 1000:768 4095:1280 4096:1024 10000:768 65535:1280 65536:1024 100000:1280 262144:1024 1000000:1792
+kv bf16 page 196608 index-page 0 alignment 4 extents 344..1024
+kv bf16 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:508 512:512 1000:500 4095:372 4096:512 10000:500 65535:516 65536:512 100000:500 262144:512 1000000:500
+state fp32 cell 49364992 lane 123240448 cached 49364992
+namespace int8 fp32 aefee4ebafca57110117e6c124aaf977
+namespace bf16 fp32 986eb74ca75db39bdb4d0bc89831dc5d
+state bf16 cell 25247744 lane 75005952 cached 25247744
+namespace int8 bf16 7d80a2792d4bea45e8bea5f212428e8f
+namespace bf16 bf16 96b6704d935c8a0988b9290e6802d30e
+
 family DeepSeek-V4.1-Flash
 facts experts 1 recurrent-state 0 ple-table 1 sparse-kv 0 dense-ffn 0 context 1048576..1048576 activations auto
 kv layers 4 heads 1 dimension 512 index 0 values-token-major

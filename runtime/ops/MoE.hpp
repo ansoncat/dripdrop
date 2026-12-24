@@ -139,9 +139,11 @@ struct MoeShape final {
   bool trellisExperts = false;
 
   [[nodiscard]] constexpr bool valid() const noexcept {
-    // Experts of an intermediate width that fills 64-column tiles, and a
-    // routing compiled for the router, shared slices, gate and experts.
-    return hiddenSize && hiddenSize % 256 == 0 && experts && expertsPerToken && expertsPerToken <= experts &&
+    // Rows that fill 64-column tiles (the expert passes' output tiles; the
+    // gather and combine run 256 columns a part, the last as many as the rows
+    // have), experts of an intermediate width that does too, and a routing
+    // compiled for the router, shared slices, gate and experts.
+    return hiddenSize && hiddenSize % 64 == 0 && experts && expertsPerToken && expertsPerToken <= experts &&
            expertIntermediateSize && expertIntermediateSize % 64 == 0 && compiledRouting() &&
            routerInput() % 32 == 0 &&
            (router == MoeRouter::SigmoidBiased ? routedScale > 0 : selectionBias || routedScale == 1.0f);

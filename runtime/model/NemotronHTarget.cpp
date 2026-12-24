@@ -27,12 +27,21 @@ constexpr uint64_t kAlignment = 256;
 
 uint64_t alignUp(uint64_t bytes) { return (bytes + kAlignment - 1) / kAlignment * kAlignment; }
 
-// The bytes of each tensor of rows the decode and prefill scratch hold, in
-// order: packed, y, gated, latent, MoE latent, shared mid.
-std::array<uint64_t, 6> rowTensorBytes(uint64_t rows) {
-  const NemotronHLayout layout;
+// A gated row's bytes: its BF16 values, or the Mamba-2 prefill's prepared
+// inputs of the row (addPrefillMamba), which it holds before the grouped norm
+// writes it, where those are wider (Lightning's 64 heads of an inner 4096).
+uint64_t gatedRowBytes(const QwenTargetDimensions &g) {
+  return std::max<uint64_t>(uint64_t{nemotronFamily(g).mambaInnerSize} * 2,
+                            ops::Mamba2::prefillInputBytes(mamba2Shape(g), 1));
+}
+
+// The bytes of each tensor of rows the decode and prefill scratch hold for a
+// target of `g`'s family, in order: packed, y, gated, latent, MoE latent,
+// shared mid; a family without a latent holds none of the latent's.
+std::array<uint64_t, 6> rowTensorBytes(const QwenTargetDimensions &g, uint64_t rows) {
+  const NemotronHLayout &layout = nemotronFamily(g);
   return {rows * layout.mambaInProjectionRows * 2, rows * layout.mambaInnerSize * 4,
-          rows * layout.mambaInnerSize * 2,        rows * layout.moeLatentSize * 2,
+          rows * gatedRowBytes(g),                 rows * layout.moeLatentSize * 2,
           rows * layout.moeLatentSize * 2,         rows * layout.sharedIntermediateSize * 2};
 }
 
@@ -49,13 +58,15 @@ struct MambaPrefillSlice final {
 };
 
 std::array<MambaPrefillSlice, 3> mambaPrefillPlacement(const QwenTargetGeometry &g) {
-  const auto rows = rowTensorBytes(kPrefillScratchRows);
-  const NemotronHLayout layout;
+  const auto rows = rowTensorBytes(g, kPrefillScratchRows);
+  const NemotronHLayout &layout = nemotronFamily(g);
   const uint64_t routes = g.ffnKind == QwenFfnKind::SparseMoe
                               ? uint64_t{ExecutionLimits::prefillTokenBudget} * g.expertsPerToken
                               : 0;
   const uint64_t interCap = routes * g.expertIntermediateSize * sizeof(uint16_t);
-  const uint64_t inputCap = routes * layout.moeLatentSize * sizeof(uint16_t);
+  // The routed rows' width: the latent's, else the target's own row.
+  const uint64_t routed = layout.moeLatentSize ? layout.moeLatentSize : g.hiddenSize;
+  const uint64_t inputCap = routes * routed * sizeof(uint16_t);
   uint64_t interUsed = 0, inputUsed = 0;
   std::array<MambaPrefillSlice, 3> result{};
   for (size_t i = 0; i < 3; ++i) {
@@ -78,7 +89,7 @@ std::array<MambaPrefillSlice, 3> mambaPrefillPlacement(const QwenTargetGeometry 
 std::vector<uint64_t> decodeTensorBytes(const QwenTargetGeometry &g) {
   if (!g.lanes || g.lanes > ExecutionLimits::forkFamilyLanes)
     throw std::invalid_argument("Nemotron-H serves at most 8 requests at once");
-  const auto rows = rowTensorBytes(g.stepStorageRows());
+  const auto rows = rowTensorBytes(g, g.stepStorageRows());
   return {rows.begin(), rows.end()};
 }
 
@@ -87,7 +98,7 @@ std::vector<uint64_t> decodeTensorBytes(const QwenTargetGeometry &g) {
 // latent rows of each chunk of a group past the first (the first's are the
 // rows').
 std::vector<uint64_t> prefillTensorBytes(const QwenTargetGeometry &g, uint32_t prefillChunks) {
-  const auto rows = rowTensorBytes(kPrefillScratchRows);
+  const auto rows = rowTensorBytes(g, kPrefillScratchRows);
   const auto mamba = mambaPrefillPlacement(g);
   std::vector<uint64_t> bytes;
   bytes.reserve(11 + prefillChunks);
@@ -198,7 +209,7 @@ void NemotronHTarget::addPrefillExperts(PrefillStep &step, uint32_t index) const
   const metal::MetalBuffer output = b.hidden[(index & 1) ^ 1];
   if (const auto *block = std::get_if<NemotronMoeWeights>(&weights_.layers[index].block)) {
     ops::MoE::addRouted(step.graph, step.ffn, block->experts, *step.moe);
-    addProjection(step, block->latentUp, rows(step).moeLatent, output, b.gdnOutput);
+    if (block->latentUp.outputSize) addProjection(step, block->latentUp, rows(step).moeLatent, output, b.gdnOutput);
   }
   if (step.decode) {
     if (const auto slot = geometry_.captureSlot(index))
@@ -288,7 +299,7 @@ void NemotronHTarget::addPrefillMamba(PrefillStep &step, const NemotronMambaWeig
   const NemotronHLayout &layout = weights_.layout;
   const ops::Mamba2Shape shape = mamba2Shape(geometry_);
   const uint64_t inputRowBytes = ops::Mamba2::prefillInputBytes(shape, 1);
-  if (inputRowBytes > uint64_t{layout.mambaInnerSize} * 2)
+  if (inputRowBytes > gatedRowBytes(geometry_))
     throw std::invalid_argument("Nemotron-H prefill inputs do not fit the gated rows");
   uint32_t begin = 0;
   metal::MetalBuffer convolution = sequence.convolutionIn[layer], recurrent = sequence.recurrentIn[layer];
@@ -387,15 +398,22 @@ void NemotronHTarget::addBlock(PrefillStep &step, const QwenAttentionWeights &bl
 // The router reads the normalized rows, the routed experts run in the latent
 // of the block's down projection (ops::MoE, addPrefillExperts), and the shared
 // expert reads the normalized rows: output = input + shared + latent up of the
-// routed experts' sum. A decode step's lanes route their rows alone.
+// routed experts' sum. Without a latent the routed experts read the
+// normalized rows and add their sum to input + shared into the output (the
+// normalized and the mixer's output rows are a prefill group's chunk's own,
+// targetGroupTensor). A decode step's lanes route their rows alone.
 void NemotronHTarget::addBlock(PrefillStep &step, const NemotronMoeWeights &block, metal::MetalBuffer input,
-                               metal::MetalBuffer) const {
+                               metal::MetalBuffer output) const {
   const QwenTargetPrefillBuffers &b = step.buffers;
   const Rows &r = rows(step);
-  addProjection(step, block.latentDown, b.normalized, latent(step));
   step.moe = operators_.moe(block.shape, geometry_.moeRouterFormat, step.rows,
                             step.decode ? ops::StepKind::Decode : ops::StepKind::Prefill);
-  step.ffn = {.input = latent(step), .output = r.moeLatent, .scratch = b.moe, .routerInput = b.normalized};
+  if (block.latentDown.outputSize) {
+    addProjection(step, block.latentDown, b.normalized, latent(step));
+    step.ffn = {.input = latent(step), .output = r.moeLatent, .scratch = b.moe, .routerInput = b.normalized};
+  } else {
+    step.ffn = {.input = b.normalized, .residual = b.gdnOutput, .output = std::move(output), .scratch = b.moe};
+  }
   if (const QwenTargetDecodeBuffers *d = step.decode) {
     step.ffn.lanes = d->step.lanes;
     step.ffn.laneRows = b.laneRows;

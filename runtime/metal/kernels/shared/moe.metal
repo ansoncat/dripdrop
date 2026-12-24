@@ -542,7 +542,9 @@ MOE_GROUP_ROUTES_VERIFIED_ENTRY(moe_group_routes_verified_e512_s0, SPLASH_MOE_WI
 // Copies each grouped row's input so every expert tile is a dense matrix of
 // its live rows. Threadgroup (tile, part) copies the part's 256 columns of
 // the tile's rows, eight rows at once, each thread eight columns (16 bytes,
-// rows of whole 256 columns starting 16-byte aligned) of one row.
+// rows of whole 8 columns starting 16-byte aligned) of one row; the last
+// part of a row not of whole 256 columns (2688, Nemotron 3.5 Lightning's)
+// copies the columns it has.
 kernel void moe_gather_rows(device const bfloat *input [[buffer(0)]],
                             device const uint *grouped_routes [[buffer(1)]],
                             device const MoeTileDescriptor *tiles [[buffer(2)]],
@@ -555,6 +557,8 @@ kernel void moe_gather_rows(device const bfloat *input [[buffer(0)]],
     return;
   const MoeTileDescriptor tile = tiles[group.x];
   const uint column = group.y * 256 + (thread_index % 32) * 8;
+  if (column >= params.input_size)
+    return;
   for (uint row = tile.first_row + thread_index / 32; row < tile.first_row + tile.rows; row += 8) {
     const uint route = grouped_routes[row];
     *reinterpret_cast<device uint4 *>(grouped_input + ulong(row) * params.input_size + column) =
@@ -715,8 +719,11 @@ kernel void moe_combine_routed(
 }
 
 // The ReLU^2 activation (ops::MoeActivation::ReluSquared) in place on bf16
-// up projections: bf16(max(x, 0)^2). A thread per element.
-kernel void relu_squared(device bfloat *values [[buffer(0)]], uint element [[thread_position_in_grid]]) {
+// up projections: bf16(max(x, 0)^2). A thread per element of `count`.
+kernel void relu_squared(device bfloat *values [[buffer(0)]], constant uint &count [[buffer(1)]],
+                         uint element [[thread_position_in_grid]]) {
+  if (element >= count)
+    return;
   const float v = max(float(values[element]), 0.0f);
   values[element] = bfloat(v * v);
 }

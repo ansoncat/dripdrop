@@ -356,7 +356,7 @@ void addGather(metal::CommandGraph &graph, const MoeBuffers &buffers, const MoeP
             {buffers.input, scratch.groupedRoutes, scratch.tileDescriptors,
              scratch.tileCount, scratch.groupedInput},
             MoeGatherParams{shape.hiddenSize, shape.routesPerToken()},
-            {plan.maximumTiles(), shape.hiddenSize / 256, 1});
+            {plan.maximumTiles(), (shape.hiddenSize + 255) / 256, 1});
 }
 
 // A trellis block's passes over its grouped tiles (kernels/shared/trellis_moe.metal): the grouped rows rotated in
@@ -483,7 +483,7 @@ void MoE::addCombine(metal::CommandGraph &graph, const MoeBuffers &buffers, cons
   }
   if (!buffers.residual) {
     graph.add("moe_combine_routed", {scratch.expertOutput, scratch.routeRows, scratch.routingWeights, buffers.output},
-              params, {plan.rows(), shape.hiddenSize / 256, 1});
+              params, {plan.rows(), (shape.hiddenSize + 255) / 256, 1});
     return;
   }
   // From 64 rows (a prefill chunk, or a decode step of four lanes' 16-row
@@ -499,7 +499,7 @@ void MoE::addCombine(metal::CommandGraph &graph, const MoeBuffers &buffers, cons
   graph.add("moe_combine",
             {scratch.expertOutput, scratch.routeRows, scratch.routingWeights,
              buffers.residual, buffers.output},
-            params, {plan.rows(), shape.hiddenSize / 256, 1});
+            params, {plan.rows(), (shape.hiddenSize + 255) / 256, 1});
 }
 
 void MoE::addRouting(metal::CommandGraph &graph, const MoeBuffers &buffers, const BlockMoeWeights &weights,
@@ -639,9 +639,9 @@ void MoE::addRoutes(metal::CommandGraph &graph, const metal::MetalBuffer &input,
 }
 
 void MoE::addReluSquared(metal::CommandGraph &graph, const metal::MetalBuffer &values, uint64_t elements) {
-  if (elements % 256) throw std::invalid_argument("ReLU^2 runs whole 256-value groups");
+  if (!elements || elements > UINT32_MAX) throw std::invalid_argument("invalid ReLU^2 values");
   requireBytes(values, elements * sizeof(uint16_t), "ReLU^2 values");
-  graph.add("relu_squared", {values}, {elements / 256, 1, 1}, {256, 1, 1});
+  graph.add("relu_squared", {values}, static_cast<uint32_t>(elements), {(elements + 255) / 256, 1, 1}, {256, 1, 1});
 }
 
 uint32_t MoE::expertLoadGroups(const MoeExpertLoadParams &params) noexcept {

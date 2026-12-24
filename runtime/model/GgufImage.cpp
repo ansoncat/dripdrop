@@ -935,17 +935,19 @@ struct Qwen4ExpGguf final {
 // the Mamba-2 vectors and convolution F32 as stored, the router F32 or BF16.
 struct NemotronHGguf final {
   static constexpr std::string_view architecture = NemotronHLayout::ggufArchitecture;
-  static constexpr NemotronHLayout kLayout{};
 
   template <class Expect, class ExpectFloat, class ExpectArray>
   static void metadata(const Expect &, const ExpectFloat &, const ExpectArray &, const QwenTargetDimensions &) {}
 
   // Super's GGUFs state its epsilon as attention.layer_norm_epsilon and no
   // gating function, which llama.cpp takes as sigmoid; they hold an MTP
-  // layer after the target's (nextn_predict_layers), which is never loaded.
+  // layer after the target's (nextn_predict_layers), which is never loaded,
+  // as Lightning's do. A family without a latent (Lightning's, Cascade-3's)
+  // states none, or 0.
   template <class Expect, class ExpectFloat>
   static void requireMetadata(const GgufMetadata &metadata, const Expect &expect, const ExpectFloat &expectFloat,
                               const QwenTargetDimensions &g) {
+    const NemotronHLayout &kLayout = nemotronFamily(g);
     const std::string arch(architecture);
     const auto present = [&](const char *key) {
       return metadata.unsignedValue(arch + "." + key) || metadata.floatValue(arch + "." + key);
@@ -966,7 +968,7 @@ struct NemotronHGguf final {
     expect("expert_count", g.experts);
     expect("expert_shared_feed_forward_length", kLayout.sharedIntermediateSize);
     expect("expert_shared_count", 1);
-    expect("moe_latent_size", kLayout.moeLatentSize);
+    if (kLayout.moeLatentSize || present("moe_latent_size")) expect("moe_latent_size", kLayout.moeLatentSize);
     if (present("expert_gating_func")) expect("expert_gating_func", 2); // sigmoid
     expect("expert_weights_norm", 1);
     expectFloat("expert_weights_scale", kLayout.routedScale);
@@ -988,18 +990,18 @@ struct NemotronHGguf final {
         ok = found ? (*found)[layer] == value(layer) : !value(layer) || *scalar == value(layer);
       if (!ok) mismatched += (mismatched.empty() ? "" : ", ") + std::string(key);
     };
-    const auto moe = [](uint32_t layer) { return NemotronHLayout::block(layer) == NemotronBlock::Moe; };
+    const auto moe = [&](uint32_t layer) { return NemotronHLayout::block(g, layer) == NemotronBlock::Moe; };
     check("feed_forward_length", [&](uint32_t layer) { return NemotronHLayout::layerExpertWidth(g, layer); });
     check("expert_feed_forward_length", [&](uint32_t layer) { return NemotronHLayout::layerExpertWidth(g, layer); });
     check("attention.head_count_kv", [&](uint32_t layer) {
-      return NemotronHLayout::block(layer) == NemotronBlock::Attention ? g.attentionKvHeads : 0;
+      return NemotronHLayout::block(g, layer) == NemotronBlock::Attention ? g.attentionKvHeads : 0;
     });
     check("expert_used_count", [&](uint32_t layer) { return moe(layer) ? g.expertsPerToken : 0; });
     if (!mismatched.empty()) throw GgufError("GGUF metadata does not match the target: " + mismatched);
   }
 
-  static uint32_t imageType(uint32_t index) {
-    switch (NemotronHLayout::block(index)) {
+  static uint32_t imageType(const QwenTargetDimensions &g, uint32_t index) {
+    switch (NemotronHLayout::block(g, index)) {
     case NemotronBlock::Mamba: return 0;
     case NemotronBlock::Attention: return 1;
     case NemotronBlock::Moe: return 4;
@@ -1010,8 +1012,9 @@ struct NemotronHGguf final {
   static void layer(Builder &b, const QwenTargetDimensions &g, uint32_t index) {
     const std::string p = prefix(index);
     const uint64_t hidden = g.hiddenSize;
+    const NemotronHLayout &kLayout = nemotronFamily(g);
     b.floatNorm(p + "attn_norm.weight", hidden);
-    switch (NemotronHLayout::block(index)) {
+    switch (NemotronHLayout::block(g, index)) {
     case NemotronBlock::Mamba: {
       const uint64_t channels = g.convolutionDimension, heads = g.gdnValueHeads, inner = kLayout.mambaInnerSize;
       b.allowScaledQ8_0(true);
@@ -1040,12 +1043,14 @@ struct NemotronHGguf final {
                      shared = kLayout.sharedIntermediateSize;
       b.floatTensor(p + "ffn_gate_inp.weight", experts, hidden);
       b.floatNorm(p + "exp_probs_b.bias", experts);
-      b.quantized(p + "ffn_latent_down.weight", latent, hidden);
+      // The routed experts' rows: the latent's, else the hidden rows.
+      const uint64_t routed = latent ? latent : hidden;
+      if (latent) b.quantized(p + "ffn_latent_down.weight", latent, hidden);
       b.ungatedExperts();
-      b.expertTensor(p + "ffn_up_exps.weight", experts * width, latent);
-      b.expertTensor(p + "ffn_down_exps.weight", experts * latent, width);
+      b.expertTensor(p + "ffn_up_exps.weight", experts * width, routed);
+      b.expertTensor(p + "ffn_down_exps.weight", experts * routed, width);
       b.ungatedExpertScales(p + "ffn_up_exps.weight", p + "ffn_down_exps.weight", experts);
-      b.quantized(p + "ffn_latent_up.weight", hidden, latent);
+      if (latent) b.quantized(p + "ffn_latent_up.weight", hidden, latent);
       b.quantized(p + "ffn_up_shexp.weight", shared, hidden);
       b.quantized(p + "ffn_down_shexp.weight", hidden, shared);
       break;
@@ -1294,7 +1299,7 @@ std::vector<Image> targetImages(const GgufFile &file, const QwenTargetDimensions
 }
 
 template <class Family> uint32_t layerImageType(const QwenTargetDimensions &g, uint32_t index) {
-  if constexpr (std::is_same_v<Family, NemotronHGguf>) return NemotronHGguf::imageType(index);
+  if constexpr (std::is_same_v<Family, NemotronHGguf>) return NemotronHGguf::imageType(g, index);
   else return g.isFullAttentionLayer(index) ? 1u : 0u;
 }
 
