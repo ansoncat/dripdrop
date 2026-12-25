@@ -87,7 +87,8 @@ constexpr float kScale = 0.08838834765F;
 // heads and causality, so every attention core instantiation runs; and Muse
 // Glimmer's draft, 32 over 8 at 6656, whose q/k norms are of epsilon 1e-5;
 // Nemotron-Labs Cascade-3's DFlash2 draft (32 over 2 at 2688, causal, of
-// epsilon 1e-5) and 32 over 2 seeing the block whole.
+// epsilon 1e-5) and 32 over 2 seeing the block whole; 16 over 2 of
+// epsilon 1e-5.
 constexpr std::array kShapes{
     DraftAttentionShape{5120, 1280, 6144, 4096, 32, 8, 128},
     DraftAttentionShape{2560, 640, 6144, 4096, 32, 8, 128},
@@ -98,7 +99,8 @@ constexpr std::array kShapes{
     DraftAttentionShape{2048, 512, 6144, 4096, 32, 8, 128, true},
     DraftAttentionShape{6656, 1664, 6144, 4096, 32, 8, 128, false, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5},
     DraftAttentionShape{2688, 672, 4608, 4096, 32, 2, 128, true, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5},
-    DraftAttentionShape{2048, 512, 4608, 4096, 32, 2, 128, false}};
+    DraftAttentionShape{2048, 512, 4608, 4096, 32, 2, 128, false},
+    DraftAttentionShape{2048, 512, 2560, 2048, 16, 2, 128, true, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5}};
 
 // A shape's query groups, and the KV head whose keys and values group
 // `group`'s four query heads read.

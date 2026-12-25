@@ -181,10 +181,13 @@ constexpr std::string_view kLargeMoeGgufConfig =
 // LiLiCorr source of Nemotron-H's), named in draft/.
 model::ModelDescriptor inspect(const SourceModel &model, std::string_view adapter = {}, std::string_view draftGguf = {}) {
   const test::TemporaryDirectory root("splash-source-model");
-  std::filesystem::create_directory(root.path() / "draft");
   test::writeFile(root.path() / "model.json", model.record);
   test::writeFile(root.path() / "config.json", model.config);
-  test::writeFile(root.path() / "draft" / "config.json", model.draft);
+  // A model of no draft config is installed without a draft (no draft/).
+  if (!model.draft.empty()) {
+    std::filesystem::create_directory(root.path() / "draft");
+    test::writeFile(root.path() / "draft" / "config.json", model.draft);
+  }
   if (!draftGguf.empty()) test::writeFile(root.path() / "draft" / std::string(draftGguf), "");
   if (!adapter.empty()) {
     std::filesystem::create_directory(root.path() / "lora");
@@ -283,6 +286,27 @@ void testFamilies(const std::filesystem::path &fixtures) {
               std::get<model::NemotronHLayout>(cascadeDescriptor.target).maskToken == 18 &&
               cascadeDescriptor.draft == test::nemotronCascade3Draft(),
           "a GGUF Nemotron-Labs Cascade-3 made another descriptor");
+  // A draft's mask token is one of the reserved 18 to 999, as NVIDIA's
+  // Lightning drafts' 990 is.
+  const SourceModel cascade =
+      mlxModel(fixtures, "nemotron-labs-cascade-3").with(&SourceModel::record, R"("mlx-affine")", R"("gguf")");
+  const auto masked = [&](uint32_t token) {
+    return cascade.with(&SourceModel::draft, R"("mask_token_id": 18)", R"("mask_token_id": )" + std::to_string(token));
+  };
+  for (const uint32_t token : {990u, 999u})
+    require(std::get<model::NemotronHLayout>(inspect(masked(token)).target).maskToken == token,
+            "a Cascade-3 draft's reserved mask token " + std::to_string(token) + " was not its layout's");
+  for (const uint32_t token : {17u, 1000u})
+    refuses(masked(token), "is not one of the target's reserved tokens 18 to 999",
+            "a Cascade-3 draft's mask token outside the reserved tokens was accepted");
+  // Without a draft, Lightning and Cascade-3 hold no mask token and decode a
+  // token a cycle.
+  for (const std::string_view family : {"nemotron-3.5-lightning", "nemotron-labs-cascade-3"}) {
+    const model::ModelDescriptor alone = inspect(SourceModel{
+        cascade.record, text(fixtures / std::string(family) / "config.json"), ""});
+    require(std::get<model::NemotronHLayout>(alone.target).maskToken == 0 && !alone.draft.present() && alone.valid(),
+            std::string(family) + " without a draft made another descriptor");
+  }
   // Its LiLiCorr GGUF beside the converted draft is no DSpark draft.
   require(inspect(mlxModel(fixtures, "nemotron-3.5-bolt").with(&SourceModel::record, R"("mlx-affine")", R"("gguf")"),
                   {}, "Bolt-LiLiCorr.gguf")
