@@ -92,12 +92,14 @@ gguf::Image layerImage(const SafetensorsCheckpoint &checkpoint, const DFlashDraf
   const uint64_t hidden = layout.hiddenSize, kv = uint64_t{layout.kvHeads} * layout.attentionHeadDimension;
   const auto convolution = [&](const std::string &name) {
     b.stored(name + ".base_kernel", {SPLASH_DRAFT_CONVOLUTION_STAGES, SPLASH_DRAFT_CONVOLUTION_TAPS, hidden});
-    // The checkpoint's rows, which plane tiles pad to the layout's (a
-    // 2688-wide draft's 672 to 704, draft_dynamic_width).
+    // The checkpoint's draft_dynamic_weights rows, which plane tiles pad to
+    // the layout's (a 2688-wide draft's 672 to 704, draft_dynamic_width); a
+    // checkpoint of other rows is refused, one of the padded rows held as is.
+    const uint64_t weights = draft_dynamic_weights(layout.hiddenSize);
     const SourceTensor *stored = checkpoint.find(name + ".kernel_projection.weight");
-    const uint64_t rows = stored && stored->shape.size() == 2 && stored->shape[0] < layout.dynamicSize &&
-                                  gguf::tiledRows(stored->shape[0]) == layout.dynamicSize
-                              ? stored->shape[0]
+    const uint64_t rows = stored && stored->shape.size() == 2 && stored->shape[0] == weights &&
+                                  gguf::tiledRows(weights) == layout.dynamicSize
+                              ? weights
                               : layout.dynamicSize;
     b.projection({{name + ".kernel_projection", rows}}, hidden);
   };
