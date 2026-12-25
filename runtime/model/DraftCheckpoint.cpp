@@ -35,8 +35,9 @@ public:
 
   // A projection of `columns` inputs: its parts' rows in order, af4g64
   // planes of BF16 tensors, or with `fractionalQ4` Q4_K planes of packed INT4
-  // modules (safetensors::fractionalQuantized); a part stored the other way
-  // is refused.
+  // modules (safetensors::fractionalQuantized), zero rows padding them to
+  // whole plane tiles (a 2688-wide draft's 672 dynamic rows); a part stored
+  // the other way is refused.
   void projection(std::initializer_list<std::pair<std::string, uint64_t>> parts, uint64_t columns,
                   bool fractionalQ4 = false) {
     const uint32_t id = fractionalQ4 ? GGUF_FMT_Q4K : GGUF_FMT_AF4G64;
@@ -58,7 +59,7 @@ public:
       }
       rows += count;
     }
-    gguf::Repack repack = image_.planes(id, rows, columns, parts.begin()->first);
+    gguf::Repack repack = image_.planes(id, gguf::tiledRows(rows), columns, parts.begin()->first);
     repack.sources = std::move(sources);
     image_.repack(std::move(repack));
   }
@@ -91,7 +92,14 @@ gguf::Image layerImage(const SafetensorsCheckpoint &checkpoint, const DFlashDraf
   const uint64_t hidden = layout.hiddenSize, kv = uint64_t{layout.kvHeads} * layout.attentionHeadDimension;
   const auto convolution = [&](const std::string &name) {
     b.stored(name + ".base_kernel", {SPLASH_DRAFT_CONVOLUTION_STAGES, SPLASH_DRAFT_CONVOLUTION_TAPS, hidden});
-    b.projection({{name + ".kernel_projection", layout.dynamicSize}}, hidden);
+    // The checkpoint's rows, which plane tiles pad to the layout's (a
+    // 2688-wide draft's 672 to 704, draft_dynamic_width).
+    const SourceTensor *stored = checkpoint.find(name + ".kernel_projection.weight");
+    const uint64_t rows = stored && stored->shape.size() == 2 && stored->shape[0] < layout.dynamicSize &&
+                                  gguf::tiledRows(stored->shape[0]) == layout.dynamicSize
+                              ? stored->shape[0]
+                              : layout.dynamicSize;
+    b.projection({{name + ".kernel_projection", rows}}, hidden);
   };
   b.stored(prefix + "input_layernorm.weight", {hidden});
   convolution(prefix + "attention_conv");

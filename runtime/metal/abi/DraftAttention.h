@@ -56,13 +56,19 @@ inline constexpr bool draft_heads_compiled(uint32_t query_heads, uint32_t kv_hea
 // stage weighs a channel's row and the row before it, its two taps, each by
 // a base weight plus the dynamic weight of the channel's group of 16
 // channels. The draft projects every row's dynamic weights, for each stage,
-// tap and group of a `hidden`-wide layer.
+// tap and group of a `hidden`-wide layer (draft_dynamic_weights, the
+// checkpoint's kernel_projection rows), in rows of draft_dynamic_width: those
+// padded to whole 64-row plane tiles (QUANT_TILE_ROWS), whose zero rows
+// project values no stage reads. Only a 2688-wide draft's 672 pad (to 704).
 #define SPLASH_DRAFT_CONVOLUTION_STAGES 2u
 #define SPLASH_DRAFT_CONVOLUTION_TAPS 2u
 #define SPLASH_DRAFT_CONVOLUTION_GROUP 16u
-inline constexpr uint32_t draft_dynamic_width(uint32_t hidden) {
+inline constexpr uint32_t draft_dynamic_weights(uint32_t hidden) {
   return SPLASH_DRAFT_CONVOLUTION_STAGES * SPLASH_DRAFT_CONVOLUTION_TAPS *
          (hidden / SPLASH_DRAFT_CONVOLUTION_GROUP);
+}
+inline constexpr uint32_t draft_dynamic_width(uint32_t hidden) {
+  return (draft_dynamic_weights(hidden) + 63u) / 64u * 64u;
 }
 
 // The batched draft kernels' grids cover exactly the dispatch's lanes:

@@ -98,7 +98,7 @@ constexpr std::array kShapes{
     DraftAttentionShape{2048, 512, 2560, 2048, 16, 2, 128, false},
     DraftAttentionShape{2048, 512, 6144, 4096, 32, 8, 128, true},
     DraftAttentionShape{6656, 1664, 6144, 4096, 32, 8, 128, false, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5},
-    DraftAttentionShape{2688, 672, 4608, 4096, 32, 2, 128, true, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5},
+    DraftAttentionShape{2688, 704, 4608, 4096, 32, 2, 128, true, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5},
     DraftAttentionShape{2048, 512, 4608, 4096, 32, 2, 128, false},
     DraftAttentionShape{2048, 512, 2560, 2048, 16, 2, 128, true, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5}};
 
