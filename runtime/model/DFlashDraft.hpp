@@ -80,6 +80,11 @@ private:
 // own block drafter DSpark (model/DSpark.hpp).
 enum class DraftKind : uint8_t { DFlash2, DSpark };
 
+// How a DFlash2 draft chooses its proposals from its rows' logits: by its
+// candidate selector's codebooks, or by a LiLiCorr network over each
+// position's eight best candidates (LiLiCorrWeights, Bolt's).
+enum class DraftSelectorKind : uint8_t { Codebooks, LiLiCorr };
+
 // The dimensions of a DFlash2 draft, as its checkpoint's config.json gives
 // them (ModelDescriptor.mm readDraftLayout): its attention heads one of the
 // pairs the kernels are built for, causal or not, and its selector theirs;
@@ -107,9 +112,7 @@ struct DFlashDraftLayout final {
   // query head (attention_sink_bias).
   uint32_t slidingWindow = SPLASH_DRAFT_SLIDING_WINDOW;
   bool attentionSinks = false;
-  // A LiLiCorr draft (Bolt's): its selector is a small network over each
-  // position's eight best candidates (LiLiCorrWeights) instead of codebooks.
-  bool lilicorr = false;
+  DraftSelectorKind selector = DraftSelectorKind::Codebooks;
   // Whether a block row attends only the block rows up to its own
   // (is_causal), as Qwen4-35B-A3B's drafts were trained, or all of them, as
   // the other families' drafts were.
@@ -140,9 +143,11 @@ struct DFlashDraftLayout final {
   [[nodiscard]] constexpr bool present() const noexcept { return layers != 0; }
   [[nodiscard]] constexpr bool dflash() const noexcept { return present() && kind == DraftKind::DFlash2; }
   [[nodiscard]] constexpr bool dspark() const noexcept { return present() && kind == DraftKind::DSpark; }
+  [[nodiscard]] constexpr bool codebooks() const noexcept { return selector == DraftSelectorKind::Codebooks; }
+  [[nodiscard]] constexpr bool lilicorr() const noexcept { return selector == DraftSelectorKind::LiLiCorr; }
   [[nodiscard]] constexpr DraftStateLayout stateLayout() const noexcept {
     if (!present()) return {};
-    return {layers, kvHeads, attentionHeadDimension, hiddenSize, lilicorr ? hiddenSize : 0};
+    return {layers, kvHeads, attentionHeadDimension, hiddenSize, lilicorr() ? hiddenSize : 0};
   }
   [[nodiscard]] constexpr std::span<const uint32_t> targetLayerIds() const noexcept {
     return {targetLayers.data(), targetLayerCount};

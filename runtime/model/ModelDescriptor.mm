@@ -1421,13 +1421,13 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
                     {"lilicorr_hidden_size", SPLASH_LILICORR_HIDDEN},
                     {"lilicorr_num_heads", SPLASH_LILICORR_HEADS},
                     {"lilicorr_num_layers", SPLASH_LILICORR_LAYERS}});
-    layout.lilicorr = true;
+    layout.selector = DraftSelectorKind::LiLiCorr;
   }
   // Every layer slides (layer_types), as the draft kernels attend each
   // layer's window (sliding_window) alone: a full layer read as sliding
   // drafts from keys it was not trained on, and decodes slower. A LiLiCorr
   // draft's config names no layer_types: its layers slide by sliding_window.
-  if (!layout.lilicorr || draft[@"layer_types"])
+  if (layout.codebooks() || draft[@"layer_types"])
     requireLayerTypes(requireArray(draft, @"layer_types", "draft config layer_types"), layout.layers,
                       [](uint32_t) { return @"sliding_attention"; }, "checkpoint", "draft config layer_types");
   return layout;

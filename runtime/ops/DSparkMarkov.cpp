@@ -1,6 +1,25 @@
 #include "ops/DSparkMarkov.hpp"
 
+#include "ops/Embedding.hpp"
+#include "ops/Linear.hpp"
+
+#include <stdexcept>
+
 namespace splash::ops {
+
+void DSparkMarkov::addChain(metal::CommandGraph &graph, const DSparkChainBuffers &buffers, const DSparkMarkovHead &head,
+                            DSparkStepParams params, const std::function<void(const DSparkStepParams &)> &step) {
+  if (!params.lanes || !params.block || params.block > params.lane_rows ||
+      params.block > SPLASH_DRAFT_PROPOSAL_TOKENS)
+    throw std::invalid_argument("invalid DSpark chain");
+  for (uint32_t position = 0; position < params.block; ++position) {
+    params.position = position;
+    Embedding::add(graph, buffers.previous, head.embedding, buffers.markov, params.lanes);
+    addGgufFloat(graph, buffers.markov, head.projection, buffers.bias, params.lanes, params.vocabulary, 0,
+                 FloatOutput::Float32, FloatPlan{});
+    step(params);
+  }
+}
 
 void DSparkMarkov::addStep(metal::CommandGraph &graph, const DSparkStepBuffers &buffers,
                            const DSparkStepParams &params) {

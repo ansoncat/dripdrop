@@ -186,7 +186,7 @@ QwenTargetGeometry plannedTargetGeometry(metal::MetalBackend &backend, const std
 uint64_t plannedSelectorBytes(metal::MetalBackend &backend, const std::filesystem::path &root,
                               const ModelDescriptor &descriptor, const ops::ExecutionPlans &operators,
                               uint32_t lanes) {
-  if (!descriptor.draft.present() || !descriptor.draft.lilicorr) return 0;
+  if (!descriptor.draft.present() || !descriptor.draft.lilicorr()) return 0;
   // Released as plannedTargetGeometry's: only the projections' formats count.
   WeightImages images(backend, descriptor.sourceIdentity);
   images.release();

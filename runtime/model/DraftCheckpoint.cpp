@@ -126,13 +126,13 @@ gguf::Image modelImage(const SafetensorsCheckpoint &checkpoint, const DFlashDraf
   b.projection({{"fc", hidden}}, layout.targetHiddenSize(), layout.fractionalQ4);
   b.stored("hidden_norm.weight", {hidden});
   b.stored("norm.weight", {hidden});
-  if (!layout.lilicorr) {
+  if (layout.codebooks()) {
     b.projection({{selector + "hidden_projection", layout.selectorRank}}, hidden);
     b.stored(selector + "predecessor_codebook", {layout.vocabularySize, layout.selectorRank});
     b.stored(selector + "successor_codebook", {layout.vocabularySize, layout.selectorRank});
   }
   if (checkpoint.find(kDraftMaskEmbedding)) b.stored(std::string(kDraftMaskEmbedding), {hidden});
-  if (layout.lilicorr) {
+  if (layout.lilicorr()) {
     // In loadDFlashDraftWeights' order (readLiLiCorr).
     constexpr uint64_t width = SPLASH_LILICORR_HIDDEN;
     const auto linear = [&](const std::string &name, uint64_t rows, uint64_t columns) {

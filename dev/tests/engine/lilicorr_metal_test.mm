@@ -567,7 +567,7 @@ void selectionDecodePlan(MetalBackend &backend) {
   splash::model::DFlashDraftWeights dw;
   dw.layout = splash::model::draftLayout(kHidden, kVocabulary, 1, 64, 10000.0F, targetLayers, {},
                                          SPLASH_RMS_EPSILON);
-  dw.layout.lilicorr = true;
+  dw.layout.selector = splash::model::DraftSelectorKind::LiLiCorr;
   dw.lilicorr = std::move(w);
   // A head of whole 64-row tiles (Linear), its logits a block of its rows.
   constexpr uint32_t kHeadRows = 1024;

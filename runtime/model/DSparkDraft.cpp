@@ -423,24 +423,19 @@ void DSparkDraft::addSelection(metal::CommandGraph &graph, const ops::DraftSelec
     trees.slope[lane] = tree.calibration.slope;
     std::copy(tree.calibration.intercepts.begin(), tree.calibration.intercepts.end(), trees.intercept[lane]);
   }
-  DSparkStepParams params{.lanes = count,
-                          .vocabulary = layout.vocabularySize,
-                          .hidden = layout.hiddenSize,
-                          .rank = dspark.markovRank,
-                          .block = dspark.blockSize,
-                          .position = 0,
-                          .lane_rows = kLaneRows};
+  const DSparkStepParams params{.lanes = count,
+                                .vocabulary = layout.vocabularySize,
+                                .hidden = layout.hiddenSize,
+                                .rank = dspark.markovRank,
+                                .block = dspark.blockSize,
+                                .position = 0,
+                                .lane_rows = kLaneRows};
   const metal::MetalBuffer markov = backend_.view(s.markov, 0, uint64_t{count} * dspark.markovRank * 2);
-  for (uint32_t position = 0; position < dspark.blockSize; ++position) {
-    params.position = position;
-    ops::Embedding::add(graph, s.previous, weights_.markovEmbedding, markov, count);
-    ops::addGgufFloat(graph, markov, weights_.markovHead.blocks().segments.front(), s.bias, count,
-                      layout.vocabularySize, 0, ops::FloatOutput::Float32, ops::FloatPlan{});
-    ops::DSparkMarkov::addStep(graph,
-                               {tree.logits, s.bias, s.streams, s.ffnMixes, markov, weights_.confidence, s.proposals,
-                                s.confidence, s.previous},
-                               params);
-  }
+  const ops::DSparkStepBuffers step{tree.logits, s.bias, s.streams, s.ffnMixes, markov, weights_.confidence,
+                                    s.proposals, s.confidence, s.previous};
+  ops::DSparkMarkov::addChain(graph, {s.previous, markov, s.bias},
+                              {weights_.markovEmbedding, weights_.markovHead.blocks().segments.front()}, params,
+                              [&](const DSparkStepParams &at) { ops::DSparkMarkov::addStep(graph, step, at); });
   ops::DSparkMarkov::addTrees(graph,
                               {s.proposals, s.confidence, tree.chainTokens, tree.chainRates, tree.treeTokens, tree.trees,
                                tree.treeScores, tree.treeSizes, tree.treeDraws, tree.treeCaps},

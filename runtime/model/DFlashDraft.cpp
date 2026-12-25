@@ -233,7 +233,13 @@ void DFlashDraft::addSelection(metal::CommandGraph &graph, const ops::DraftSelec
                                const DFlashDraftStep &step, const metal::MetalBuffer &finalHidden,
                                const ops::EmbeddingWeights *tokenEmbedding,
                                std::span<const metal::MetalBuffer> anchorRows) const {
-  if (weights_.lilicorr) {
+  switch (weights_.layout.selector) {
+  case DraftSelectorKind::Codebooks:
+    selector_.add(graph, buffers, {weights_.predecessorCodebook, weights_.successorCodebook}, logits(step),
+                  step.lanes, operators_.draftSelectorShards(static_cast<uint32_t>(step.lanes.size())),
+                  finish_.softcap);
+    return;
+  case DraftSelectorKind::LiLiCorr:
     if (!tokenEmbedding) throw std::invalid_argument("a LiLiCorr draft's selection reads the target's token table");
     ops::LiLiCorr::add(graph, operators_.draftDecodeLinear(), selector_, buffers, *weights_.lilicorr, *lilicorr_,
                        {finalHidden, *tokenEmbedding, anchorRows}, logits(step), step.lanes,
@@ -241,8 +247,6 @@ void DFlashDraft::addSelection(metal::CommandGraph &graph, const ops::DraftSelec
                        operators_.draftSelectorShards(static_cast<uint32_t>(step.lanes.size())));
     return;
   }
-  selector_.add(graph, buffers, {weights_.predecessorCodebook, weights_.successorCodebook}, logits(step), step.lanes,
-                operators_.draftSelectorShards(static_cast<uint32_t>(step.lanes.size())), finish_.softcap);
 }
 
 void DFlashDraft::addContextPrefill(
@@ -336,65 +340,55 @@ void DFlashDraft::addLayers(metal::CommandGraph &graph, const DFlashDecodeBuffer
   const ops::Linear &linear = operators_.draftLinear();
   const ops::LinearScratch &scratch = buffers.linearScratch;
 
+  // A sublayer: `input` through `norm` and its dynamic convolution's
+  // prepare into buffers.convolved, `body` of that into buffers.projected,
+  // and the convolution's residual of it over `input` into `output`.
+  const auto sublayer = [&](const metal::MetalBuffer &input, const ops::NormWeights &norm,
+                            const ops::Projection &dynamic, const metal::MetalBuffer &convolution,
+                            const metal::MetalBuffer &output, const auto &body) {
+    const ops::LinearPlan dynamicPlan = linear.plan(dynamic, rows);
+    const ops::PreparedInput normalized = ops::Normalization::addRms(
+        graph, input, norm, buffers.normalized, layout.hiddenSize, rows, scratch, dynamicPlan.input());
+    linear.add(graph,
+               {.input = buffers.normalized, .output = buffers.dynamic, .scratch = scratch, .prepared = normalized},
+               dynamic, dynamicPlan);
+    ops::DraftAttention::addConvolution(graph, {buffers.normalized, buffers.dynamic, convolution, input,
+                                                buffers.convolved},
+                                        attentionPlan, ops::DraftConvolutionStage::Prepare);
+    body(buffers.convolved);
+    ops::DraftAttention::addConvolution(graph, {buffers.projected, buffers.dynamic, convolution, input, output},
+                                        attentionPlan, ops::DraftConvolutionStage::Residual);
+  };
+
   for (uint32_t layer = 0; layer < layout.layers; ++layer) {
     const uint32_t current = layer & 1;
     const uint32_t next = current ^ 1;
     const DFlashDraftLayerWeights &weights = weights_.layers[layer];
-    const ops::LinearPlan attentionDynamicPlan = linear.plan(weights.attentionDynamic, rows);
-    const ops::PreparedInput attentionNormalized = ops::Normalization::addRms(
-        graph, buffers.hidden[current], weights.inputNorm, buffers.normalized,
-        layout.hiddenSize, rows, scratch, attentionDynamicPlan.input());
-    linear.add(graph,
-               {.input = buffers.normalized, .output = buffers.dynamic, .scratch = scratch,
-                .prepared = attentionNormalized},
-               weights.attentionDynamic, attentionDynamicPlan);
-    ops::DraftAttention::addConvolution(
-        graph,
-        {buffers.normalized, buffers.dynamic, weights.attentionConvolution,
-         buffers.hidden[current], buffers.convolved},
-        attentionPlan, ops::DraftConvolutionStage::Prepare);
-    linear.add(graph, {.input = buffers.convolved, .output = buffers.proposalQkv, .scratch = scratch},
-               weights.qkvProjection, linear.plan(weights.qkvProjection, rows));
-    ops::DraftAttention::addPrepare(
-        graph,
-        {buffers.proposalQkv, buffers.attention, weights.queryNorm,
-         weights.keyNorm, buffers.ropeCos, buffers.ropeSin, buffers.queryKeys,
-         buffers.queryValues},
-        attentionPlan);
-    const ops::DraftDecodeAttentionBuffers attention{buffers.attention, buffers.rings[layer], buffers.queryKeys,
-                                                     buffers.queryValues, weights.sinks};
-    ops::DraftAttention::addDecode(graph, attention, lengths, attentionPlan);
-    linear.add(graph, {.input = buffers.attention, .output = buffers.projected, .scratch = scratch},
-               weights.outputProjection, linear.plan(weights.outputProjection, rows));
-    ops::DraftAttention::addConvolution(
-        graph,
-        {buffers.projected, buffers.dynamic, weights.attentionConvolution,
-         buffers.hidden[current], buffers.residual},
-        attentionPlan, ops::DraftConvolutionStage::Residual);
-    const ops::LinearPlan mlpDynamicPlan = linear.plan(weights.mlpDynamic, rows);
-    const ops::PreparedInput mlpNormalized = ops::Normalization::addRms(
-        graph, buffers.residual, weights.postAttentionNorm, buffers.normalized,
-        layout.hiddenSize, rows, scratch, mlpDynamicPlan.input());
-    linear.add(graph,
-               {.input = buffers.normalized, .output = buffers.dynamic, .scratch = scratch,
-                .prepared = mlpNormalized},
-               weights.mlpDynamic, mlpDynamicPlan);
-    ops::DraftAttention::addConvolution(
-        graph,
-        {buffers.normalized, buffers.dynamic, weights.mlpConvolution,
-         buffers.residual, buffers.convolved},
-        attentionPlan, ops::DraftConvolutionStage::Prepare);
-    linear.addGateUp(graph, {.gate = &weights.gateProjection, .up = &weights.upProjection},
-                     {.normalized = buffers.convolved, .gateScratch = buffers.gateScratch,
-                      .intermediate = buffers.intermediate, .scratch = scratch},
-                     rows);
-    linear.add(graph, {.input = buffers.intermediate, .output = buffers.projected, .scratch = scratch},
-               weights.downProjection, linear.plan(weights.downProjection, rows));
-    ops::DraftAttention::addConvolution(
-        graph,
-        {buffers.projected, buffers.dynamic, weights.mlpConvolution,
-         buffers.residual, buffers.hidden[next]},
-        attentionPlan, ops::DraftConvolutionStage::Residual);
+    sublayer(buffers.hidden[current], weights.inputNorm, weights.attentionDynamic, weights.attentionConvolution,
+             buffers.residual, [&](const metal::MetalBuffer &input) {
+               linear.add(graph, {.input = input, .output = buffers.proposalQkv, .scratch = scratch},
+                          weights.qkvProjection, linear.plan(weights.qkvProjection, rows));
+               ops::DraftAttention::addPrepare(graph,
+                                               {buffers.proposalQkv, buffers.attention, weights.queryNorm,
+                                                weights.keyNorm, buffers.ropeCos, buffers.ropeSin, buffers.queryKeys,
+                                                buffers.queryValues},
+                                               attentionPlan);
+               const ops::DraftDecodeAttentionBuffers attention{buffers.attention, buffers.rings[layer],
+                                                                buffers.queryKeys, buffers.queryValues,
+                                                                weights.sinks};
+               ops::DraftAttention::addDecode(graph, attention, lengths, attentionPlan);
+               linear.add(graph, {.input = buffers.attention, .output = buffers.projected, .scratch = scratch},
+                          weights.outputProjection, linear.plan(weights.outputProjection, rows));
+             });
+    sublayer(buffers.residual, weights.postAttentionNorm, weights.mlpDynamic, weights.mlpConvolution,
+             buffers.hidden[next], [&](const metal::MetalBuffer &input) {
+               linear.addGateUp(graph, {.gate = &weights.gateProjection, .up = &weights.upProjection},
+                                {.normalized = input, .gateScratch = buffers.gateScratch,
+                                 .intermediate = buffers.intermediate, .scratch = scratch},
+                                rows);
+               linear.add(graph, {.input = buffers.intermediate, .output = buffers.projected, .scratch = scratch},
+                          weights.downProjection, linear.plan(weights.downProjection, rows));
+             });
   }
 }
 
@@ -447,7 +441,7 @@ void DFlashDraft::addHead(metal::CommandGraph &graph, const DFlashDecodeBuffers 
     first += floats;
     // The selector's rows follow the first block, which holds every lane's:
     // no later block has more, so a table one prepares holds the next one's.
-    if (!index && !weights_.lilicorr)
+    if (!index && weights_.layout.codebooks())
       prepared = linear.add(graph,
                             {.input = buffers.finalHidden, .output = buffers.selectorHidden, .scratch = scratch,
                              .prepared = prepared},
@@ -675,7 +669,7 @@ DFlashDraftWeights loadDFlashDraftWeights(metal::MetalBackend &backend,
         "context-projection");
     result.hiddenNorm = norm(file, "hidden-norm");
     result.finalNorm = norm(file, "final-norm");
-    if (!layout.lilicorr) {
+    if (layout.codebooks()) {
       result.selectorProjection = readBlockProjection(
           file, layout.selectorRank, layout.hiddenSize, "selector");
       const uint64_t codebookBytes = checkedMultiply<WeightStoreError>(
@@ -690,7 +684,7 @@ DFlashDraftWeights loadDFlashDraftWeights(metal::MetalBackend &backend,
     }
     if (files.hasMaskEmbedding())
       result.maskEmbedding = file.section(uint64_t{layout.hiddenSize} * kBFloat16Bytes, "mask-embedding");
-    if (layout.lilicorr) result.lilicorr = readLiLiCorr(file, layout.hiddenSize);
+    if (layout.lilicorr()) result.lilicorr = readLiLiCorr(file, layout.hiddenSize);
     file.finish();
     result.files.push_back(file.record());
   }

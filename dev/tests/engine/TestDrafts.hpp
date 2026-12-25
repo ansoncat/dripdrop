@@ -89,7 +89,7 @@ namespace splash::test {
                          target.draftEpsilon());
   draft.slidingWindow = 1024;
   draft.attentionSinks = true;
-  draft.lilicorr = true;
+  draft.selector = model::DraftSelectorKind::LiLiCorr;
   return draft;
 }
 
@@ -102,7 +102,7 @@ namespace splash::test {
                                                       1'000'000.0F, targetLayers, {},
                                                       model::kNemotronSuperLayout.draftEpsilon());
   draft.slidingWindow = model::ExecutionLimits::draftContextTokens;
-  draft.lilicorr = true;
+  draft.selector = model::DraftSelectorKind::LiLiCorr;
   return draft;
 }
 

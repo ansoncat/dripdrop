@@ -400,7 +400,7 @@ uint32_t draftStepLanes(const RuntimeGeometry &geometry, const ops::ExecutionPla
   // ponytail: a LiLiCorr pass projection (lanes * 7 rows) is covered by the
   // head's and the draft's storage at every calibration so far (review
   // 1.9.1); add it here if a calibration pads its decode plan past them.
-  if (d.dflash() && !d.lilicorr)
+  if (d.dflash() && d.codebooks())
     storage = std::max(storage, operators.draftLinear().storageRows(proposals, draftShape(d.selectorRank, d.hiddenSize)));
   for (const ops::ProjectionShape &shape : t.decodeProjections)
     if (shape.inputSize == t.hiddenSize &&
