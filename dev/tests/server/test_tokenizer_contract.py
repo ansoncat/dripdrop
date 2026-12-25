@@ -138,8 +138,11 @@ class TokenizerContractTests(unittest.TestCase):
         vocabulary = tokenizer.get_vocab()
         vocabulary |= {"<|image_pad|>": 1, "<img>": 2, "</img>": 3}
         chat_format = replace(
-            QWEN, image_open=NEMOTRON.image_open, image_close=NEMOTRON.image_close,
-            video_pad=NEMOTRON.video_pad, video_sites=NEMOTRON.video_sites,
+            QWEN,
+            image_open=NEMOTRON.image_open,
+            image_close=NEMOTRON.image_close,
+            video_pad=NEMOTRON.video_pad,
+            video_sites=NEMOTRON.video_sites,
         )
         tokenizer.encode.side_effect = lambda text, **_: (
             [4, 5] if text == "<video>" else [vocabulary[text]]

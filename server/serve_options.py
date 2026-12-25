@@ -422,6 +422,8 @@ def parse_video_pruning(value):
     if not 0 <= rate < 1:
         raise argparse.ArgumentTypeError("must be at least 0 and below 1")
     return rate
+
+
 def queue_size(args):
     """The requests admitted at once: --queue-size, raised to
     --max-concurrent-requests where it is set below them, as lanes the queue

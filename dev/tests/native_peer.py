@@ -248,7 +248,9 @@ def _decode_request(payload: bytes, patch: int, video_pool: int) -> wire.Request
     # Each pruned video's text cuts follow the spans.
     for index, span in enumerate(spans):
         if span.text_tokens:
-            spans[index] = replace(span, cuts=tuple(_words(payload, offset, span.tubelets)))
+            spans[index] = replace(
+                span, cuts=tuple(_words(payload, offset, span.tubelets))
+            )
             offset += 4 * span.tubelets
     spans = tuple(spans)
     scores = _words(payload, offset, score_count)
@@ -260,7 +262,9 @@ def _decode_request(payload: bytes, patch: int, video_pool: int) -> wire.Request
     )
     # A span of two frames is a video's group, which the tower pools
     # (video_pool); this fork's spans carry their frames.
-    spans = tuple(replace(span, pool=video_pool if span.frames > 1 else 1) for span in spans)
+    spans = tuple(
+        replace(span, pool=video_pool if span.frames > 1 else 1) for span in spans
+    )
     return wire.RequestFrame(
         request_id,
         wire.RequestPriority(priority),

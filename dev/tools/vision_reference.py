@@ -1214,7 +1214,13 @@ def video_group(height: int, width: int) -> np.ndarray:
 
 
 def write_fixture(
-    root: Path, out: Path, height=None, width=None, content=None, frames: int = 1, video=False
+    root: Path,
+    out: Path,
+    height=None,
+    width=None,
+    content=None,
+    frames: int = 1,
+    video=False,
 ) -> None:
     """content, an Inkling image's own (height, width) at the top left of
     the fixture's pixels: past it, they hold zero, as a request's padding

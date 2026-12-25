@@ -140,7 +140,11 @@ def example_image_and_video_request():
     the thinking words: as protocol_test.cpp's."""
     image = p.ImageSpan(1, 1, 2, 2, 0x11, 0x22)
     video = p.ImageSpan(2, 4 + 16, 8, 8, 0x33, 0x44, 2, 2, 4, cuts=(0, 4))
-    return replace(example_request(), prompt_tokens=array("I", (7,) * 23), image_spans=(image, video))
+    return replace(
+        example_request(),
+        prompt_tokens=array("I", (7,) * 23),
+        image_spans=(image, video),
+    )
 
 
 def example_progress_request():
@@ -949,8 +953,12 @@ class ProtocolPythonTests(unittest.TestCase):
         # Its cuts follow the spans (RequestFrame::videoCuts) and must be
         # one per tubelet, ordered within its text, as the engine's are.
         video = p.ImageSpan(1, 4 + 16, 8, 8, 3, 4, 2, 2, 4, cuts=(0, 4))
-        request = replace(example_request(), prompt_tokens=array("I", (7,) * 21), image_spans=(video,))
-        ((message, _raw),) = native_peer.ClientFrameReader(video_pool=1).feed(p.serialize_message(request))
+        request = replace(
+            example_request(), prompt_tokens=array("I", (7,) * 21), image_spans=(video,)
+        )
+        ((message, _raw),) = native_peer.ClientFrameReader(video_pool=1).feed(
+            p.serialize_message(request)
+        )
         self.assertEqual(message, request)
         for cuts in ((4, 0), (0, 5), (0,), (0, 2, 4), [0, 4]):
             with self.subTest(cuts=cuts):
@@ -966,7 +974,9 @@ class ProtocolPythonTests(unittest.TestCase):
         # 64 x 64 grid pass the frame limit.
         video = p.ImageSpan(1, 4 + 32 * 32, 64, 64, 3, 4, 2, 45, 4, cuts=(0,) * 45)
         self.assertGreater(video.pixel_bytes, p.MAX_SPAN_PIXEL_BYTES)
-        request = replace(example_request(), prompt_tokens=(7,) * 1030, image_spans=(video,))
+        request = replace(
+            example_request(), prompt_tokens=(7,) * 1030, image_spans=(video,)
+        )
         self.assert_protocol_error(
             p.FailureClass.REQUEST_ERROR,
             p.IssueCode.LIMIT_EXCEEDED,

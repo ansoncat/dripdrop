@@ -880,6 +880,7 @@ class ImageCache:
     def cached_video(self, key: bytes) -> PreparedVideo | None:
         with self._lock:
             return self._entries.get(key)
+
     def describe(self, payload: bytes, max_pixels: int) -> PreparedImage:
         """The image of `payload` prepared within `max_pixels`, without its
         pixels (empty): prepared only where the cache does not remember it,

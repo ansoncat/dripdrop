@@ -574,7 +574,9 @@ class VideoPinsTest(unittest.TestCase):
             self.decoded.append(payload)
             return images.PreparedVideo(
                 tuple(
-                    images.PreparedImage(4, 4, payload * self.TUBELET, index, 0, frames=2)
+                    images.PreparedImage(
+                        4, 4, payload * self.TUBELET, index, 0, frames=2
+                    )
                     for index in range(2)
                 ),
                 ("first: ", "second: "),
@@ -604,7 +606,9 @@ class VideoPinsTest(unittest.TestCase):
             {"content": [{"type": "video_url", "video_url": {"url": self.url(c)}}]}
             for c in contents
         ]
-        return self.app._prepare_images(messages, FOREVER, check_context=False, pins=pins)
+        return self.app._prepare_images(
+            messages, FOREVER, check_context=False, pins=pins
+        )
 
     def pull(self, prepared, pins):
         return [
@@ -643,7 +647,8 @@ class VideoPinsTest(unittest.TestCase):
         self.assertEqual(self.cache.pinned_bytes, 2 * self.TUBELET)
         self.assertEqual(len(prepared), 6)
         self.assertEqual(
-            [(image.digest_lo, image.pixels) for image in prepared[:2]], [(0, b""), (1, b"")]
+            [(image.digest_lo, image.pixels) for image in prepared[:2]],
+            [(0, b""), (1, b"")],
         )
         # The engine asks for a: decoded once, then held beside b, which
         # its decoding pushed from the cache.
@@ -680,7 +685,9 @@ class VideoPinsTest(unittest.TestCase):
             return decode(*arguments)
 
         with mock.patch.object(images, "prepare_video", racing):
-            self.assertIs(self.cache.prepare_video(b"a", "splash", 1.0, 128, 1.0, key), first)
+            self.assertIs(
+                self.cache.prepare_video(b"a", "splash", 1.0, 128, 1.0, key), first
+            )
 
     def test_a_failed_preparation_lets_its_videos_go_at_once(self):
         def prepare(body, *, pins, **fields):
@@ -714,7 +721,10 @@ class VideoPinsTest(unittest.TestCase):
         url = self.url(b"a")
         key = self.cache.video_key(b"a", 1.0, 128)
         source = request_frontend._PrunedVideo(
-            (request_frontend._Tubelet(url, 0, key), request_frontend._Tubelet(url, 1, key)),
+            (
+                request_frontend._Tubelet(url, 0, key),
+                request_frontend._Tubelet(url, 1, key),
+            ),
             struct.pack("<2I", 0, 3),
         )
         pixels = self.app._image_pixels([source], 0)
@@ -1017,7 +1027,9 @@ class ImageRequestTest(HarnessTestCase):
             )
             for i in (1, 2, 3)
         ]
-        expanded, spans, _ = app._expand_image_pads(tokens, _prepared(prepared), positions)
+        expanded, spans, _ = app._expand_image_pads(
+            tokens, _prepared(prepared), positions
+        )
         expected = list(tokens)
         for position in reversed(positions):
             expected[position : position + 1] = [image_open, *[pad] * 4, image_close]
@@ -1114,7 +1126,9 @@ class ImageRequestTest(HarnessTestCase):
         tubelet_bytes = 4 * 16 * 4 * 16 * 3 * 2
         app.video_pruning = 0.5
         app._video = lambda tubelet, seconds, pins=None: SimpleNamespace(
-            tubelets=[SimpleNamespace(pixels=bytes([i + 1]) * tubelet_bytes) for i in range(2)]
+            tubelets=[
+                SimpleNamespace(pixels=bytes([i + 1]) * tubelet_bytes) for i in range(2)
+            ]
         )
         prepared = _prepared([tubelet, tubelet, picture])
         prepared.video_ranges = [(0, 2)]
@@ -1129,7 +1143,8 @@ class ImageRequestTest(HarnessTestCase):
         self.assertEqual([len(p) for p in pulled], [span.pixel_bytes for span in spans])
         # The span carries the cuts its pixels end with (ImageSpan.cuts).
         self.assertEqual(
-            pulled[0][2 * tubelet_bytes :], struct.pack(f"<{len(spans[0].cuts)}I", *spans[0].cuts)
+            pulled[0][2 * tubelet_bytes :],
+            struct.pack(f"<{len(spans[0].cuts)}I", *spans[0].cuts),
         )
         self.assertEqual(len(spans[0].cuts), 2)
         self.assertEqual(

@@ -369,6 +369,8 @@ def recorded_files(models_root: Path):
             if isinstance(entry, dict) and isinstance(entry.get("path"), str):
                 entries.setdefault(entry["path"], entry)
     return entries
+
+
 def matches_hub_model(record, model):
     """Compare Hub IDs, including the GGUF variant, without changing the
     installed spelling used in the record, source paths or cache identity."""

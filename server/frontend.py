@@ -226,7 +226,9 @@ def _video_urls(sources):
     tubelets = (
         tubelet
         for source in sources
-        for tubelet in (source.tubelets if isinstance(source, _PrunedVideo) else (source,))
+        for tubelet in (
+            source.tubelets if isinstance(source, _PrunedVideo) else (source,)
+        )
     )
     return {tubelet.url for tubelet in tubelets if isinstance(tubelet, _Tubelet)}
 
@@ -455,7 +457,12 @@ class Frontend:
         """The one list /status, /v1/models and client setup report."""
         if not self.vision:
             return ["text"]
-        return ["text", "image", "pdf", *(["video"] if self.videos or self.video_decoder else [])]
+        return [
+            "text",
+            "image",
+            "pdf",
+            *(["video"] if self.videos or self.video_decoder else []),
+        ]
 
     @property
     def reasoning_switch(self):
@@ -530,7 +537,11 @@ class Frontend:
             # A Muse Glimmer video is a video's placeholder of its own
             # (_prepare_videos); the fork's Nemotron-H's, its tubelets'.
             if part.get("type")
-            in (("image_url", "video_url") if self.chat_format.video_sites else ("image_url",))
+            in (
+                ("image_url", "video_url")
+                if self.chat_format.video_sites
+                else ("image_url",)
+            )
         ]
         limit = wire.MAX_IMAGE_SPANS
         if len(parts) > limit:
@@ -680,7 +691,9 @@ class Frontend:
                 raise APIError(400, str(error)) from error
         try:
             if isinstance(source, (_PrunedVideo, _Tubelet)):
-                tubelets = source.tubelets if isinstance(source, _PrunedVideo) else (source,)
+                tubelets = (
+                    source.tubelets if isinstance(source, _PrunedVideo) else (source,)
+                )
                 videos = {}
                 parts = []
                 for tubelet in tubelets:
@@ -866,7 +879,9 @@ class Frontend:
             )
             # A pruned video's pixels, all its tubelets', come in one frame.
             if any(span.pixel_bytes > wire.MAX_SPAN_PIXEL_BYTES for span in spans):
-                raise APIError(400, "a video's frames exceed what one request can carry")
+                raise APIError(
+                    400, "a video's frames exceed what one request can carry"
+                )
         return expanded, tuple(spans), sources
 
     def _prune_videos(self, expanded, spans, pixels, prepared, ranges, pad_id):
@@ -1811,10 +1826,7 @@ class Frontend:
         reasoning = [chat_format.think_end_id] if thinking else []
         return [
             (
-                reasoning
-                + self._tokenize(
-                    chat_format.call_syntax.opening(name)
-                ),
+                reasoning + self._tokenize(chat_format.call_syntax.opening(name)),
                 f"tool {name} has too many parameters to constrain",
             )
             for name in policy.schemas

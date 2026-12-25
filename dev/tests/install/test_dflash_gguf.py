@@ -147,7 +147,9 @@ class ConversionTest(unittest.TestCase):
         epsilon = {**METADATA, "dflash.attention.layer_norm_rms_epsilon": 1e-05}
         stage = self.root / "super-stage"
         stage.mkdir()
-        dflash_gguf.write_checkpoint(lilicorr_gguf(super_eps / "draft.gguf", epsilon), stage)
+        dflash_gguf.write_checkpoint(
+            lilicorr_gguf(super_eps / "draft.gguf", epsilon), stage
+        )
         self.assertEqual(
             json.loads((stage / "config.json").read_text())["rms_norm_eps"], 1e-05
         )

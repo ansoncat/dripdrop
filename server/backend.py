@@ -357,7 +357,9 @@ class CallbackStreamer:
         # request's spelled tags text (tokenization.added_tokens). The end
         # held before an inline tag (ChatFormat.inline_tags) is let out as
         # written.
-        self.marker = TagMarker((tag for tag in tags if tag in self.visible.values()), inline)
+        self.marker = TagMarker(
+            (tag for tag in tags if tag in self.visible.values()), inline
+        )
         # The tokens of the run since the last tag, and the pieces of text
         # the stream decoded of them, joined at the run's end so that a token
         # costs the same however long the run is: += on a string an

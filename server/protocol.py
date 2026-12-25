@@ -1072,7 +1072,9 @@ def _validated_request(
     # Each span's pixels come in one frame (the engine's LimitExceeded).
     if any(span.pixel_bytes > MAX_SPAN_PIXEL_BYTES for span in request.image_spans):
         _fail_request(
-            IssueCode.LIMIT_EXCEEDED, "an image span's pixels must fit one frame", request_id
+            IssueCode.LIMIT_EXCEEDED,
+            "an image span's pixels must fit one frame",
+            request_id,
         )
     try:
         sampling = _sampling_values(request.sampling)
