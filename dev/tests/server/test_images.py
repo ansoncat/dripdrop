@@ -35,7 +35,14 @@ from dev.tests.server_fixtures import (
     response_events,
     responses_body,
 )
-from server import chat_messages, chat_templates, documents, errors, images, serve_options
+from server import (
+    chat_messages,
+    chat_templates,
+    documents,
+    errors,
+    images,
+    serve_options,
+)
 from server import frontend as request_frontend
 from server import protocol as native_wire
 from server import server as api

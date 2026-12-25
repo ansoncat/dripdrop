@@ -14,9 +14,9 @@ import stat
 import subprocess
 import sys
 import tempfile
-import types
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -45,9 +45,9 @@ from dev.tests.installer_fixtures import (
     PROCESSOR,
     QWEN4,
     RADIXARK_DRAFT,
-    SUPER,
     RELEASE,
     RELEASE_TEMPLATE,
+    SUPER,
     TIKTOKEN_FILES,
     FakeHub,
     blob_bytes,

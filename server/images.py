@@ -12,8 +12,8 @@ import base64
 import functools
 import hashlib
 import io
-import json
 import itertools
+import json
 import math
 import re
 import struct
