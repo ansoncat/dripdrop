@@ -42,13 +42,13 @@ inline void prefill_draft_context_kv_body(
         thread_index, lane, simd_group, reductions, normalized);               \
   }
 
-// Each pair's, and the first pair's for the key norm of epsilon 1e-5 as well
+// Each KV head count's, for key norms of epsilon SPLASH_RMS_EPSILON and 1e-5
 // (_e5, metal/abi/DraftAttention.h).
-#define SPLASH_PREFILL_DRAFT_CONTEXT_KV_PAIR(q, kv, suffix, kv_suffix)        \
-  SPLASH_PREFILL_DRAFT_CONTEXT_KV(prefill_draft_context_kv##kv_suffix, kv, RmsEpsilon)
-SPLASH_DRAFT_HEAD_PAIRS(SPLASH_PREFILL_DRAFT_CONTEXT_KV_PAIR)
-#undef SPLASH_PREFILL_DRAFT_CONTEXT_KV_PAIR
-SPLASH_PREFILL_DRAFT_CONTEXT_KV(prefill_draft_context_kv_e5, SPLASH_DRAFT_KV_HEADS, RmsEpsilonE5)
+#define SPLASH_PREFILL_DRAFT_CONTEXT_KV_HEADS(kv, kv_suffix)                  \
+  SPLASH_PREFILL_DRAFT_CONTEXT_KV(prefill_draft_context_kv##kv_suffix, kv, RmsEpsilon) \
+  SPLASH_PREFILL_DRAFT_CONTEXT_KV(prefill_draft_context_kv##kv_suffix##_e5, kv, RmsEpsilonE5)
+SPLASH_DRAFT_CONTEXT_KV_HEADS(SPLASH_PREFILL_DRAFT_CONTEXT_KV_HEADS)
+#undef SPLASH_PREFILL_DRAFT_CONTEXT_KV_HEADS
 
 kernel void
 prefill_draft_context_store(device const bfloat *context [[buffer(0)]],

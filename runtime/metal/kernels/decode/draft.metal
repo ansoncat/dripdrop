@@ -163,13 +163,13 @@ inline void draft_context_kv_commit_body(
         normalized);                                                           \
   }
 
-// Each pair's, and the first pair's for the key norm of epsilon 1e-5 as well
+// Each KV head count's, for key norms of epsilon SPLASH_RMS_EPSILON and 1e-5
 // (_e5, metal/abi/DraftAttention.h).
-#define SPLASH_DRAFT_CONTEXT_KV_COMMIT_PAIR(q, kv, suffix, kv_suffix)         \
-  SPLASH_DRAFT_CONTEXT_KV_COMMIT(draft_context_kv_commit##kv_suffix, kv, RmsEpsilon)
-SPLASH_DRAFT_HEAD_PAIRS(SPLASH_DRAFT_CONTEXT_KV_COMMIT_PAIR)
-#undef SPLASH_DRAFT_CONTEXT_KV_COMMIT_PAIR
-SPLASH_DRAFT_CONTEXT_KV_COMMIT(draft_context_kv_commit_e5, SPLASH_DRAFT_KV_HEADS, RmsEpsilonE5)
+#define SPLASH_DRAFT_CONTEXT_KV_COMMIT_HEADS(kv, kv_suffix)                   \
+  SPLASH_DRAFT_CONTEXT_KV_COMMIT(draft_context_kv_commit##kv_suffix, kv, RmsEpsilon) \
+  SPLASH_DRAFT_CONTEXT_KV_COMMIT(draft_context_kv_commit##kv_suffix##_e5, kv, RmsEpsilonE5)
+SPLASH_DRAFT_CONTEXT_KV_HEADS(SPLASH_DRAFT_CONTEXT_KV_COMMIT_HEADS)
+#undef SPLASH_DRAFT_CONTEXT_KV_COMMIT_HEADS
 
 // The rows a lane retained of its rows of a decode step (`retained_rows`, its
 // acceptance's mask, among its rows `lane_rows`), in path order, to the slots
@@ -607,13 +607,13 @@ inline void draft_attention_qkv_body(
         head);                                                                 \
   }
 
-// Each pair's, and the first pair's for q/k norms of epsilon 1e-5 as well
-// (_e5, metal/abi/DraftAttention.h).
+// Each pair's, for q/k norms of epsilon SPLASH_RMS_EPSILON and 1e-5 (_e5,
+// metal/abi/DraftAttention.h).
 #define SPLASH_DRAFT_ATTENTION_QKV_PAIR(q, kv, suffix, kv_suffix)             \
-  SPLASH_DRAFT_ATTENTION_QKV(draft_attention_qkv##suffix, q, kv, RmsEpsilon)
+  SPLASH_DRAFT_ATTENTION_QKV(draft_attention_qkv##suffix, q, kv, RmsEpsilon) \
+  SPLASH_DRAFT_ATTENTION_QKV(draft_attention_qkv##suffix##_e5, q, kv, RmsEpsilonE5)
 SPLASH_DRAFT_HEAD_PAIRS(SPLASH_DRAFT_ATTENTION_QKV_PAIR)
 #undef SPLASH_DRAFT_ATTENTION_QKV_PAIR
-SPLASH_DRAFT_ATTENTION_QKV(draft_attention_qkv_e5, SPLASH_DRAFT_QUERY_HEADS, SPLASH_DRAFT_KV_HEADS, RmsEpsilonE5)
 
 // Grid {query groups, lanes, splits}: every split streams its share of the
 // live ring tiles of its group's KV head and the last one adds the eight

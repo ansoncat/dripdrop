@@ -109,12 +109,10 @@ const CompiledDraftHeads *compiledHeads(DraftAttentionShape shape) {
 }
 
 // Whether the kernels that compute a shape's q/k norms are compiled for
-// their epsilon: every pair's for SPLASH_RMS_EPSILON, and the first pair's
-// for 1e-5 as well (metal/abi/DraftAttention.h).
+// their epsilon: every pair's for SPLASH_RMS_EPSILON and 1e-5
+// (metal/abi/DraftAttention.h).
 bool normsCompiled(DraftAttentionShape shape) {
-  return shape.epsilon == SPLASH_RMS_EPSILON ||
-         (shape.epsilon == SPLASH_RMS_EPSILON_E5 && shape.queryHeads == SPLASH_DRAFT_QUERY_HEADS &&
-          shape.kvHeads == SPLASH_DRAFT_KV_HEADS);
+  return shape.epsilon == SPLASH_RMS_EPSILON || shape.epsilon == SPLASH_RMS_EPSILON_E5;
 }
 
 void requireCompiledShape(DraftAttentionShape shape) {

@@ -273,6 +273,16 @@ void testFamilies(const std::filesystem::path &fixtures) {
               boltDescriptor.targetSource == model::TargetSource::Gguf &&
               boltDescriptor.draft == test::nemotronBoltDraft(),
           "a GGUF Nemotron 3.5 Bolt made another descriptor");
+  // Nemotron-Labs Cascade-3's, with leventct's DFlash2 draft, whose mask
+  // token is its own choice among the target's reserved tokens.
+  const model::ModelDescriptor cascadeDescriptor = inspect(
+      mlxModel(fixtures, "nemotron-labs-cascade-3").with(&SourceModel::record, R"("mlx-affine")", R"("gguf")"));
+  require(std::holds_alternative<model::NemotronHLayout>(cascadeDescriptor.target) &&
+              std::get<model::NemotronHLayout>(cascadeDescriptor.target).family ==
+                  model::kNemotronCascade3Layout.family &&
+              std::get<model::NemotronHLayout>(cascadeDescriptor.target).maskToken == 18 &&
+              cascadeDescriptor.draft == test::nemotronCascade3Draft(),
+          "a GGUF Nemotron-Labs Cascade-3 made another descriptor");
   // Its LiLiCorr GGUF beside the converted draft is no DSpark draft.
   require(inspect(mlxModel(fixtures, "nemotron-3.5-bolt").with(&SourceModel::record, R"("mlx-affine")", R"("gguf")"),
                   {}, "Bolt-LiLiCorr.gguf")
@@ -451,7 +461,7 @@ void testOneRulePerValue(const std::filesystem::path &fixtures) {
             "a DFlash2 draft's rotary theta is positive"},
            {&SourceModel::draft, R"("num_attention_heads": 32)", R"("num_attention_heads": 16)",
             "a DFlash2 draft's attention has 16 query heads over 8 KV heads; the draft kernels are built for 32 "
-            "over 8 and 16 over 2"},
+            "over 8, 16 over 2 and 32 over 2"},
            {&SourceModel::draft, R"("selector_top_k": 16)", R"("selector_top_k": 8)",
             "draft config dflash_config selector_top_k mismatch"},
            {&SourceModel::draft, R"("selector_top_k": 16)",

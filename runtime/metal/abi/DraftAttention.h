@@ -13,16 +13,20 @@
 // X(query heads, KV heads, suffix, KV suffix): the suffix ends the names of a
 // pair's kernels and the KV suffix those of its context writers, which read
 // the KV heads alone. 32 query heads over 8 KV heads (a q|k|v row of 6144
-// values, an attention row of 4096) and 16 over 2 (2560 and 2048). The
+// values, an attention row of 4096), 16 over 2 (2560 and 2048) and 32 over 2
+// (4608 and 4096, Nemotron-Labs Cascade-3's DFlash2 draft's). The
 // attention core runs four query heads of one KV head over the eight query
 // rows together, as 32 attention rows, a query group: a KV head of 32/8 is
-// one group, one of 16/2 two. The first pair is SPLASH_DRAFT_QUERY_HEADS over
-// SPLASH_DRAFT_KV_HEADS, a draft's unless its config states others; its
-// kernels that compute the q/k norms, the prepare and the context writers,
-// are compiled for norms of epsilon 1e-5 as well as SPLASH_RMS_EPSILON (_e5
-// after their names, metal/abi/ExecutionGeometry.h), for a draft whose family
-// states it.
-#define SPLASH_DRAFT_HEAD_PAIRS(X) X(32u, 8u, , ) X(16u, 2u, _q16kv2, _kv2)
+// one group, one of 16/2 two, one of 32/2 four. The first pair is
+// SPLASH_DRAFT_QUERY_HEADS over SPLASH_DRAFT_KV_HEADS, a draft's unless its
+// config states others. Every pair's kernels that compute the q/k norms and
+// its context writers are compiled for norms of epsilon 1e-5 as well as
+// SPLASH_RMS_EPSILON (_e5 after their names, metal/abi/ExecutionGeometry.h),
+// for a draft whose family states it.
+#define SPLASH_DRAFT_HEAD_PAIRS(X) X(32u, 8u, , ) X(16u, 2u, _q16kv2, _kv2) X(32u, 2u, _q32kv2, _kv2)
+// The context writers' KV heads, each once, as X(KV heads, KV suffix): those
+// of the pairs above, whose pairs of one KV head count share their writers.
+#define SPLASH_DRAFT_CONTEXT_KV_HEADS(X) X(8u, ) X(2u, _kv2)
 #define SPLASH_DRAFT_QUERY_HEADS 32u
 #define SPLASH_DRAFT_KV_HEADS 8u
 #define SPLASH_DRAFT_HEAD_DIMENSION 128u

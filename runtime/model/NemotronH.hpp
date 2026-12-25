@@ -236,6 +236,13 @@ inline constexpr NemotronHLayout kNemotronLightningLayout{[] {
   layout.moeLatentSize = 0;
   layout.sharedIntermediateSize = 3712;
   layout.routedScale = 2.5F;
+  // Its drafts' norms are its own (1e-5), and each chooses its mask token
+  // among the reserved <SPECIAL_18> to <SPECIAL_999> (Cascade-3's DFlash2
+  // draft <SPECIAL_18>, NVIDIA's Lightning drafts <SPECIAL_990>).
+  layout.draftRmsEpsilon = 0.0;
+  layout.maskToken = 0;
+  layout.firstDraftMaskToken = 18;
+  layout.lastDraftMaskToken = 999;
   return layout;
 }()};
 // Nemotron-Labs Cascade-3 30B-A3B: Lightning's blocks and widths,

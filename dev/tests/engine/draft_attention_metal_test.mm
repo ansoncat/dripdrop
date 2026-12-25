@@ -85,7 +85,9 @@ constexpr float kScale = 0.08838834765F;
 // one convolution kernel takes every hidden width. Then RadixArk's
 // Qwen4-35B-A3B draft (16 over 2, causal), and the other two pairings of
 // heads and causality, so every attention core instantiation runs; and Muse
-// Glimmer's draft, 32 over 8 at 6656, whose q/k norms are of epsilon 1e-5.
+// Glimmer's draft, 32 over 8 at 6656, whose q/k norms are of epsilon 1e-5;
+// Nemotron-Labs Cascade-3's DFlash2 draft (32 over 2 at 2688, causal, of
+// epsilon 1e-5) and 32 over 2 seeing the block whole.
 constexpr std::array kShapes{
     DraftAttentionShape{5120, 1280, 6144, 4096, 32, 8, 128},
     DraftAttentionShape{2560, 640, 6144, 4096, 32, 8, 128},
@@ -94,7 +96,9 @@ constexpr std::array kShapes{
     DraftAttentionShape{2048, 512, 2560, 2048, 16, 2, 128, true},
     DraftAttentionShape{2048, 512, 2560, 2048, 16, 2, 128, false},
     DraftAttentionShape{2048, 512, 6144, 4096, 32, 8, 128, true},
-    DraftAttentionShape{6656, 1664, 6144, 4096, 32, 8, 128, false, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5}};
+    DraftAttentionShape{6656, 1664, 6144, 4096, 32, 8, 128, false, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5},
+    DraftAttentionShape{2688, 672, 4608, 4096, 32, 2, 128, true, SPLASH_DRAFT_SLIDING_WINDOW, SPLASH_RMS_EPSILON_E5},
+    DraftAttentionShape{2048, 512, 4608, 4096, 32, 2, 128, false}};
 
 // A shape's query groups, and the KV head whose keys and values group
 // `group`'s four query heads read.
@@ -500,10 +504,10 @@ void planGeometry() {
   rejects([&] { (void)DraftAttention::plan(unsupported, 1, kSplits); },
           "unsupported compiled draft attention shape",
           "a draft shape without a compiled kernel was accepted");
-  // The q/k norms' epsilon is one their kernels are compiled for: 1e-5 for
-  // the first pair of heads alone, and no other but SPLASH_RMS_EPSILON.
+  // The q/k norms' epsilon is one their kernels are compiled for: 1e-5 or
+  // SPLASH_RMS_EPSILON, of every pair of heads.
   for (const auto &[shape, epsilon] :
-       {std::pair{kShapes[4], SPLASH_RMS_EPSILON_E5}, std::pair{kShapes[0], SPLASH_RMS_EPSILON_E8},
+       {std::pair{kShapes[4], SPLASH_RMS_EPSILON_E8}, std::pair{kShapes[0], SPLASH_RMS_EPSILON_E8},
         std::pair{kShapes[0], 1e-7}}) {
     auto other = shape;
     other.epsilon = epsilon;
@@ -511,8 +515,8 @@ void planGeometry() {
             "a draft whose q/k norms no kernel computes was accepted");
   }
   // Head pairs the kernels are not built for, with widths that agree with
-  // their heads: 16 over 8, 32 over 2 and 8 over 2.
-  for (const auto &[query, kv] : std::array<std::pair<uint32_t, uint32_t>, 3>{{{16, 8}, {32, 2}, {8, 2}}}) {
+  // their heads: 16 over 8, 32 over 4 and 8 over 2.
+  for (const auto &[query, kv] : std::array<std::pair<uint32_t, uint32_t>, 3>{{{16, 8}, {32, 4}, {8, 2}}}) {
     const DraftAttentionShape heads{2048, 512, (query + 2 * kv) * 128, query * 128, query, kv, 128};
     rejects([&] { (void)DraftAttention::plan(heads, 1, kSplits); }, "unsupported compiled draft attention shape",
             "a draft of " + std::to_string(query) + " query heads over " + std::to_string(kv) + " was accepted");
@@ -626,7 +630,8 @@ void surroundingPhases(MetalBackend &backend, DraftAttentionShape shape,
                      static_cast<const uint16_t *>(qkv.contents())),
           "draft prepare wrote its QKV input");
   require(graph.dispatches()[0].pipelineName ==
-              std::string("draft_attention_qkv") + (shape.queryHeads == 16 ? "_q16kv2" : "") +
+              std::string("draft_attention_qkv") +
+                  (shape.queryHeads == 16 ? "_q16kv2" : shape.kvHeads == 2 ? "_q32kv2" : "") +
                   (shape.epsilon == SPLASH_RMS_EPSILON ? "" : "_e5"),
           "draft prepare runs another head pair's kernel, or another epsilon's");
   // Every query and key head RMS-normalized by the shape's epsilon (unit norm

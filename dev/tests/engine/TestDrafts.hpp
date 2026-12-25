@@ -106,6 +106,16 @@ namespace splash::test {
   return draft;
 }
 
+// leventct's DFlash2 draft of Nemotron-Labs Cascade-3
+// (nemotron-labs-cascade-3/draft/config.json): 32 query heads over 2 KV
+// heads, causal, its target's norms (1e-5).
+[[nodiscard]] inline model::DFlashDraftLayout nemotronCascade3Draft() {
+  constexpr std::array<uint32_t, 5> targetLayers{20, 27, 34, 43, 49};
+  return model::draftLayout(model::kNemotronCascade3Layout.hiddenSize,
+                            model::kNemotronCascade3Layout.vocabularySize, 5, 7168, 10'000'000.0F, targetLayers,
+                            {.query = 32, .kv = 2, .causal = true}, model::kNemotronCascade3Layout.draftEpsilon());
+}
+
 // The vision tower of Qwen3.8-27B, projecting into its hidden width.
 [[nodiscard]] constexpr ops::VisionLayout qwen3_8Vision() {
   return {.outputHiddenSize = model::Qwen3_8Layout{}.hiddenSize};
