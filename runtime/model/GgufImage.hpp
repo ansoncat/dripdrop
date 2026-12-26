@@ -436,7 +436,7 @@ template <class Images> [[nodiscard]] WeightModes weightModes(const Images &imag
 // The destination bytes of `sourceBytes` bytes of rows copied with
 // `conversion`: halved when narrowed, doubled when widened (and for the decay
 // of BF16 values and a centered or scaled norm), four per element of whole
-// rows when decoded to F32 (decodedColumns).
+// rows when decoded to F32 (decodedColumns), 34 per 64 when quantized to Q8_0.
 [[nodiscard]] uint64_t convertedBytes(const TensorRows &source, Conversion conversion, uint64_t sourceBytes);
 // The values of each row of a copy decoded to F32: the columns whose rows as
 // stored (quant_stored_row_bytes) take rows.rowBytes, whole native blocks but

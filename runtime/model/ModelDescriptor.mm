@@ -1330,6 +1330,9 @@ DFlashDraftLayout readDSparkDraftLayout(NSDictionary *draft, const QwenTargetDim
     if (value != "0" && value != "1")
       throw std::invalid_argument("SPLASH_DSPARK_MARKOV_Q8 is 0 or 1");
     layout.markovQ8_0 = value == "1";
+    if (layout.markovQ8_0 && markovRank % 32)
+      throw std::invalid_argument("SPLASH_DSPARK_MARKOV_Q8=1 takes a draft config markov_rank of whole Q8_0 blocks "
+                                  "(a multiple of 32)");
   }
   requireLayerTypes(requireArray(draft, @"layer_types", "draft config layer_types"), layout.layers,
                     [](uint32_t) { return @"sliding_attention"; }, "checkpoint", "draft config layer_types");

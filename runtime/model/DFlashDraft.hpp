@@ -320,7 +320,8 @@ struct DFlashDraftWeights final {
   // A LiLiCorr draft's selector, in place of the projection and codebooks.
   std::optional<ops::LiLiCorrWeights> lilicorr;
   // A Markov selector's head (ops::DSparkMarkovHead): markov_w1's rows, bf16
-  // [vocabulary][rank], and markov_w2's, BF16 float rows [vocabulary, rank].
+  // [vocabulary][rank], and markov_w2's, BF16 float rows [vocabulary, rank]
+  // (Q8_0 rows under DFlashDraftLayout::markovQ8_0).
   ops::EmbeddingWeights markovEmbedding;
   ops::QuantizedSegment markovProjection;
   std::vector<WeightFileRecord> files;

@@ -535,7 +535,9 @@ void readFractionalRows(const gguf::TensorRows &rows, uint64_t start, uint64_t c
 // block_q8_0, as GGUF's Q8_0 is made: d = max |x| / 127, stored as the
 // nearest fp16, and each q = roundf(x * (1 / d)) of the unrounded d (0 when
 // d is 0), halves away from zero. A value or a d fp16 does not hold is
-// refused.
+// refused; a d whose 1 / d overflows (values all below some 3.7e-37, whose
+// fp16 d is 0) writes q of 0, where the reference's overflowed 1 / d makes
+// an undefined int8 conversion.
 void quantizeQ8_0Block(const float *values, uint8_t *block, const std::string &name) {
   float maximum = 0.0F;
   bool finite = true;
@@ -543,7 +545,8 @@ void quantizeQ8_0Block(const float *values, uint8_t *block, const std::string &n
     finite &= std::isfinite(values[i]);
     maximum = std::max(maximum, std::fabs(values[i]));
   }
-  const float d = maximum / 127, inverse = d != 0.0F ? 1.0F / d : 0.0F;
+  const float d = maximum / 127, reciprocal = d != 0.0F ? 1.0F / d : 0.0F;
+  const float inverse = std::isfinite(reciprocal) ? reciprocal : 0.0F;
   const __fp16 scale = static_cast<__fp16>(d);
   if (!finite || !std::isfinite(static_cast<float>(scale)))
     throw GgufError(name + " holds a value Q8_0 cannot hold");
@@ -804,6 +807,8 @@ void widenToFloat32(const uint8_t *values, uint64_t count, bool float16, uint8_t
 // Writes the block_q8_0 blocks of `count` BF16 values, whole blocks
 // (quantizeQ8_0Block).
 void quantizeQ8_0(const uint8_t *values, uint64_t count, uint8_t *to, const std::string &name) {
+  if (count % kQ8_0BlockValues)
+    throw GgufError("Q8_0 rows are quantized from BF16 rows of whole blocks: " + name);
   std::array<float, kQ8_0BlockValues> x;
   for (uint64_t block = 0; block < count / kQ8_0BlockValues; ++block) {
     widenToFloat32(values + block * kQ8_0BlockValues * 2, kQ8_0BlockValues, false, reinterpret_cast<uint8_t *>(x.data()));
@@ -1307,8 +1312,8 @@ void writeGgufImage(metal::MetalBackend &backend, const metal::MetalBuffer &imag
   zeroUnwritten(destination, std::move(extents));
   for (const gguf::Fill &fill : plan.fills)
     std::memcpy(destination.data() + fill.offset, fill.bytes.data(), fill.bytes.size());
-  // Copies keep their source precision and never pass through a
-  // quantization operation.
+  // Copies keep their source precision and pass through no quantization
+  // operation but a Q8_0 copy's (Conversion::QuantizeQ8_0).
   std::vector<std::function<void()>> tasks;
   for (const gguf::Copy &copy : plan.copies)
     if (copy.conversion != gguf::Conversion::DequantizeToFloat32) addCopyTasks(destination.data(), copy, tasks);
