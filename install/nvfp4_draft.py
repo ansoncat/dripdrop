@@ -11,6 +11,7 @@ deterministic, so a reinstallation derives the same bytes
 (assembly.derived_draft)."""
 
 import json
+import math
 import struct
 
 import numpy as np
@@ -40,6 +41,8 @@ def is_nvfp4(config):
 def config_bytes(config):
     """The converted checkpoint's configuration: config, read from the
     release, without its quantization_config."""
+    if not is_nvfp4(config):
+        raise ModelError("the draft is not a ModelOpt W4A16_NVFP4 checkpoint")
     group = config["quantization_config"].get("group_size")
     if group != GROUP:
         raise ModelError(f"NVFP4 draft groups of {group} values; only {GROUP} convert")
@@ -47,34 +50,59 @@ def config_bytes(config):
     return json.dumps(converted, indent=2, sort_keys=True).encode()
 
 
+def _unique(pairs):
+    """A JSON object of pairs, refused where a key repeats."""
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("repeated key")
+    return dict(pairs)
+
+
+def _whole(value):
+    return type(value) is int and value >= 0
+
+
 def _header(path):
-    """The safetensors header of path, every tensor of which lies in its
-    data, of its dtype's size."""
+    """The safetensors header of path: tensors of whole-number shapes and
+    offsets, each of its dtype's size, lying in its data without overlapping
+    another, so that the converted checkpoint is at most four times the
+    size of the release's."""
+    invalid = "invalid NVFP4 draft safetensors header"
     with open(path, "rb") as file:
         prefix = file.read(8)
         size = int.from_bytes(prefix, "little")
         if len(prefix) != 8 or not 2 <= size <= 100_000_000:
-            raise ModelError("invalid NVFP4 draft safetensors header")
+            raise ModelError(invalid)
+        text = file.read(size)
         try:
-            header = json.loads(file.read(size))
+            header = json.loads(text, object_pairs_hook=_unique)
         except (ValueError, RecursionError) as error:
-            raise ModelError("invalid NVFP4 draft safetensors header") from error
+            raise ModelError(invalid) from error
         data = file.seek(0, 2) - 8 - size
-    if not isinstance(header, dict):
-        raise ModelError("invalid NVFP4 draft safetensors header")
+    if len(text) != size or not isinstance(header, dict):
+        raise ModelError(invalid)
     header.pop("__metadata__", None)
+    if not header:
+        raise ModelError("the NVFP4 draft holds no tensors")
+    spans = []
     for name, entry in header.items():
-        try:
-            begin, end = entry["data_offsets"]
-            shape = [int(d) for d in entry["shape"]]
-            count = int(np.prod(shape, dtype=np.int64))
-            width = WIDTHS[entry["dtype"]]
-        except (KeyError, TypeError, ValueError) as error:
-            raise ModelError(
-                f"NVFP4 draft tensor {name} is not one Splash converts"
-            ) from error
-        if not 0 <= begin <= end <= data or end - begin != count * width:
+        entry = entry if isinstance(entry, dict) else {}
+        offsets, shape = entry.get("data_offsets"), entry.get("shape")
+        if not (
+            entry.get("dtype") in WIDTHS
+            and isinstance(offsets, list)
+            and len(offsets) == 2
+            and all(map(_whole, offsets))
+            and isinstance(shape, list)
+            and all(map(_whole, shape))
+        ):
+            raise ModelError(f"NVFP4 draft tensor {name} is not one Splash converts")
+        begin, end = offsets
+        if end > data or end - begin != math.prod(shape) * WIDTHS[entry["dtype"]]:
             raise ModelError(f"NVFP4 draft tensor {name} lies outside its data")
+        spans.append((begin, end))
+    spans.sort()
+    if any(after[0] < before[1] for before, after in zip(spans, spans[1:])):
+        raise ModelError("NVFP4 draft tensors overlap")
     return 8 + size, header
 
 
@@ -86,12 +114,16 @@ def write_checkpoint(config, weights, stage):
     base, header = _header(weights)
     scales = {n for n in header if n.endswith((".weight_scale", ".weight_scale_2"))}
     names = sorted(set(header) - scales)
+    quantized = [n for n in names if header[n]["dtype"] == "U8"]
+    if scales != {n + s for n in quantized for s in ("_scale", "_scale_2")}:
+        raise ModelError("the NVFP4 draft's scales are not its quantized tensors'")
 
     def read(name, dtype=np.uint8):
         begin, end = header[name]["data_offsets"]
-        return np.fromfile(weights, np.uint8, end - begin, offset=base + begin).view(
-            dtype
-        )
+        raw = np.fromfile(weights, np.uint8, end - begin, offset=base + begin)
+        if raw.size != end - begin:
+            raise ModelError("the draft changed while converting it")
+        return raw.view(dtype)
 
     def shape(name):
         """The BF16 shape of name, a BF16 tensor or a U8 one with its scales."""
@@ -101,11 +133,11 @@ def write_checkpoint(config, weights, stage):
         if entry["dtype"] != "U8" or len(entry["shape"]) != 2:
             raise ModelError(f"NVFP4 draft tensor {name} is not one Splash converts")
         rows, half = entry["shape"]
-        scale, outer = header.get(name + "_scale"), header.get(name + "_scale_2")
+        if not rows or not half or half * 2 % GROUP:
+            raise ModelError(f"NVFP4 draft tensor {name} is not whole groups")
+        scale, outer = header[name + "_scale"], header[name + "_scale_2"]
         if (
-            not scale
-            or not outer
-            or scale["dtype"] != "F8_E4M3"
+            scale["dtype"] != "F8_E4M3"
             or scale["shape"] != [rows, half * 2 // GROUP]
             or outer["dtype"] != "F32"
             or outer["shape"] not in ([], [1])
@@ -130,12 +162,17 @@ def write_checkpoint(config, weights, stage):
             rows, -1, 1
         )
         outer = read(name + "_scale_2", np.float32)[0]
-        return _to_bf16(values.reshape(rows, -1) * outer)
+        if not np.isfinite(outer) or outer <= 0:
+            raise ModelError(f"NVFP4 draft tensor {name} has a negative or NaN scale")
+        words = _to_bf16(values.reshape(rows, -1) * outer)
+        if ((words & 0x7F80) == 0x7F80).any():
+            raise ModelError(f"NVFP4 draft tensor {name} overflows BF16")
+        return words
 
     table, offset = {}, 0
     for name in names:
         dims = shape(name)
-        size = 2 * int(np.prod(dims, dtype=np.int64))
+        size = 2 * math.prod(dims)
         table[name] = {
             "dtype": "BF16",
             "shape": dims,

@@ -1978,7 +1978,11 @@ def _changes(installed, family, draft):
         "metadata"
     ] != assembly.metadata_key(installed["files"]):
         changes.append("the GGUF metadata adapter changed")
-    key = None if family.dspark else assembly.draft_key(installed["files"])
+    try:
+        key = None if family.dspark else assembly.draft_key(installed["files"])
+    except models.ModelError as error:
+        key = None
+        changes.append(f"its draft record is incomplete: {error}")
     if (
         key
         and f"/.metadata/{key}/" not in installed["files"]["draft/config.json"]["path"]
@@ -2256,10 +2260,12 @@ def _nvfp4_draft(repo, config, weights, target, following=0):
     model.safetensors: its configuration, converted, checked before the
     download; publish derives its BF16 checkpoint (assembly.derived_draft)
     from the release's files, linked under assembly.NVFP4_DRAFT."""
-    if set(weights) != {"model.safetensors"}:
+    # ponytail: a separate mask embedding is refused, not linked: no NVFP4
+    # draft ships one yet.
+    if set(weights) != {"model.safetensors"} or DRAFT_MASK_EMBEDDING in repo.files:
         raise models.ModelError(
-            f"{repo.name}'s NVFP4 draft is not one model.safetensors, which "
-            "Splash converts"
+            f"{repo.name}'s NVFP4 draft is not one model.safetensors and its "
+            "config.json, which Splash converts"
         )
     try:
         converted = nvfp4_draft.config_bytes(config)

@@ -59,9 +59,10 @@ def write_safetensors(path, tensors):
     return path
 
 
-def release(directory, *, scale=None, quantization=QUANTIZATION, extra=None):
+def release(directory, *, scale=None, outer=0.75, quantization=QUANTIZATION, edit=dict):
     """An NVFP4 draft: fc.weight U8 [2, 16] (two rows of two 16-value groups),
-    its scales and a BF16 norm; and the values fc dequantizes to."""
+    its scales and a BF16 norm, its tensors as edit returns them; and the
+    values fc dequantizes to."""
     rng = np.random.default_rng(0)
     codes = rng.integers(0, 16, (2, 32))
     codes[0, :2] = 8, 0  # -0 and +0
@@ -74,16 +75,13 @@ def release(directory, *, scale=None, quantization=QUANTIZATION, extra=None):
     expected = np.array(signed).reshape(2, 32) * groups * 0.75
     norm = rng.standard_normal(32).astype(np.float32)
     directory.mkdir(exist_ok=True)
-    write_safetensors(
-        directory / "model.safetensors",
-        {
-            "fc.weight": ("U8", [2, 16], packed.tobytes()),
-            "fc.weight_scale": ("F8_E4M3", [2, 2], scales.astype(np.uint8).tobytes()),
-            "fc.weight_scale_2": ("F32", [], struct.pack("<f", 0.75)),
-            "hidden_norm.weight": ("BF16", [32], bf16(norm).tobytes()),
-        }
-        | ({"bias": extra} if extra else {}),
-    )
+    tensors = {
+        "fc.weight": ("U8", [2, 16], packed.tobytes()),
+        "fc.weight_scale": ("F8_E4M3", [2, 2], scales.astype(np.uint8).tobytes()),
+        "fc.weight_scale_2": ("F32", [], struct.pack("<f", outer)),
+        "hidden_norm.weight": ("BF16", [32], bf16(norm).tobytes()),
+    }
+    write_safetensors(directory / "model.safetensors", edit(tensors))
     config = json.loads(
         (CONFIGS / "nemotron-3.5-lightning/dspark-draft-config.json").read_text()
     )
@@ -131,13 +129,51 @@ class ConversionTest(unittest.TestCase):
             ({"quantization": QUANTIZATION | {"group_size": 32}}, "groups of 32"),
             ({"scale": 0xB8}, "negative or NaN scale"),
             ({"scale": 0x7F}, "negative or NaN scale"),
-            ({"extra": ("F32", [2], bytes(8))}, "bias is not one Splash converts"),
+            ({"outer": float("nan")}, "negative or NaN scale"),
+            ({"outer": float("inf")}, "negative or NaN scale"),
+            ({"outer": -0.75}, "negative or NaN scale"),
+            ({"outer": 3e38}, "overflows BF16"),
+            (
+                {"edit": lambda t: t | {"bias": ("F32", [2], bytes(8))}},
+                "bias is not one Splash converts",
+            ),
+            (
+                {"edit": lambda t: t | {"bias": ("BF16", [-2, -1], bytes(4))}},
+                "bias is not one Splash converts",
+            ),
+            (
+                {"edit": lambda t: t | {"fc.weight": ("U8", [2, 9], bytes(18))}},
+                "fc.weight is not whole groups",
+            ),
+            (
+                {"edit": lambda t: {k: v for k, v in t.items() if "_2" not in k}},
+                "scales are not its quantized",
+            ),
+            (
+                {"edit": lambda t: t | {"x.weight_scale": ("F8_E4M3", [1], b"0")}},
+                "scales are not its quantized",
+            ),
+            ({"edit": lambda t: {}}, "holds no tensors"),
         ):
             with self.subTest(options=options):
                 source = self.root / str(len(list(self.root.iterdir())))
                 release(source, **options)
                 with self.assertRaisesRegex(models.ModelError, refusal):
                     self.convert(source, source.name + "-stage")
+
+    def test_overlapping_tensors_are_refused(self):
+        # Two names for the same bytes would write them twice.
+        source = self.root / "release"
+        release(source)
+        weights = source / "model.safetensors"
+        table = {
+            name: {"dtype": "BF16", "shape": [4], "data_offsets": [0, 8]}
+            for name in ("a", "b")
+        }
+        encoded = json.dumps(table).encode()
+        weights.write_bytes(struct.pack("<Q", len(encoded)) + encoded + bytes(8))
+        with self.assertRaisesRegex(models.ModelError, "tensors overlap"):
+            self.convert(source)
 
     def test_a_tensor_outside_its_data_is_refused(self):
         source = self.root / "release"
@@ -180,6 +216,11 @@ class DraftFilesTest(unittest.TestCase):
         release(source, quantization=QUANTIZATION | {"group_size": 32})
         with self.assertRaisesRegex(models.ModelError, "groups of 32"):
             upstream.draft_files(hub.Repository.local_directory(source), self.target)
+        # A separate mask embedding is refused rather than left behind.
+        release(source)
+        (source / upstream.DRAFT_MASK_EMBEDDING).write_bytes(b"")
+        with self.assertRaisesRegex(models.ModelError, "not one model.safetensors"):
+            upstream.draft_files(hub.Repository.local_directory(source), self.target)
 
 
 class DerivedDraftTest(unittest.TestCase):
@@ -217,6 +258,11 @@ class DerivedDraftTest(unittest.TestCase):
             | {"digest": "0" * 64}
         }
         self.assertNotEqual(assembly.draft_key(changed), key)
+        # A record holding one of the two is damaged.
+        with self.assertRaisesRegex(models.ModelError, "lacks draft/nvfp4/config"):
+            assembly.draft_key(
+                {assembly.NVFP4_FILES[1]: records[assembly.NVFP4_FILES[1]]}
+            )
 
 
 if __name__ == "__main__":

@@ -550,7 +550,10 @@ def _draft_input(files):
     """The assembly paths the draft checkpoint is derived from: the draft
     GGUF, or an NVFP4 draft's NVFP4_FILES; None for a draft released as the
     checkpoint."""
-    if NVFP4_FILES[0] in files:
+    if held := [name for name in NVFP4_FILES if name in files]:
+        if len(held) != len(NVFP4_FILES):
+            missing = sorted(set(NVFP4_FILES) - set(held))
+            raise models.ModelError("an NVFP4 draft lacks " + missing[0])
         return NVFP4_FILES
     names = [n for n in files if n.startswith("draft/") and n.endswith(".gguf")]
     if len(names) > 1:

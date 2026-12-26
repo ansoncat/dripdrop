@@ -20,7 +20,7 @@
 >   input ([Nemotron 3.5](docs/dripdrop.md#nemotron-35)).
 > - **NVIDIA Nemotron 3.5 Lightning and Nemotron-Labs Cascade-3 (30B-A3B)**,
 >   text alone. Their drafts aren't installed automatically: NVIDIA's NVFP4
->   DSpark draft for Lightning, which the installer converts to BF16,
+>   DSpark draft for Lightning, which the installer converts to BF16, and
 >   leventct's or latencylabs' DFlash2 draft for
 >   Cascade-3 ([Lightning and Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)).
 > - **DeepSeek-V4.1-Flash with its DSpark drafter**, from
