@@ -1228,6 +1228,15 @@ void requireQuantization(NSDictionary *config, std::vector<gguf::IntegerScheme> 
                               "), unquantized BF16 or F16 checkpoints and supported GGUFs");
 }
 
+// A draft config's own RMS epsilon, one the draft kernels' norms are
+// compiled for (1e-6 or 1e-5).
+double draftOwnEpsilon(NSDictionary *draft) {
+  const double epsilon = requireNumber(draft[@"rms_norm_eps"], "draft config rms_norm_eps").doubleValue;
+  if (epsilon != SPLASH_RMS_EPSILON && epsilon != SPLASH_RMS_EPSILON_E5)
+    throw std::invalid_argument("draft config rms_norm_eps is neither 1e-6 nor 1e-5, the draft kernels' norms'");
+  return epsilon;
+}
+
 // A Qwen3 DSpark checkpoint's config (Qwen3DSparkModel, NVIDIA's Nemotron
 // 3.5 Lightning DSpark): DFlash2's layers without their convolutions, its
 // block rows causal, each row seeing the last 1024 positions and a learned
@@ -1241,9 +1250,7 @@ void requireQuantization(NSDictionary *config, std::vector<gguf::IntegerScheme> 
 // one the draft kernels' norms are compiled for. A field it states that
 // would change any of these is refused.
 DFlashDraftLayout readDSparkDraftLayout(NSDictionary *draft, const QwenTargetDimensions &target) {
-  const double epsilon = requireNumber(draft[@"rms_norm_eps"], "draft config rms_norm_eps").doubleValue;
-  if (epsilon != SPLASH_RMS_EPSILON && epsilon != SPLASH_RMS_EPSILON_E5)
-    throw std::invalid_argument("draft config rms_norm_eps is neither 1e-6 nor 1e-5, the draft kernels' norms'");
+  const double epsilon = draftOwnEpsilon(draft);
   requireNumbers(draft, "checkpoint", "draft config",
                  {{"hidden_size", target.hiddenSize},
                   {"vocab_size", target.vocabularySize},
@@ -1346,11 +1353,18 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
   requireNumbers(draft, "checkpoint", "draft config",
                  {{"hidden_size", target.hiddenSize},
                   {"vocab_size", target.vocabularySize},
-                  {"head_dim", SPLASH_DRAFT_HEAD_DIMENSION},
-                  {"rms_norm_eps", target.draftEpsilon()}});
+                  {"head_dim", SPLASH_DRAFT_HEAD_DIMENSION}});
+  // Its norms' epsilon: its target's draftEpsilon(), or its own where its
+  // target lets its drafts choose (QwenTargetDimensions::draftChoosesEpsilon).
+  const double epsilon = target.draftChoosesEpsilon ? draftOwnEpsilon(draft) : target.draftEpsilon();
+  if (!target.draftChoosesEpsilon)
+    requireNumbers(draft, "checkpoint", "draft config", {{"rms_norm_eps", epsilon}});
   // The positions a query row sees: the ring's, or a LiLiCorr draft's 1024,
-  // whose attention may add a sink logit per query head.
-  const uint32_t slidingWindow = requireWhole(draft[@"sliding_window"], "draft config sliding_window");
+  // whose attention may add a sink logit per query head; a wider window the
+  // ring's where its target narrows its drafts' (draftNarrowsWindows).
+  uint32_t slidingWindow = requireWhole(draft[@"sliding_window"], "draft config sliding_window");
+  if (target.draftNarrowsWindows && slidingWindow > ExecutionLimits::draftContextTokens)
+    slidingWindow = ExecutionLimits::draftContextTokens;
   if (slidingWindow != ExecutionLimits::draftContextTokens && slidingWindow != 1024)
     throw std::invalid_argument("draft config sliding_window is neither " +
                                 std::to_string(ExecutionLimits::draftContextTokens) + " nor 1024");
@@ -1398,9 +1412,10 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
                "silu", "checkpoint", "draft config hidden_act");
   NSDictionary *rope =
       requireObject(draft, @"rope_parameters", "draft config rope_parameters");
-  requireEqual(requireString(rope, @"rope_type",
-                             "draft config rope_parameters rope_type"),
-               "default", "checkpoint", "draft config rope_parameters rope_type");
+  // Its rotation's type, default where it states none.
+  if (stated(rope, @"rope_type"))
+    requireEqual(requireString(rope, @"rope_type", "draft config rope_parameters rope_type"), "default",
+                 "checkpoint", "draft config rope_parameters rope_type");
   // Its rotary dimensions, every one of a head's (partial_rotary_factor 1, as
   // a config may state it beside rope_parameters too), without FoPE.
   for (NSDictionary *object : {draft, rope})
@@ -1504,7 +1519,7 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
                   requireWhole(draft[@"num_hidden_layers"], "draft config num_hidden_layers"),
                   requireWhole(draft[@"intermediate_size"], "draft config intermediate_size"),
                   requireNumber(rope[@"rope_theta"], "draft config rope_parameters rope_theta").floatValue,
-                  targetLayers, heads, target.draftEpsilon());
+                  targetLayers, heads, epsilon);
   layout.slidingWindow = slidingWindow;
   layout.attentionSinks = attentionSinks;
   // A LiLiCorr selector (metal/abi/LiLiCorr.h) in place of the codebooks.
@@ -1521,11 +1536,21 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
   }
   // Every layer slides (layer_types), as the draft kernels attend each
   // layer's window (sliding_window) alone: a full layer read as sliding
-  // drafts from keys it was not trained on, and decodes slower. A LiLiCorr
-  // draft's config names no layer_types: its layers slide by sliding_window.
-  if (layout.codebooks() || draft[@"layer_types"])
-    requireLayerTypes(requireArray(draft, @"layer_types", "draft config layer_types"), layout.layers,
-                      [](uint32_t) { return @"sliding_attention"; }, "checkpoint", "draft config layer_types");
+  // drafts from keys it was not trained on, and decodes slower, so only a
+  // target that narrows its drafts' windows (draftNarrowsWindows) takes one.
+  // A LiLiCorr draft's config names no layer_types: its layers slide by
+  // sliding_window.
+  if (layout.codebooks() || draft[@"layer_types"]) {
+    NSArray *types = requireArray(draft, @"layer_types", "draft config layer_types");
+    requireLayerTypes(
+        types, layout.layers,
+        [&](uint32_t layer) {
+          return target.draftNarrowsWindows && layer < types.count && [types[layer] isEqual:@"full_attention"]
+                     ? @"full_attention"
+                     : @"sliding_attention";
+        },
+        "checkpoint", "draft config layer_types");
+  }
   return layout;
 }
 

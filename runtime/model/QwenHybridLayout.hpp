@@ -190,6 +190,17 @@ struct QwenTargetDimensions {
   [[nodiscard]] constexpr double draftEpsilon() const noexcept {
     return draftRmsEpsilon > 0.0 ? draftRmsEpsilon : rmsEpsilon;
   }
+  // The fork's, for a family whose DFlash2 drafts come of several trainers
+  // (Nemotron 3.5 Lightning's and Cascade-3's): its drafts' norms take the
+  // epsilon their config states, 1e-6 or 1e-5, in place of draftEpsilon()
+  // (Cascade-3's leventct draft's is 1e-5, its latencylabs draft's 1e-6).
+  bool draftChoosesEpsilon = false;
+  // And a draft of it trained over a window past the draft kernels' ring
+  // (sliding_window past ExecutionLimits::draftContextTokens) or with
+  // full-attention layers (latencylabs' last) runs every layer over the ring
+  // alone: as trained while a lane's context fits the ring, from fewer keys
+  // than it was trained on past it, which costs acceptance, never output.
+  bool draftNarrowsWindows = false;
   // The token whose row a DFlash2 draft's mask rows read
   // (dflash_config.mask_token_id). A family whose vocabulary keeps none for
   // it (Flint's) names instead the tokens its drafts choose theirs among,

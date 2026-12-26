@@ -318,6 +318,30 @@ void testFamilies(const std::filesystem::path &fixtures) {
   refuses(lightning.with(&SourceModel::draft, R"("dtype": "bfloat16")",
                          R"("dtype": "bfloat16", "final_logit_softcapping": 30.0)"),
           "final_logit_softcapping", "a Lightning DSpark draft with a softcap was accepted");
+  // latencylabs' Cascade-3 draft: its own norms, its window and full last
+  // layer narrowed to the ring, and rope_parameters without a rope_type.
+  const SourceModel latency{cascade.record, cascade.config,
+                            text(fixtures / "nemotron-labs-cascade-3" / "latencylabs-draft-config.json")};
+  const model::ModelDescriptor latencyDescriptor = inspect(latency);
+  require(std::get<model::NemotronHLayout>(latencyDescriptor.target).maskToken == 990 &&
+              latencyDescriptor.draft == test::nemotronCascade3LatencyDraft() && latencyDescriptor.valid(),
+          "a GGUF Nemotron-Labs Cascade-3 with latencylabs' draft made another descriptor");
+  refuses(latency.with(&SourceModel::draft, R"("rms_norm_eps": 1e-06)", R"("rms_norm_eps": 1e-04)"), "rms_norm_eps",
+          "a Cascade-3 draft of an epsilon no kernel runs was accepted");
+  refuses(latency.with(&SourceModel::draft, R"("sliding_window": 4096)", R"("sliding_window": 1536)"),
+          "sliding_window", "a Cascade-3 draft of a window narrower than the ring was accepted");
+  refuses(latency.with(&SourceModel::draft, R"("full_attention")", R"("linear_attention")"), "layer_types",
+          "a Cascade-3 draft with a linear-attention layer was accepted");
+  // A family that does not narrow its drafts' windows nor let them choose
+  // their norms' epsilon refuses both.
+  SourceModel qwen4 = mlxModel(fixtures, "qwen4-35b-a3b");
+  qwen4.config = text(fixtures / "qwen4-35b-a3b" / "mlx-config.json");
+  refuses(qwen4.with(&SourceModel::draft, R"("sliding_window": 2048)", R"("sliding_window": 4096)"), "sliding_window",
+          "a Qwen4 draft of a 4,096-token window was accepted");
+  refuses(qwen4.with(&SourceModel::draft, R"("rms_norm_eps": 1e-06)", R"("rms_norm_eps": 1e-05)"), "rms_norm_eps",
+          "a Qwen4 draft of another epsilon than its target's was accepted");
+  refuses(qwen4.with(&SourceModel::draft, R"("sliding_attention")", R"("full_attention")"), "layer_types",
+          "a Qwen4 draft with a full-attention layer was accepted");
   // Without a draft, Lightning and Cascade-3 hold no mask token and decode a
   // token a cycle.
   for (const std::string_view family : {"nemotron-3.5-lightning", "nemotron-labs-cascade-3"}) {

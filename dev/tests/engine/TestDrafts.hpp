@@ -116,6 +116,17 @@ namespace splash::test {
                             {.query = 32, .kv = 2, .causal = true}, model::kNemotronCascade3Layout.draftEpsilon());
 }
 
+// latencylabs' DFlash2 draft of Nemotron-Labs Cascade-3
+// (nemotron-labs-cascade-3/latencylabs-draft-config.json): 32 query heads
+// over 2 KV heads seeing the whole block, its own norms (1e-6), and its
+// 4,096-token window and full last layer narrowed to the ring.
+[[nodiscard]] inline model::DFlashDraftLayout nemotronCascade3LatencyDraft() {
+  constexpr std::array<uint32_t, 6> targetLayers{1, 5, 19, 29, 41, 51};
+  return model::draftLayout(model::kNemotronCascade3Layout.hiddenSize,
+                            model::kNemotronCascade3Layout.vocabularySize, 5, 4096, 10'000'000.0F, targetLayers,
+                            {.query = 32, .kv = 2, .causal = false}, 1e-6);
+}
+
 // NVIDIA's Qwen3 DSpark draft of Nemotron 3.5 Lightning
 // (nemotron-3.5-lightning/dspark-draft-config.json, its BF16 config without
 // the NVFP4 quantization_config): 32 query heads over 2 KV heads, causal in
