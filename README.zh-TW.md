@@ -18,7 +18,7 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
   [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.9.1 並修正（[下面](#deepseek-v41-flash)）。
 - **Qwen3.8-Flash-Next control vector**（[下面](#flash-next-control-vector)），不打算送上游。
 
-另外改了一項上游行為：串流 expert 照 1.8.2 的方式預讀，不是 decode 時一次只讀一個（[說明](docs/dripdrop.md#streamed-expert-read-ahead)）。Bolt、Super 與 DeepSeek-V4.1 最多同時 8 個請求；上游的模型最多 64 個。
+另外改了一項上游行為：串流 expert 照 1.8.2 的方式預讀，不是 decode 時一次只讀一個（[說明](docs/dripdrop.md#streamed-expert-read-ahead)）。Nemotron 3.5 各模型與 DeepSeek-V4.1 最多同時 8 個請求；上游的模型最多 64 個。
 
 ## 實測數據
 

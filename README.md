@@ -19,9 +19,9 @@
 >   NVIDIA's LiLiCorr drafts, RADIO vision, SSD expert streaming and video
 >   input ([Nemotron 3.5](docs/dripdrop.md#nemotron-35)).
 > - **NVIDIA Nemotron 3.5 Lightning and Nemotron-Labs Cascade-3 (30B-A3B)**,
->   text alone, with NVIDIA's DSpark draft for Lightning and community DFlash2
->   drafts for Cascade-3
->   ([Lightning and Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)).
+>   text alone. Their drafts aren't installed automatically: NVIDIA's DSpark
+>   draft in BF16 for Lightning, leventct's or latencylabs' DFlash2 draft for
+>   Cascade-3 ([Lightning and Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)).
 > - **DeepSeek-V4.1-Flash with its DSpark drafter**, from
 >   [incoai/splash#619](https://github.com/incoai/splash/pull/619) by
 >   Thomas Zenkel (not merged upstream), ported to 1.9.1 with fixes and an
@@ -31,8 +31,9 @@
 >
 > It also changes one upstream behavior: streamed experts are read ahead as in
 > 1.8.2, not one at a time during decode
-> ([read-ahead](docs/dripdrop.md#streamed-expert-read-ahead)). Bolt, Super and
-> DeepSeek-V4.1 serve at most 8 requests at once; upstream's models, up to 64.
+> ([read-ahead](docs/dripdrop.md#streamed-expert-read-ahead)). The Nemotron 3.5
+> models and DeepSeek-V4.1 serve at most 8 requests at once; upstream's models,
+> up to 64.
 >
 > **Measured on one M5 Pro** (20-core GPU, 64 GB) by the maintainer; not
 > upstream's numbers. These tables weren't remeasured on 1.9.1-dripdrop.1; its

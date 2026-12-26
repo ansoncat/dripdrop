@@ -51,7 +51,7 @@ reuse it.
   experts dropped from 205K to 197K tokens.
 - When the experts don't fit, `--expert-memory auto` streams the routed experts
   from the SSD, as for the other MoE families.
-- Bolt, Super and DeepSeek-V4.1 serve at most 8 requests at once
+- Bolt, Super, Lightning, Cascade-3 and DeepSeek-V4.1 serve at most 8 requests at once
   (`--max-concurrent-requests`; upstream 1.9 raised its own limit to 64).
   More is refused at startup.
 - Super's native window is 1,048,576 tokens; Splash serves it up to 1,010,000,
@@ -85,8 +85,9 @@ Not done yet:
 - Video frames are decoded in software (the hardware decoder stalls while
   Super holds most of memory), the track's rotation is ignored, and WebM is
   refused. Neither model has an audio encoder.
-- The kernels cover these two models' shapes only, as for every family; other
-  Nemotron-H geometries are refused until they get their own variants.
+- The kernels cover these two models' shapes and Lightning's and Cascade-3's
+  ([below](#nemotron-35-lightning-and-cascade-3)) only, as for every family;
+  other Nemotron-H geometries are refused until they get their own variants.
 - Super's draft states its own window of 8,192 tokens; it sees the engine's
   2,048-token draft context, a compile-time size of the DFlash2 draft kernels. Its
   acceptance at 33K tokens matches short prompts', so the window stays until a
@@ -102,16 +103,21 @@ Not done yet:
 ## Nemotron 3.5 Lightning and Cascade-3
 
 NVIDIA Nemotron 3.5 Lightning 30B-A3B and Nemotron-Labs Cascade-3 30B-A3B,
-which shares Lightning's layers and was post-trained again from its base, serve
-text alone, from GGUFs. We ran Lightning from ggml-org's Q8_0 and Cascade-3
-from bartowski's Q8_0, with `--activations bf16`. Lightning's window is
-262,144 tokens; Cascade-3's native 1,048,576 is served to 1,010,000.
+which has the same architecture and was post-trained from NVIDIA's Nemotron 3
+Nano 30B-A3B base, serve text alone, from GGUFs. We ran Lightning from
+ggml-org's Q8_0 and Cascade-3 from bartowski's Q8_0, with `--activations bf16`.
+Lightning's window is 262,144 tokens; Cascade-3's native 1,048,576 is served to
+1,010,000. Our prompts went up to about 33K tokens.
 
 Neither picks a draft automatically. Lightning's is NVIDIA's DSpark draft
 (`Qwen3DSparkModel`), which NVIDIA publishes only as NVFP4; the fork loads it
-in BF16. `mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-DSpark-bf16` has
-the same tensors and config (we ran our own dequantization of NVIDIA's file
-and didn't compare the two copies' values):
+in BF16 and doesn't convert NVFP4. A BF16 copy,
+`mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-DSpark-bf16`, loads with
+the commands below, but was made before NVIDIA corrected the draft's fused MLP
+scales (October 12): 7 of its 78 tensors, MLP gate and up projections, differ
+from a BF16 dequantization of NVIDIA's current file. We measured the current
+file, not this copy. The target verifies every drafted token, so the draft's
+weights change how many are accepted, not what the target can answer:
 
 ```bash
 hf download ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF \
@@ -129,8 +135,8 @@ load: `leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2` and
 trained over a 4,096-token window with a full-attention last layer; the draft
 kernels attend a 2,048-token ring, so every layer of it sees the last 2,048
 positions alone. Up to 2,048 tokens of context that is what it was trained on;
-past them it drafts from fewer positions, which can only lower acceptance:
-the target verifies every token either way.
+past them it drafts from fewer positions, which may change how many of its
+tokens are accepted. The target still verifies every drafted token.
 
 ```bash
 hf download bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF \
@@ -142,11 +148,13 @@ hf download leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2 --local-dir ~/model
 ```
 
 Measured on our M5 Pro (20-core GPU, 64 GB): Q8_0 weights, BF16 activations,
-BF16 KV, drafts BF16 with their projections loaded as af4g64; greedy, prefix
-cache off, six prompts (code, English, Chinese, a 2K-token code file, a 5K-token
-document and a 33K-token one), each draft between two runs without one in the
-same session. Without a draft both decode at about 59–66 tok/s. Speed with a
-draft, as a ratio to the runs without one (geometric mean over the six prompts):
+BF16 KV (`--kv-format bf16`; the commands above use the default, int8), drafts
+BF16 with their projections loaded as af4g64; greedy, no cached prompt tokens,
+six prompts (code, English, Chinese, a 2K-token code file, a 5K-token document
+and a 33K-token one), each draft between two runs without one in the same
+session. Without a draft both decoded at 59–66 tok/s (54 on one run of the
+33K-token prompt). Speed with a draft, as a ratio to the runs without one
+(geometric mean over the six prompts):
 
 | Model and draft | Thinking on | Thinking off |
 |---|---|---|
@@ -156,8 +164,8 @@ draft, as a ratio to the runs without one (geometric mean over the six prompts):
 | Cascade-3, NVIDIA's Lightning DSpark | 1.02–1.04× | 0.89–0.91× |
 | Lightning, latencylabs DFlash2 | 0.80× | — |
 
-Thinking on generated 512 tokens a prompt and thinking off 256; ranges are two
-sessions. Cascade-3's drafts on Lightning, and Lightning's on Cascade-3, gain
+Answers were capped at 512 tokens with thinking on and 256 with it off; ranges
+are two sessions. Cascade-3's drafts on Lightning, and Lightning's on Cascade-3, gain
 little or lose: draft each with its own.
 
 ## DeepSeek-V4.1-Flash
