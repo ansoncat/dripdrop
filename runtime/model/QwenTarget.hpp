@@ -150,6 +150,8 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   // Whether the blocks' experts decode by grid lookups
   // (ops::moeGridLookupExperts).
   bool moeGridLookupExperts = false;
+  // Whether any block's routed experts decode by grid lookups (ops::MoeShape::anyGridLookupExperts).
+  bool moeAnyGridLookupExperts = false;
   bool moeTrellisExperts = false;
   // Whether a runtime LoRA adapter updates a block's shared expert, which the
   // target then runs as a dense FFN beside the MoE passes on scratch rows of
@@ -160,6 +162,7 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
     ops::MoeShape shape = moeBlockOverride ? *moeBlockOverride : moeBlockShape();
     shape.int8Experts = moeInt8Experts;
     shape.gridLookupExperts = moeGridLookupExperts;
+    shape.anyGridLookupExperts = moeAnyGridLookupExperts;
     shape.trellisExperts = moeTrellisExperts;
     return shape;
   }

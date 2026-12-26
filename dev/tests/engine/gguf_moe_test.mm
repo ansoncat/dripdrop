@@ -1658,6 +1658,23 @@ void sharedOutputScatter(MetalBackend &backend) {
 bool matrixTile(const MetalBackend &backend) {
   return splash::ops::KernelCalibration::of(backend.capabilities()).matmulLanes == splash::ops::MatmulLanes::Quads;
 }
+// The fork's ungated blocks' selection (selectMoe): a prefill chunk's rows on
+// the matrix tile unless a block's experts decode by grid lookups (Bolt's
+// IQ2_XXS, Super's IQ3_XXS ups), whose sums it adds in another order, and a
+// decode step's on the staged passes.
+int ungatedSelection(const MetalBackend &backend) {
+  if (kGated || !matrixTile(backend)) return 0;
+  const auto &calibration = splash::ops::KernelCalibration::of(backend.capabilities());
+  const auto select = [&](bool grid, uint32_t rows) {
+    MoeShape shape = kShape;
+    shape.anyGridLookupExperts = grid;
+    return splash::ops::selectMoe(calibration, splash::ops::Int8Activations::Off, splash::ops::StepKind::Prefill,
+                                  shape, 0, rows, splash::ops::MoeChaining::On).matrixTile;
+  };
+  const bool ok = select(false, 512) && !select(true, 512) && !select(false, 64);
+  printf("ungated selection: matrix tile at 512 rows, staged with grid experts and at 64 rows %s\n", ok ? "ok" : "FAIL");
+  return !ok;
+}
 // The passes of 32-row tiles the device's plans run: the staged ones, and on
 // the matrix tile where the family has it, in down threadgroups of one column
 // tile and of several (MoeConfig::downColumnTiles).
@@ -1750,13 +1767,16 @@ int moe(MetalBackend &backend) {
   // The models of every format (makeModel); a biased routing's, the formats
   // of the model it serves alone, which every other build sweeps through the
   // same tiles: NVFP4 gate and up with NVFP4 down of 64-element blocks (rows
-  // of 320, not whole 256-element ones), Q5_K gate and up with Q8_0 down, and
-  // gate and up in two formats (the _mixed pass).
+  // of 320, not whole 256-element ones), Q5_K gate and up with Q8_0 down,
+  // gate and up in two formats (the _mixed pass), and Bolt's IQ2_XXS and
+  // Super's IQ3_XXS experts.
   std::vector<std::array<Fmt, 6>> models;
   if (kShape.selectionBias) {
     for (const auto &[gate, up, down] : {std::array<const char *, 3>{"nvfp4", "nvfp4", "nvfp464"},
                                          std::array<const char *, 3>{"q5k", "q5k", "q80"},
-                                         std::array<const char *, 3>{"q5k", "nvfp4", "q80"}})
+                                         std::array<const char *, 3>{"q5k", "nvfp4", "q80"},
+                                         std::array<const char *, 3>{"iq2xxs", "iq2xxs", "iq2xxs"},
+                                         std::array<const char *, 3>{"iq3xxs", "iq3xxs", "iq3xxs"}})
       models.push_back({fmtNamed(gate), fmtNamed(up), fmtNamed(down), fmtNamed(gate), fmtNamed(up), fmtNamed(down)});
   } else {
     for (int f = 0; f < FMT_COUNT; ++f)
@@ -2721,7 +2741,7 @@ int main(int argc, const char *argv[]) {
                                          floatSegments(backend, 64) + floatSegments(backend, 96) +
                                          floatOnlyChain(backend)
                                    : 0) +
-                           moe(backend) + routingLoads(backend) + (floats ? nativeRouter(backend) : 0) +
+                           moe(backend) + routingLoads(backend) + ungatedSelection(backend) + (floats ? nativeRouter(backend) : 0) +
                            permutedSlots(backend) +
                            laneRowsRoute(backend, "lanes of 8/5/2/1/7/3/8/1 rows, 29 of no lane", 64,
                                          {{0, 8}, {8, 5}, {13, 2}, {15, 1}, {16, 7}, {23, 3}, {26, 8}, {34, 1}}) +

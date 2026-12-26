@@ -125,6 +125,10 @@ struct MoeShape final {
   // (moeGridLookupExperts), whose steps stop chaining their passes at fewer
   // rows (MoeCalibration::gridChainedRows).
   bool gridLookupExperts = false;
+  // Whether any block's routed experts decode by grid lookups, whose sums the
+  // matrix tile adds in another order than the staged tile's: the fork's
+  // ungated blocks then keep the staged passes (selectMoe).
+  bool anyGridLookupExperts = false;
   // A biased selection ranks the experts by sigmoid(score) plus each one's
   // bias (BlockMoeWeights::selectionBias) and scales its weights by
   // routedScale, as a SigmoidBiased router does (DeepSeek-V4.1's 1.5, by
