@@ -78,6 +78,12 @@ struct DSparkMarkov final {
                        DSparkStepParams params, const std::function<void(const DSparkStepParams &)> &step);
   // Step params.position of the chains of params.lanes lanes.
   static void addStep(metal::CommandGraph &graph, const DSparkStepBuffers &buffers, const DSparkStepParams &params);
+  // Step params.position of a draft without a confidence head
+  // (dspark_markov_argmax_step): of DSparkStepBuffers' logits, bias,
+  // proposedTokens, confidence and previous alone, its confidence its token's
+  // softmax probability.
+  static void addArgmaxStep(metal::CommandGraph &graph, const DSparkStepBuffers &buffers,
+                            const DSparkStepParams &params);
   static void addTrees(metal::CommandGraph &graph, const DSparkTreeBuffers &buffers, const DSparkTreeParams &params);
 };
 

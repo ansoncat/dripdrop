@@ -299,6 +299,25 @@ void testFamilies(const std::filesystem::path &fixtures) {
   for (const uint32_t token : {17u, 1000u})
     refuses(masked(token), "is not one of the target's reserved tokens 18 to 999",
             "a Cascade-3 draft's mask token outside the reserved tokens was accepted");
+  // Lightning's, with NVIDIA's Qwen3 DSpark draft, whose mask token is 990.
+  const SourceModel lightning{cascade.record, text(fixtures / "nemotron-3.5-lightning" / "config.json"),
+                              text(fixtures / "nemotron-3.5-lightning" / "dspark-draft-config.json")};
+  const model::ModelDescriptor lightningDescriptor = inspect(lightning);
+  require(std::get<model::NemotronHLayout>(lightningDescriptor.target).maskToken == 990 &&
+              lightningDescriptor.draft == test::nemotronLightningDSparkDraft() && lightningDescriptor.valid(),
+          "a GGUF Nemotron 3.5 Lightning with its DSpark draft made another descriptor");
+  // Its quantized release's config, a Markov rank off its tiles' and a
+  // convolution layer it lacks are refused.
+  refuses(lightning.with(&SourceModel::draft, R"("dtype": "bfloat16")",
+                         R"("dtype": "bfloat16", "quantization_config": {"quant_method": "modelopt"})"),
+          "loads quantized weights", "a quantized Lightning DSpark draft was accepted");
+  refuses(lightning.with(&SourceModel::draft, R"("markov_rank": 512)", R"("markov_rank": 500)"), "markov_rank",
+          "a Lightning DSpark draft of rank 500 was accepted");
+  refuses(lightning.with(&SourceModel::draft, R"("sliding_window": 1024)", R"("sliding_window": 2048)"),
+          "sliding_window", "a Lightning DSpark draft of another window was accepted");
+  refuses(lightning.with(&SourceModel::draft, R"("dtype": "bfloat16")",
+                         R"("dtype": "bfloat16", "final_logit_softcapping": 30.0)"),
+          "final_logit_softcapping", "a Lightning DSpark draft with a softcap was accepted");
   // Without a draft, Lightning and Cascade-3 hold no mask token and decode a
   // token a cycle.
   for (const std::string_view family : {"nemotron-3.5-lightning", "nemotron-labs-cascade-3"}) {

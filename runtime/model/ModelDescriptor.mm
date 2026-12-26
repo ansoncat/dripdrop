@@ -1228,6 +1228,100 @@ void requireQuantization(NSDictionary *config, std::vector<gguf::IntegerScheme> 
                               "), unquantized BF16 or F16 checkpoints and supported GGUFs");
 }
 
+// A Qwen3 DSpark checkpoint's config (Qwen3DSparkModel, NVIDIA's Nemotron
+// 3.5 Lightning DSpark): DFlash2's layers without their convolutions, its
+// block rows causal, each row seeing the last 1024 positions and a learned
+// sink logit per query head, the target's token table and head, and a
+// Markov head's greedy chain in place of a selector (DraftSelectorKind::
+// Markov). Its block is the kernels' rows, its anchor's row a pure anchor
+// (sample_from_anchor false) and its other rows a proposal each; its mask
+// token's row is the one row of its token table it trained
+// (train_embed_tokens false: the others are its target's), which
+// DraftCheckpoint takes as the mask embedding. Its RMS epsilon is its own,
+// one the draft kernels' norms are compiled for. A field it states that
+// would change any of these is refused.
+DFlashDraftLayout readDSparkDraftLayout(NSDictionary *draft, const QwenTargetDimensions &target) {
+  const double epsilon = requireNumber(draft[@"rms_norm_eps"], "draft config rms_norm_eps").doubleValue;
+  if (epsilon != SPLASH_RMS_EPSILON && epsilon != SPLASH_RMS_EPSILON_E5)
+    throw std::invalid_argument("draft config rms_norm_eps is neither 1e-6 nor 1e-5, the draft kernels' norms'");
+  requireNumbers(draft, "checkpoint", "draft config",
+                 {{"hidden_size", target.hiddenSize},
+                  {"vocab_size", target.vocabularySize},
+                  {"head_dim", SPLASH_DRAFT_HEAD_DIMENSION},
+                  {"num_attention_heads", SPLASH_DRAFT_QUERY_HEADS},
+                  {"num_key_value_heads", 2},
+                  {"block_size", ExecutionLimits::draftQueryRows},
+                  {"sliding_window", 1024},
+                  {"mask_token_id", target.maskToken}});
+  requireBooleans(draft, "draft config",
+                  {{"attention_bias", false},
+                   {"attention_sink_bias", true},
+                   {"dflash_query_causal", true},
+                   {"has_lm_head", false},
+                   {"sample_from_anchor", false},
+                   {"train_embed_tokens", false}});
+  requireStatedBooleans(draft, "draft config",
+                        {{"tie_word_embeddings", false},
+                         {"enable_confidence_head", false},
+                         {"log_snr_conditioning", false},
+                         {"rope_is_neox_style", true}});
+  if (stated(draft, @"draft_vocab_size"))
+    requireNumbers(draft, "checkpoint", "draft config", {{"draft_vocab_size", target.vocabularySize}});
+  if (stated(draft, @"logits_start")) requireNumbers(draft, "checkpoint", "draft config", {{"logits_start", 1}});
+  // Its Markov chain adds its bias to the head's logits as they are: a
+  // softcap before it (mlx-dspark's final_logit_softcapping) is refused.
+  for (NSDictionary *object : {draft, requireObject(draft, @"dflash_config", "draft config dflash_config")})
+    if (stated(object, @"final_logit_softcapping"))
+      requireNumbers(object, "checkpoint", "draft config", {{"final_logit_softcapping", 0}});
+  requireEqual(requireString(draft, @"hidden_act", "draft config hidden_act"), "silu", "checkpoint",
+               "draft config hidden_act");
+  requireEqual(requireString(draft, @"markov_head_type", "draft config markov_head_type"), "vanilla", "checkpoint",
+               "draft config markov_head_type");
+  if (stated(draft, @"dspark_fixup_head_type"))
+    requireEqual(requireString(draft, @"dspark_fixup_head_type", "draft config dspark_fixup_head_type"), "markov",
+                 "checkpoint", "draft config dspark_fixup_head_type");
+  const uint32_t markovRank = requireWhole(draft[@"markov_rank"], "draft config markov_rank");
+  if (!markovRank || markovRank % 8)
+    throw std::invalid_argument("draft config markov_rank is a positive multiple of 8");
+  if (stated(draft, @"dspark_markov_rank"))
+    requireNumbers(draft, "checkpoint", "draft config", {{"dspark_markov_rank", markovRank}});
+  // Its rotation: the default RoPE of every dimension, of its own base.
+  if (stated(draft, @"rope_parameters") || stated(draft, @"rope_scaling"))
+    throw std::invalid_argument("draft config states a RoPE scaling the draft kernels do not run");
+  if (stated(draft, @"partial_rotary_factor"))
+    requireNumbers(draft, "checkpoint", "draft config", {{"partial_rotary_factor", 1.0}});
+  NSDictionary *flash = requireObject(draft, @"dflash_config", "draft config dflash_config");
+  requireBooleans(flash, "draft config dflash_config",
+                  {{"attention_sink_bias", true}, {"causal", true}, {"use_swa", true}, {"sample_from_anchor", false}});
+  requireNumbers(flash, "checkpoint", "draft config dflash_config",
+                 {{"swa_window_size", 1024}, {"mask_token_id", target.maskToken}});
+  NSArray *ids = requireArray(draft, @"target_layer_ids", "draft config target_layer_ids");
+  if (![ids isEqual:requireArray(flash, @"target_layer_ids", "draft config dflash_config target_layer_ids")])
+    throw std::invalid_argument("draft config target_layer_ids and dflash_config target_layer_ids differ");
+  std::vector<uint32_t> targetLayers;
+  for (id value : ids) {
+    targetLayers.push_back(requireWhole(value, "draft config target_layer_ids " + std::to_string(targetLayers.size())));
+    if (targetLayers.back() >= target.draftReadableLayers())
+      throw std::invalid_argument("draft config target_layer_ids names a layer past the target's");
+  }
+  if (stated(draft, @"num_aux_layers"))
+    requireNumbers(draft, "checkpoint", "draft config", {{"num_aux_layers", targetLayers.size()}});
+  DFlashDraftLayout layout = draftLayout(
+      target.hiddenSize, target.vocabularySize, requireWhole(draft[@"num_hidden_layers"], "draft config num_hidden_layers"),
+      requireWhole(draft[@"intermediate_size"], "draft config intermediate_size"),
+      requireNumber(draft[@"rope_theta"], "draft config rope_theta").floatValue, targetLayers,
+      {.query = SPLASH_DRAFT_QUERY_HEADS, .kv = 2, .causal = true}, epsilon);
+  layout.slidingWindow = 1024;
+  layout.attentionSinks = true;
+  layout.convolutions = false;
+  layout.selector = DraftSelectorKind::Markov;
+  layout.markovRank = markovRank;
+  layout.maskToken = target.maskToken;
+  requireLayerTypes(requireArray(draft, @"layer_types", "draft config layer_types"), layout.layers,
+                    [](uint32_t) { return @"sliding_attention"; }, "checkpoint", "draft config layer_types");
+  return layout;
+}
+
 // A DFlash2 checkpoint's config: the draft's layout. Its attention heads
 // (one of their pairs, causal or not), window, convolutions and selector must
 // be those the draft kernels are built for, and its block at least their
@@ -1244,9 +1338,11 @@ void requireQuantization(NSDictionary *config, std::vector<gguf::IntegerScheme> 
 DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimensions &target) {
   NSArray *architectures =
       requireArray(draft, @"architectures", "draft architectures");
+  if (architectures.count == 1 && [architectures[0] isEqual:@"Qwen3DSparkModel"])
+    return readDSparkDraftLayout(draft, target);
   if (architectures.count != 1 ||
       ![architectures[0] isEqual:@"DFlash2DraftModel"])
-    throw std::invalid_argument("draft is not a DFlash2 model");
+    throw std::invalid_argument("draft is not a DFlash2 or Qwen3 DSpark model");
   requireNumbers(draft, "checkpoint", "draft config",
                  {{"hidden_size", target.hiddenSize},
                   {"vocab_size", target.vocabularySize},

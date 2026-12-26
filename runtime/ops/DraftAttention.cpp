@@ -124,7 +124,7 @@ void requireCompiledShape(DraftAttentionShape shape) {
                                      shape.kvHeads,
                                      SPLASH_DRAFT_HEAD_DIMENSION,
                                      shape.causal,
-                                     shape.window == 1024 && !shape.causal ? 1024U : kWindow, shape.epsilon};
+                                     shape.window == 1024 ? 1024U : kWindow, shape.epsilon};
   if (!shape.hiddenSize || shape.hiddenSize % SPLASH_DRAFT_CONVOLUTION_GROUP ||
       !compiledHeads(shape) || shape != compiled || !normsCompiled(shape))
     throw std::invalid_argument("unsupported compiled draft attention shape");
@@ -243,9 +243,10 @@ void DraftAttention::addDecode(metal::CommandGraph &graph, DraftDecodeAttentionB
             {buffers.groupedQueries, buffers.queryKeys, buffers.queryValues, lengths}, {groups, lanes, plan.splits()});
   graph.addresses(buffers.rings);
   if (buffers.sinks) {
-    // The sink reduce is compiled for the default head pair alone (LiLiCorr's).
-    if (shape.queryHeads != SPLASH_DRAFT_QUERY_HEADS || shape.kvHeads != SPLASH_DRAFT_KV_HEADS)
-      throw std::invalid_argument("draft attention sinks need 32 query heads over 8 KV heads");
+    // The sink reduce is compiled for 32 query heads, in their eight groups
+    // of four over any KV heads (LiLiCorr's 8, Lightning DSpark's 2).
+    if (shape.queryHeads != SPLASH_DRAFT_QUERY_HEADS)
+      throw std::invalid_argument("draft attention sinks need 32 query heads");
     requireBytes(buffers.sinks, uint64_t{shape.queryHeads} * sizeof(uint16_t), "draft attention sinks");
     graph.add("draft_attention_bf16_reduce_sinks", {buffers.groupedQueries, buffers.sinks, lengths},
               {groups, lanes, 1});

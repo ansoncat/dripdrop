@@ -116,6 +116,25 @@ namespace splash::test {
                             {.query = 32, .kv = 2, .causal = true}, model::kNemotronCascade3Layout.draftEpsilon());
 }
 
+// NVIDIA's Qwen3 DSpark draft of Nemotron 3.5 Lightning
+// (nemotron-3.5-lightning/dspark-draft-config.json, its BF16 config without
+// the NVFP4 quantization_config): 32 query heads over 2 KV heads, causal in
+// its block and over a 1,024-token window with sinks, its own norms (1e-6),
+// no convolutions, and a rank-512 Markov head over mask token 990.
+[[nodiscard]] inline model::DFlashDraftLayout nemotronLightningDSparkDraft() {
+  constexpr std::array<uint32_t, 6> targetLayers{1, 5, 19, 29, 41, 51};
+  model::DFlashDraftLayout draft = model::draftLayout(
+      model::kNemotronLightningLayout.hiddenSize, model::kNemotronLightningLayout.vocabularySize, 6, 6144, 10'000.0F,
+      targetLayers, {.query = 32, .kv = 2, .causal = true}, 1e-6);
+  draft.slidingWindow = 1024;
+  draft.attentionSinks = true;
+  draft.convolutions = false;
+  draft.selector = model::DraftSelectorKind::Markov;
+  draft.markovRank = 512;
+  draft.maskToken = 990;
+  return draft;
+}
+
 // The vision tower of Qwen3.8-27B, projecting into its hidden width.
 [[nodiscard]] constexpr ops::VisionLayout qwen3_8Vision() {
   return {.outputHiddenSize = model::Qwen3_8Layout{}.hiddenSize};

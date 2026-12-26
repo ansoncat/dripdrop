@@ -30,13 +30,20 @@ void DSparkMarkov::addStep(metal::CommandGraph &graph, const DSparkStepBuffers &
             params, {params.lanes, 1, 1}, {DSPARK_STEP_THREADS, 1, 1});
 }
 
+void DSparkMarkov::addArgmaxStep(metal::CommandGraph &graph, const DSparkStepBuffers &buffers,
+                                 const DSparkStepParams &params) {
+  graph.add("dspark_markov_argmax_step",
+            {buffers.logits, buffers.bias, buffers.proposedTokens, buffers.confidence, buffers.previous}, params,
+            {params.lanes, 1, 1}, {DSPARK_STEP_THREADS, 1, 1});
+}
+
 void DSparkMarkov::addTrees(metal::CommandGraph &graph, const DSparkTreeBuffers &buffers,
                             const DSparkTreeParams &params) {
   graph.add("dspark_tree",
             {buffers.proposedTokens, buffers.confidence, buffers.chainTokens, buffers.chainRates, buffers.treeTokens,
              buffers.trees,
              buffers.treeScores, buffers.treeSizes, buffers.treeDraws, buffers.treeCaps},
-            params, {1, 1, 1}, {32, 1, 1});
+            params, {(params.lanes + 31) / 32, 1, 1}, {32, 1, 1});
 }
 
 } // namespace splash::ops

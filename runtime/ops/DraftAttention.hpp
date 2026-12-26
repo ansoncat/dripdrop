@@ -26,7 +26,7 @@ struct DraftAttentionShape final {
   uint32_t headDimension = 0;
   bool causal = false;
   // The positions a query row sees, its own among them: the ring's window,
-  // or 1024 (LiLiCorr, never causal).
+  // or 1024 (LiLiCorr's, and causal Lightning DSpark's).
   uint32_t window = SPLASH_DRAFT_SLIDING_WINDOW;
   double epsilon = SPLASH_RMS_EPSILON;
 

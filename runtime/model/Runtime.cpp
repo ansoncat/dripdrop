@@ -969,9 +969,13 @@ struct Runtime::Impl {
         const int parsed = std::atoi(v);
         if (parsed > 0) nemotronMaxRows = std::min<uint32_t>(uint32_t(parsed), kDecodeRows);
       }
+      // A Markov selector proposes one chain (dspark_tree): the tree setting
+      // only picks its draft's chain over a forced one.
+      const bool chainOnly = model.descriptor.draft.present() && model.descriptor.draft.markov();
       std::fprintf(stderr, "Nemotron-H verify tree: %s (%s, children=%u, max_rows=%u)\n",
-                   nemotronTree ? "on" : "off", model.expertStore() ? "streamed" : "resident",
-                   nemotronTree ? SPLASH_TREE_CHILDREN : 1u, nemotronMaxRows);
+                   nemotronTree ? (chainOnly ? "on, one Markov chain" : "on") : "off",
+                   model.expertStore() ? "streamed" : "resident",
+                   nemotronTree && !chainOnly ? SPLASH_TREE_CHILDREN : 1u, nemotronMaxRows);
     }
     const bool decodeInt8 = std::ranges::any_of(
         geometry.target.decodeProjections,
@@ -992,7 +996,9 @@ struct Runtime::Impl {
     prefillClasses = operators.prefillRowClasses(moe, geometry.target.hyperConnected());
     if (value.verifyRows == VerifyRows::Auto && drafts()) {
       // DSpark's confidences are its own: its lanes' models start from its
-      // prior.
+      // prior. A DFlash draft's Markov selector (Lightning's Qwen3 DSpark)
+      // has no confidence head: its confidences are softmax probabilities,
+      // as the other DFlash selectors', so it starts from theirs.
       verifyBudget.emplace(dsparkModel ? VerifyBudget::kDSparkPrior : VerifyBudget::kPrior);
       if (model.expertStore()) {
         costLine.emplace(geometry.target.lanes, pricedClasses);
@@ -5824,7 +5830,7 @@ WarmupStepResult Runtime::warmupCompositeStateRestore() {
 ModelMemoryActual Runtime::actualRuntimeMemory() const {
   const QwenTargetScratchBytes target = impl_->targetModel->allocatedScratchBytes();
   // A LiLiCorr selector's scratch, or DSpark's (DSparkDraft::scratchBytes).
-  const uint64_t draft = (impl_->draftModel ? impl_->draftModel->allocatedLiLiCorrBytes() : 0) +
+  const uint64_t draft = (impl_->draftModel ? impl_->draftModel->allocatedSelectorBytes() : 0) +
                          (impl_->dsparkModel ? impl_->dsparkModel->allocatedScratchBytes() : 0);
   return {impl_->states.actualAllocatedBytes(), impl_->prefillArena->bytes() + target.prefill,
           impl_->decodeArena->bytes() + target.decode + draft, impl_->states.stagingBytes()};
@@ -5920,9 +5926,9 @@ ModelMemoryPlan plannedRuntimeMemory(const LoadedModel &model,
   };
   ModelMemoryPlan plan =
       memoryPlanOf(model.descriptor, stateFormat, geometry(false), geometry(true), shardedSelection, operators);
-  // A LiLiCorr selector's scratch, which the files' plan takes from
-  // plannedSelectorBytes.
-  plan.sharedDecodePlannedAllocatedBytes += DFlashDraft::liLiCorrBytes(model.draft, operators, lanes);
+  // A LiLiCorr or Markov selector's scratch, which the files' plan takes
+  // from plannedSelectorBytes.
+  plan.sharedDecodePlannedAllocatedBytes += DFlashDraft::selectorBytes(model.draft, operators, lanes);
   // DSpark's scratch is its own (DSparkDraft::scratchBytes), which its
   // weights size, as a plan before they load reads them
   // (QwenTargetGeometry::draftScratchBytes).

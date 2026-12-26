@@ -691,6 +691,135 @@ void markovStepTest(MetalBackend &backend, uint32_t position) {
   check(untouched, step + ": no other proposal position written");
 }
 
+// Step `position` of a Qwen3 DSpark's chain (dspark_markov_argmax_step,
+// Lightning's draft) of three lanes over Nemotron's vocabulary, each lane's
+// draftProposalTokens rows in place: each lane's token the argmax of its
+// row's logits plus its bias, the lower id of two tied tokens (lane 1); its
+// confidence that value's softmax probability over the finite values (lane
+// 0 holds an infinity and a NaN); a row of no finite value (lane 2) token 0
+// at confidence 0. Nothing else is written.
+void markovArgmaxStepTest(MetalBackend &backend, uint32_t position) {
+  constexpr uint32_t lanes = 3, laneRows = SPLASH_DRAFT_PROPOSAL_TOKENS, vocabulary = 131072, rank = 512;
+  constexpr uint32_t proposals = SPLASH_DRAFT_PROPOSAL_TOKENS, sentinel = 0xAAAAAAAAu;
+  std::mt19937 rng(77 + position);
+  std::vector<float> logits = randoms(rng, size_t(lanes) * laneRows * vocabulary, 4.0f);
+  std::vector<float> bias = randoms(rng, size_t(lanes) * vocabulary, 1.0f);
+  for (const uint32_t token : {64000u, 1500u}) {
+    logits[(size_t(laneRows) + position) * vocabulary + token] = 90.0f;
+    bias[size_t(vocabulary) + token] = 10.0f;
+  }
+  std::fill_n(logits.begin() + (size_t(2) * laneRows + position) * vocabulary, vocabulary, -INFINITY);
+  logits[size_t(position) * vocabulary + 5] = INFINITY;
+  logits[size_t(position) * vocabulary + 6] = NAN;
+  MetalBuffer logitBuffer = upload(backend, logits), biasBuffer = upload(backend, bias);
+  MetalBuffer tokens = upload(backend, std::vector<uint32_t>(lanes * proposals, sentinel));
+  MetalBuffer confidence = upload(backend, std::vector<float>(lanes * proposals, -1.0f));
+  MetalBuffer previous = upload(backend, std::vector<uint32_t>(lanes, sentinel));
+  CommandGraph graph;
+  ops::DSparkMarkov::addArgmaxStep(
+      graph, {.logits = logitBuffer, .bias = biasBuffer, .proposedTokens = tokens, .confidence = confidence,
+              .previous = previous},
+      DSparkStepParams{lanes, vocabulary, 0, rank, proposals, position, laneRows});
+  run(backend, graph);
+  const std::vector<uint32_t> gotTokens = download<uint32_t>(tokens, lanes * proposals);
+  const std::vector<float> gotConfidence = download<float>(confidence, lanes * proposals);
+  const std::vector<uint32_t> gotPrevious = download<uint32_t>(previous, lanes);
+  bool tokensOk = true, untouched = true;
+  double worst = 0.0;
+  for (uint32_t lane = 0; lane < lanes; ++lane) {
+    const size_t row = size_t(lane) * laneRows + position;
+    uint32_t want = 0;
+    float best = -INFINITY;
+    for (uint32_t token = 0; token < vocabulary; ++token) {
+      const float value = logits[row * vocabulary + token] + bias[size_t(lane) * vocabulary + token];
+      if (std::isfinite(value) && value > best) best = value, want = token;
+    }
+    double sum = 0.0;
+    for (uint32_t token = 0; best > -INFINITY && token < vocabulary; ++token)
+      if (const float value = logits[row * vocabulary + token] + bias[size_t(lane) * vocabulary + token];
+          std::isfinite(value))
+        sum += std::exp(double(value) - best);
+    const double probability = best > -INFINITY ? 1.0 / sum : 0.0;
+    if (lane == 0) tokensOk = tokensOk && want != 5 && want != 6 && std::isfinite(probability);
+    if (lane == 1) tokensOk = tokensOk && want == 1500;
+    if (lane == 2) tokensOk = tokensOk && want == 0 && probability == 0.0;
+    tokensOk = tokensOk && gotPrevious[lane] == want;
+    for (uint32_t at = 0; at < proposals; ++at) {
+      const size_t index = size_t(lane) * proposals + at;
+      if (at != position) {
+        untouched = untouched && gotTokens[index] == sentinel && gotConfidence[index] == -1.0f;
+        continue;
+      }
+      tokensOk = tokensOk && gotTokens[index] == want;
+      // A NaN confidence would slip past std::max: it is a failure of its own.
+      tokensOk = tokensOk && std::isfinite(gotConfidence[index]) && (lane != 2 || gotConfidence[index] == 0.0f);
+      worst = std::max(worst, std::fabs(gotConfidence[index] - probability));
+    }
+  }
+  const std::string step = "Qwen3 DSpark argmax step " + std::to_string(position);
+  check(tokensOk, step + ": each lane's token the argmax of its finite logits plus its bias, the lower of tied "
+                         "ones, 0 at confidence 0 of a row of no finite value, every confidence finite");
+  check(worst <= 1e-5, step + ": its confidence the token's softmax probability within 1e-5 (" +
+                           scientific(worst) + ")");
+  check(untouched, step + ": no other proposal position written");
+}
+
+// A Qwen3 DSpark's whole chain (ops::DSparkMarkov::addChain with
+// addArgmaxStep) of two lanes from different anchors, each lane's
+// draftProposalTokens rows in place: each step's bias the Markov head's
+// markov_w2 of markov_w1's row of the token before it, each token the
+// argmax of its row's logits plus that bias, lane 1's last row forced to
+// another token.
+void markovChainTest(MetalBackend &backend) {
+  constexpr uint32_t lanes = 2, block = SPLASH_DRAFT_PROPOSAL_TOKENS, vocabulary = 1024, rank = 512;
+  std::mt19937 rng(990);
+  std::vector<float> logits = randoms(rng, size_t(lanes) * block * vocabulary, 4.0f);
+  logits[(size_t(1) * block + block - 1) * vocabulary + 777] = 1000.0f;
+  std::vector<uint16_t> w1(size_t(vocabulary) * rank), w2(size_t(vocabulary) * rank);
+  for (uint16_t &value : w1) value = bf16(std::normal_distribution<float>(0.0f, 1.0f)(rng));
+  for (uint16_t &value : w2) value = bf16(std::normal_distribution<float>(0.0f, 0.05f)(rng));
+  const std::array<uint32_t, lanes> anchors{17, 900};
+  MetalBuffer logitBuffer = upload(backend, logits);
+  MetalBuffer w1Buffer = upload(backend, w1), w2Buffer = upload(backend, w2);
+  MetalBuffer previous = upload(backend, std::vector<uint32_t>(anchors.begin(), anchors.end()));
+  MetalBuffer markov = upload(backend, std::vector<uint16_t>(size_t(lanes) * rank));
+  MetalBuffer bias = upload(backend, std::vector<float>(size_t(lanes) * vocabulary));
+  MetalBuffer tokens = upload(backend, std::vector<uint32_t>(lanes * block));
+  MetalBuffer confidence = upload(backend, std::vector<float>(lanes * block));
+  const ops::EmbeddingWeights embedding(vocabulary, rank, ops::StoredRows(w1Buffer, GGUF_FMT_BF16));
+  const ops::QuantizedSegment projection = ops::QuantizedSegment::rows(GGUF_FMT_BF16, vocabulary, rank, w2Buffer);
+  const ops::DSparkStepBuffers step{.logits = logitBuffer, .bias = bias, .markov = markov, .proposedTokens = tokens,
+                                    .confidence = confidence, .previous = previous};
+  CommandGraph graph;
+  ops::DSparkMarkov::addChain(graph, {previous, markov, bias}, {embedding, projection},
+                              DSparkStepParams{lanes, vocabulary, 0, rank, block, 0, block},
+                              [&](const DSparkStepParams &at) { ops::DSparkMarkov::addArgmaxStep(graph, step, at); });
+  run(backend, graph);
+  const std::vector<uint32_t> got = download<uint32_t>(tokens, lanes * block);
+  bool same = got[size_t(1) * block + block - 1] == 777;
+  double closest = INFINITY;
+  for (uint32_t lane = 0; lane < lanes; ++lane) {
+    uint32_t before = anchors[lane];
+    for (uint32_t position = 0; position < block; ++position) {
+      float best = -INFINITY, second = -INFINITY;
+      uint32_t want = 0;
+      for (uint32_t token = 0; token < vocabulary; ++token) {
+        double dot = 0.0;
+        for (uint32_t k = 0; k < rank; ++k)
+          dot += double(f32(w1[size_t(before) * rank + k])) * f32(w2[size_t(token) * rank + k]);
+        const float value = logits[(size_t(lane) * block + position) * vocabulary + token] + float(dot);
+        if (value > best) second = best, best = value, want = token;
+        else second = std::max(second, value);
+      }
+      closest = std::min(closest, double(best - second));
+      same = same && got[size_t(lane) * block + position] == want;
+      before = want;
+    }
+  }
+  check(same, "Qwen3 DSpark chain: each lane's tokens the argmax of its rows' logits plus the Markov bias of the "
+              "token before (closest margin " + scientific(closest) + ")");
+}
+
 // DSpark's trees (dspark_tree) of three lanes: lane 0 the chain of its
 // block's proposals, its draft probabilities their confidences and each
 // row's estimate the product of the calibrated chances along its path; lane
@@ -1572,6 +1701,10 @@ int main(int argc, const char *argv[]) {
       // A step inside DSpark's block, and its last.
       markovStepTest(backend, 2);
       markovStepTest(backend, 4);
+      // A Qwen3 DSpark's steps, its first and its last, and its chain.
+      markovArgmaxStepTest(backend, 0);
+      markovArgmaxStepTest(backend, SPLASH_DRAFT_PROPOSAL_TOKENS - 1);
+      markovChainTest(backend);
       dsparkTreeTest(backend);
       laneRowsTest(backend);
       compressTest(backend, 1, 2, false);

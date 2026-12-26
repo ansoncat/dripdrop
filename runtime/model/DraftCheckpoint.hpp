@@ -38,6 +38,8 @@ private:
     explicit Planned(const std::filesystem::path &directory) : checkpoint(directory) {}
     SafetensorsCheckpoint checkpoint;
     std::vector<gguf::Image> images; // layers, then model.bin
+    // A Markov selector's draft, whose mask embedding is its token table's row.
+    bool markov = false;
   };
   [[nodiscard]] WeightFile open(size_t index);
 

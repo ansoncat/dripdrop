@@ -684,7 +684,9 @@ inline void draft_attention_split_body(
   SPLASH_DRAFT_ATTENTION_SPLIT(draft_attention_bf16_split##suffix##_causal, q, \
                                kv, true, SPLASH_DRAFT_SLIDING_WINDOW)          \
   SPLASH_DRAFT_ATTENTION_SPLIT(                                                \
-      draft_attention_bf16_split##suffix##_window1024, q, kv, false, 1024)
+      draft_attention_bf16_split##suffix##_window1024, q, kv, false, 1024)     \
+  SPLASH_DRAFT_ATTENTION_SPLIT(                                                \
+      draft_attention_bf16_split##suffix##_causal_window1024, q, kv, true, 1024)
 SPLASH_DRAFT_HEAD_PAIRS(SPLASH_DRAFT_ATTENTION_SPLIT_PAIR)
 #undef SPLASH_DRAFT_ATTENTION_SPLIT_PAIR
 

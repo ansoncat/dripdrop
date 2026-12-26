@@ -81,9 +81,12 @@ private:
 enum class DraftKind : uint8_t { DFlash2, DSpark };
 
 // How a DFlash2 draft chooses its proposals from its rows' logits: by its
-// candidate selector's codebooks, or by a LiLiCorr network over each
-// position's eight best candidates (LiLiCorrWeights, Bolt's).
-enum class DraftSelectorKind : uint8_t { Codebooks, LiLiCorr };
+// candidate selector's codebooks, by a LiLiCorr network over each
+// position's eight best candidates (LiLiCorrWeights, Bolt's), or by a DSpark
+// Markov head's greedy chain (DFlashMarkovWeights, NVIDIA's Lightning
+// DSpark: ops::DSparkMarkov), each position's argmax of its logits and the
+// bias of the token before it.
+enum class DraftSelectorKind : uint8_t { Codebooks, LiLiCorr, Markov };
 
 // The dimensions of a DFlash2 draft, as its checkpoint's config.json gives
 // them (ModelDescriptor.mm readDraftLayout): its attention heads one of the
@@ -117,6 +120,14 @@ struct DFlashDraftLayout final {
   // (is_causal), as Qwen4-35B-A3B's drafts were trained, or all of them, as
   // the other families' drafts were.
   bool causalAttention = false;
+  // Whether its layers run a dynamic convolution before and after their
+  // attention and MLP (DFlash2's); a Qwen3 DSpark's layers add their
+  // sublayers' outputs to their inputs alone.
+  bool convolutions = true;
+  // A Markov selector's rank (DSparkMarkovHead), 0 for another's, and its
+  // mask token, whose row of its token table is its mask embedding.
+  uint32_t markovRank = 0;
+  uint32_t maskToken = 0;
   // Muse Glimmer's packed INT4 assistant stores the context, attention
   // and MLP projections as fractional_q4. Its convolutions and selector
   // keep their BF16 sources.
@@ -145,6 +156,7 @@ struct DFlashDraftLayout final {
   [[nodiscard]] constexpr bool dspark() const noexcept { return present() && kind == DraftKind::DSpark; }
   [[nodiscard]] constexpr bool codebooks() const noexcept { return selector == DraftSelectorKind::Codebooks; }
   [[nodiscard]] constexpr bool lilicorr() const noexcept { return selector == DraftSelectorKind::LiLiCorr; }
+  [[nodiscard]] constexpr bool markov() const noexcept { return selector == DraftSelectorKind::Markov; }
   [[nodiscard]] constexpr DraftStateLayout stateLayout() const noexcept {
     if (!present()) return {};
     return {layers, kvHeads, attentionHeadDimension, hiddenSize, lilicorr() ? hiddenSize : 0};
@@ -302,6 +314,10 @@ struct DFlashDraftWeights final {
   metal::MetalBuffer maskEmbedding;
   // A LiLiCorr draft's selector, in place of the projection and codebooks.
   std::optional<ops::LiLiCorrWeights> lilicorr;
+  // A Markov selector's head (ops::DSparkMarkovHead): markov_w1's rows, bf16
+  // [vocabulary][rank], and markov_w2's, BF16 float rows [vocabulary, rank].
+  ops::EmbeddingWeights markovEmbedding;
+  ops::QuantizedSegment markovProjection;
   std::vector<WeightFileRecord> files;
   uint64_t actualAllocatedBytes = 0;
 };
@@ -409,14 +425,14 @@ public:
                     const ops::EmbeddingWeights *tokenEmbedding = nullptr,
                     std::span<const metal::MetalBuffer> anchorRows = {}) const;
   [[nodiscard]] bool lilicorr() const noexcept { return weights_.lilicorr.has_value(); }
-  // The bytes of a LiLiCorr selector's scratch (allocateLiLiCorr) for
-  // `weights`, each buffer's in whole host pages; zero without one. The
-  // memory plan charges them to shared decode.
-  // The fork's LiLiCorr selector's scratch of the server's `lanes`.
-  [[nodiscard]] static uint64_t liLiCorrBytes(const DFlashDraftWeights &weights, const ops::ExecutionPlans &operators,
+  // The bytes of a LiLiCorr or Markov selector's scratch (allocateLiLiCorr,
+  // allocateMarkov) of the server's `lanes` for `weights`, each buffer's in
+  // whole host pages; zero for the codebooks'. The memory plan charges them
+  // to shared decode.
+  [[nodiscard]] static uint64_t selectorBytes(const DFlashDraftWeights &weights, const ops::ExecutionPlans &operators,
                                               uint32_t lanes);
-  // What allocateLiLiCorr allocated, as Metal counts it.
-  [[nodiscard]] uint64_t allocatedLiLiCorrBytes() const noexcept;
+  // What allocateLiLiCorr or allocateMarkov allocated, as Metal counts it.
+  [[nodiscard]] uint64_t allocatedSelectorBytes() const noexcept;
   // Sets each of `lanes` lanes' mask rows of the draft input `rows` (all but
   // its anchor's, row 0 of its draftQueryRows) to the mask embedding the
   // checkpoint ships; without one they keep the target table's row.
@@ -470,6 +486,18 @@ private:
   std::vector<ops::Projection> contextKvProjections_;
   // A LiLiCorr selector's scratch for the widest batch.
   std::optional<ops::LiLiCorrScratch> lilicorr_;
+  // A Markov selector's chain for the widest batch (ops::DSparkChainBuffers
+  // and DSparkStepBuffers): each lane's token before a step, its Markov
+  // embedding and bias, and its proposals and their confidences.
+  struct MarkovScratch final {
+    metal::MetalBuffer previous;
+    metal::MetalBuffer markov;
+    metal::MetalBuffer bias;
+    metal::MetalBuffer proposals;
+    metal::MetalBuffer confidence;
+  };
+  std::optional<MarkovScratch> markov_;
+  void allocateMarkov();
 };
 
 } // namespace splash::model

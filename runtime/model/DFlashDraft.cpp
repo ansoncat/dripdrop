@@ -3,11 +3,14 @@
 #include "DraftCheckpoint.hpp"
 #include "metal/abi/DraftAttention.h"
 #include "metal/abi/LiLiCorr.h"
+#include "ops/DSparkMarkov.hpp"
 #include "ops/Embedding.hpp"
 #include "ops/RowCopy.hpp"
 
 #include <algorithm>
 #include <array>
+#include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -29,6 +32,11 @@ void requireLayout(const DFlashDraftLayout &layout) {
     throw WeightStoreError("draft selector kernels are compiled for rank " +
                            std::to_string(SPLASH_DRAFT_SELECTOR_RANK));
   }
+  // A Markov selector's draft is a Qwen3 DSpark's, the one without
+  // convolutions; its rank feeds the float projection, eight columns a tile.
+  if (layout.markov() != !layout.convolutions ||
+      (layout.markov() && (!layout.markovRank || layout.markovRank % 8 || layout.maskToken >= layout.vocabularySize)))
+    throw WeightStoreError("invalid DSpark Markov draft layout");
 }
 
 // The key and value rows of each layer's fused QKV projection, a view of its
@@ -165,6 +173,13 @@ DFlashDraft::DFlashDraft(const DFlashDraftWeights &weights,
       throw std::invalid_argument("a LiLiCorr draft proposes from its whole vocabulary");
     allocateLiLiCorr();
   }
+  // A Markov selector's chain reads each lane's rows in its own place, of
+  // the whole vocabulary (its bias's columns).
+  if (weights.layout.markov()) {
+    if (subset != whole || narrowSubset != whole)
+      throw std::invalid_argument("a DSpark Markov draft proposes from its whole vocabulary");
+    allocateMarkov();
+  }
   if (narrowSubset != whole && (subset == whole || narrowSubset.leading > subset.leading ||
                                 narrowSubset.trailing < subset.trailing))
     throw std::invalid_argument("a draft's narrower subset is a part of its subset");
@@ -239,6 +254,48 @@ void DFlashDraft::addSelection(metal::CommandGraph &graph, const ops::DraftSelec
                   step.lanes, operators_.draftSelectorShards(static_cast<uint32_t>(step.lanes.size())),
                   finish_.softcap);
     return;
+  case DraftSelectorKind::Markov: {
+    // Each lane's chain from its anchor over its proposal rows (the head's
+    // draftProposalTokens a lane), then its tree of the chain (dspark_tree).
+    const auto count = static_cast<uint32_t>(step.lanes.size());
+    if (!count || count > lanes_ || step.holding[0] != count ||
+        vocabularies_.front().head.outputSize != weights_.layout.vocabularySize ||
+        !std::ranges::equal(std::span(step.order).first(count), std::views::iota(uint8_t{0}, uint8_t(count))))
+      throw std::invalid_argument("invalid DSpark Markov selection batch");
+    const MarkovScratch &s = *markov_;
+    const DFlashDraftLayout &layout = weights_.layout;
+    DSparkTreeParams trees{.lanes = count, .block = ExecutionLimits::draftProposalTokens};
+    auto *previous = static_cast<uint32_t *>(s.previous.contents());
+    for (uint32_t lane = 0; lane < count; ++lane) {
+      const ops::DraftTreeLane &tree = step.lanes[lane];
+      previous[lane] = tree.anchor;
+      trees.anchor[lane] = tree.anchor;
+      trees.depth[lane] = tree.depth;
+      trees.chain[lane] = tree.children ? 0 : tree.chain;
+      trees.slope[lane] = tree.calibration.slope;
+      std::ranges::copy(tree.calibration.intercepts, trees.intercept[lane]);
+    }
+    const DSparkStepParams params{.lanes = count,
+                                  .vocabulary = layout.vocabularySize,
+                                  .hidden = layout.hiddenSize,
+                                  .rank = layout.markovRank,
+                                  .block = ExecutionLimits::draftProposalTokens,
+                                  .position = 0,
+                                  .lane_rows = ExecutionLimits::draftProposalTokens};
+    const metal::MetalBuffer markov = backend_.view(s.markov, 0, uint64_t{count} * layout.markovRank * kBFloat16Bytes);
+    const ops::DSparkStepBuffers chain{.logits = buffers.logits, .bias = s.bias, .markov = markov,
+                                       .proposedTokens = s.proposals, .confidence = s.confidence,
+                                       .previous = s.previous};
+    ops::DSparkMarkov::addChain(graph, {s.previous, markov, s.bias},
+                                {weights_.markovEmbedding, weights_.markovProjection}, params,
+                                [&](const DSparkStepParams &at) { ops::DSparkMarkov::addArgmaxStep(graph, chain, at); });
+    ops::DSparkMarkov::addTrees(graph,
+                                {s.proposals, s.confidence, buffers.chainTokens, buffers.chainRates, buffers.treeTokens,
+                                 buffers.trees, buffers.treeScores, buffers.treeSizes, buffers.treeDraws,
+                                 buffers.treeCaps},
+                                trees);
+    return;
+  }
   case DraftSelectorKind::LiLiCorr:
     if (!tokenEmbedding) throw std::invalid_argument("a LiLiCorr draft's selection reads the target's token table");
     ops::LiLiCorr::add(graph, operators_.draftDecodeLinear(), selector_, buffers, *weights_.lilicorr, *lilicorr_,
@@ -342,10 +399,17 @@ void DFlashDraft::addLayers(metal::CommandGraph &graph, const DFlashDecodeBuffer
 
   // A sublayer: `input` through `norm` and its dynamic convolution's
   // prepare into buffers.convolved, `body` of that into buffers.projected,
-  // and the convolution's residual of it over `input` into `output`.
+  // and the convolution's residual of it over `input` into `output`. A
+  // draft without convolutions runs `body` of the norm's rows into `output`,
+  // its last projection adding `input` (body's residual).
   const auto sublayer = [&](const metal::MetalBuffer &input, const ops::NormWeights &norm,
                             const ops::Projection &dynamic, const metal::MetalBuffer &convolution,
                             const metal::MetalBuffer &output, const auto &body) {
+    if (!layout.convolutions) {
+      ops::Normalization::addRms(graph, input, norm, buffers.normalized, layout.hiddenSize, rows);
+      body(buffers.normalized, output, input);
+      return;
+    }
     const ops::LinearPlan dynamicPlan = linear.plan(dynamic, rows);
     const ops::PreparedInput normalized = ops::Normalization::addRms(
         graph, input, norm, buffers.normalized, layout.hiddenSize, rows, scratch, dynamicPlan.input());
@@ -355,17 +419,25 @@ void DFlashDraft::addLayers(metal::CommandGraph &graph, const DFlashDecodeBuffer
     ops::DraftAttention::addConvolution(graph, {buffers.normalized, buffers.dynamic, convolution, input,
                                                 buffers.convolved},
                                         attentionPlan, ops::DraftConvolutionStage::Prepare);
-    body(buffers.convolved);
+    body(buffers.convolved, buffers.projected, metal::MetalBuffer{});
     ops::DraftAttention::addConvolution(graph, {buffers.projected, buffers.dynamic, convolution, input, output},
                                         attentionPlan, ops::DraftConvolutionStage::Residual);
   };
 
+  // A sublayer's last projection of `input` into `output`, adding
+  // `residual` where there is one.
+  const auto last = [&](const metal::MetalBuffer &input, const ops::Projection &projection,
+                        const metal::MetalBuffer &output, const metal::MetalBuffer &residual) {
+    linear.add(graph, {.input = input, .output = output, .residual = residual, .scratch = scratch}, projection,
+               linear.plan(projection, rows, residual ? ops::LinearEpilogue::Residual : ops::LinearEpilogue::None));
+  };
   for (uint32_t layer = 0; layer < layout.layers; ++layer) {
     const uint32_t current = layer & 1;
     const uint32_t next = current ^ 1;
     const DFlashDraftLayerWeights &weights = weights_.layers[layer];
     sublayer(buffers.hidden[current], weights.inputNorm, weights.attentionDynamic, weights.attentionConvolution,
-             buffers.residual, [&](const metal::MetalBuffer &input) {
+             buffers.residual,
+             [&](const metal::MetalBuffer &input, const metal::MetalBuffer &output, const metal::MetalBuffer &residual) {
                linear.add(graph, {.input = input, .output = buffers.proposalQkv, .scratch = scratch},
                           weights.qkvProjection, linear.plan(weights.qkvProjection, rows));
                ops::DraftAttention::addPrepare(graph,
@@ -377,17 +449,16 @@ void DFlashDraft::addLayers(metal::CommandGraph &graph, const DFlashDecodeBuffer
                                                                 buffers.queryKeys, buffers.queryValues,
                                                                 weights.sinks};
                ops::DraftAttention::addDecode(graph, attention, lengths, attentionPlan);
-               linear.add(graph, {.input = buffers.attention, .output = buffers.projected, .scratch = scratch},
-                          weights.outputProjection, linear.plan(weights.outputProjection, rows));
+               last(buffers.attention, weights.outputProjection, output, residual);
              });
     sublayer(buffers.residual, weights.postAttentionNorm, weights.mlpDynamic, weights.mlpConvolution,
-             buffers.hidden[next], [&](const metal::MetalBuffer &input) {
+             buffers.hidden[next],
+             [&](const metal::MetalBuffer &input, const metal::MetalBuffer &output, const metal::MetalBuffer &residual) {
                linear.addGateUp(graph, {.gate = &weights.gateProjection, .up = &weights.upProjection},
                                 {.normalized = input, .gateScratch = buffers.gateScratch,
                                  .intermediate = buffers.intermediate, .scratch = scratch},
                                 rows);
-               linear.add(graph, {.input = buffers.intermediate, .output = buffers.projected, .scratch = scratch},
-                          weights.downProjection, linear.plan(weights.downProjection, rows));
+               last(buffers.intermediate, weights.downProjection, output, residual);
              });
   }
 }
@@ -516,10 +587,23 @@ ops::LinearScratchSize liLiCorrLinear(const ops::LiLiCorrWeights &weights, const
   return size;
 }
 
+// A Markov selector's scratch of `lanes` lanes (DFlashDraft::MarkovScratch's
+// order).
+std::array<uint64_t, 5> markovBytes(const DFlashDraftLayout &layout, uint32_t lanes) {
+  const uint64_t places = uint64_t{lanes} * SPLASH_DRAFT_PROPOSAL_TOKENS;
+  return {uint64_t{lanes} * sizeof(uint32_t), uint64_t{lanes} * layout.markovRank * kBFloat16Bytes,
+          uint64_t{lanes} * layout.vocabularySize * sizeof(float), places * sizeof(uint32_t), places * sizeof(float)};
+}
+
 } // namespace
 
-uint64_t DFlashDraft::liLiCorrBytes(const DFlashDraftWeights &weights, const ops::ExecutionPlans &operators,
+uint64_t DFlashDraft::selectorBytes(const DFlashDraftWeights &weights, const ops::ExecutionPlans &operators,
                                     uint32_t lanes) {
+  if (weights.layout.markov()) {
+    uint64_t bytes = 0;
+    for (uint64_t size : markovBytes(weights.layout, lanes)) bytes += alignUp(size);
+    return bytes;
+  }
   if (!weights.lilicorr) return 0;
   uint64_t bytes = 0;
   for (uint64_t size : ops::LiLiCorr::scratchBytes(weights.layout.hiddenSize, lanes)) bytes += alignUp(size);
@@ -529,7 +613,14 @@ uint64_t DFlashDraft::liLiCorrBytes(const DFlashDraftWeights &weights, const ops
   return bytes;
 }
 
-uint64_t DFlashDraft::allocatedLiLiCorrBytes() const noexcept {
+uint64_t DFlashDraft::allocatedSelectorBytes() const noexcept {
+  if (markov_) {
+    uint64_t bytes = 0;
+    for (const metal::MetalBuffer *buffer :
+         {&markov_->previous, &markov_->markov, &markov_->bias, &markov_->proposals, &markov_->confidence})
+      bytes += buffer->allocatedBytes();
+    return bytes;
+  }
   if (!lilicorr_) return 0;
   const ops::LiLiCorrScratch &s = *lilicorr_;
   uint64_t bytes = 0;
@@ -557,10 +648,20 @@ void DFlashDraft::allocateLiLiCorr() {
                                    views[14], views[15], views[16], views[17], views[18], views[19],
                                    {optional(size.input), optional(size.sums), optional(size.partials),
                                     optional(size.counters), optional(size.rotated)}};
-  // The plan charges these whole pages (liLiCorrBytes), which Metal must
+  // The plan charges these whole pages (selectorBytes), which Metal must
   // allocate no more than.
-  if (allocatedLiLiCorrBytes() != liLiCorrBytes(weights_, operators_, lanes_))
+  if (allocatedSelectorBytes() != selectorBytes(weights_, operators_, lanes_))
     throw std::logic_error("LiLiCorr's scratch is not the memory plan's");
+}
+
+void DFlashDraft::allocateMarkov() {
+  const std::array<uint64_t, 5> bytes = markovBytes(weights_.layout, lanes_);
+  std::array<metal::MetalBuffer, 5> views;
+  for (size_t i = 0; i < bytes.size(); ++i)
+    views[i] = backend_.allocateBuffer(alignUp(bytes[i]), metal::BufferStorage::Shared, "dspark-markov");
+  markov_ = MarkovScratch{views[0], views[1], views[2], views[3], views[4]};
+  if (allocatedSelectorBytes() != selectorBytes(weights_, operators_, lanes_))
+    throw std::logic_error("the Markov selector's scratch is not the memory plan's");
 }
 
 // A LiLiCorr selector's sections of model.bin, in DraftCheckpoint.cpp's
@@ -632,11 +733,10 @@ DFlashDraftWeights loadDFlashDraftWeights(metal::MetalBackend &backend,
     WeightFile file = files.layer(layerIndex);
     DFlashDraftLayerWeights layer;
     layer.inputNorm = norm(file, "input-norm");
-    layer.attentionConvolution =
-        file.section(convolutionBytes, "attention-convolution");
-    layer.attentionDynamic = readBlockProjection(
-        file, layout.dynamicSize, layout.hiddenSize,
-        "attention-dynamic");
+    if (layout.convolutions) {
+      layer.attentionConvolution = file.section(convolutionBytes, "attention-convolution");
+      layer.attentionDynamic = readBlockProjection(file, layout.dynamicSize, layout.hiddenSize, "attention-dynamic");
+    }
     layer.qkvProjection = readBlockProjection(
         file, layout.qkvSize, layout.hiddenSize, "qkv");
     layer.queryNorm = file.section(headNormBytes, "query-norm");
@@ -648,9 +748,10 @@ DFlashDraftWeights loadDFlashDraftWeights(metal::MetalBackend &backend,
         file, layout.hiddenSize, layout.attentionSize,
         "attention-output");
     layer.postAttentionNorm = norm(file, "post-attention-norm");
-    layer.mlpConvolution = file.section(convolutionBytes, "mlp-convolution");
-    layer.mlpDynamic = readBlockProjection(
-        file, layout.dynamicSize, layout.hiddenSize, "mlp-dynamic");
+    if (layout.convolutions) {
+      layer.mlpConvolution = file.section(convolutionBytes, "mlp-convolution");
+      layer.mlpDynamic = readBlockProjection(file, layout.dynamicSize, layout.hiddenSize, "mlp-dynamic");
+    }
     layer.gateProjection = readBlockProjection(
         file, layout.intermediateSize, layout.hiddenSize, "mlp-gate");
     layer.upProjection = readBlockProjection(
@@ -685,6 +786,16 @@ DFlashDraftWeights loadDFlashDraftWeights(metal::MetalBackend &backend,
     if (files.hasMaskEmbedding())
       result.maskEmbedding = file.section(uint64_t{layout.hiddenSize} * kBFloat16Bytes, "mask-embedding");
     if (layout.lilicorr()) result.lilicorr = readLiLiCorr(file, layout.hiddenSize);
+    if (layout.markov()) {
+      const uint64_t markovBytes = checkedMultiply<WeightStoreError>(
+          checkedMultiply<WeightStoreError>(layout.vocabularySize, layout.markovRank, "draft Markov elements"),
+          kBFloat16Bytes, "draft Markov bytes");
+      result.markovEmbedding = ops::EmbeddingWeights(
+          layout.vocabularySize, layout.markovRank,
+          ops::StoredRows(file.section(markovBytes, "markov-embedding"), GGUF_FMT_BF16));
+      result.markovProjection = ops::QuantizedSegment::rows(GGUF_FMT_BF16, layout.vocabularySize, layout.markovRank,
+                                                            file.section(markovBytes, "markov-projection"));
+    }
     file.finish();
     result.files.push_back(file.record());
   }

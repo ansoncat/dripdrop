@@ -89,6 +89,73 @@ kernel void dspark_markov_step(device const float *logits [[buffer(0)]],
   confidence[at] = 1.0f / (1.0f + exp(-score));
 }
 
+// Step p.position of each lane's chain of a draft without a confidence head
+// (a Qwen3 DSpark's, DFlashDraft's Markov selector), a threadgroup per lane:
+// its token as dspark_markov_step's, the argmax of the row's logits plus the
+// lane's bias, the lowest id among ties; its confidence that value's
+// probability, the softmax of the row's values at it. Values that are not
+// finite (an infinity, a NaN) take no part; rows of no finite value draft
+// token 0 at confidence 0.
+kernel void dspark_markov_argmax_step(device const float *logits [[buffer(0)]],
+                                      device const float *bias [[buffer(1)]],
+                                      device uint *tokens [[buffer(2)]],
+                                      device float *confidence [[buffer(3)]],
+                                      device uint *previous [[buffer(4)]],
+                                      constant DSparkStepParams &p [[buffer(5)]],
+                                      uint batch [[threadgroup_position_in_grid]],
+                                      uint tid [[thread_index_in_threadgroup]],
+                                      uint lane [[thread_index_in_simdgroup]],
+                                      uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup float best_values[kSimdgroups];
+  threadgroup uint best_ids[kSimdgroups];
+  threadgroup float sums[kSimdgroups];
+  if (batch >= p.lanes) return;
+  const ulong row = ulong(batch) * p.lane_rows + p.position;
+  device const float *row_logits = logits + row * p.vocabulary;
+  device const float *lane_bias = bias + ulong(batch) * p.vocabulary;
+  // An online softmax beside the argmax: the thread's sum of exp(value -
+  // best). A thread's tokens ascend, so its first largest is its lowest.
+  float best = -INFINITY, sum = 0.0f;
+  uint best_id = 0xffffffffu;
+  for (uint token = tid; token < p.vocabulary; token += kThreads) {
+    const float value = row_logits[token] + lane_bias[token];
+    if (!isfinite(value)) continue;
+    if (value > best) {
+      sum = (best == -INFINITY ? 0.0f : sum * exp(best - value)) + 1.0f;
+      best = value;
+      best_id = token;
+    } else {
+      sum += exp(value - best);
+    }
+  }
+  const float simd_best = simd_max(best);
+  const uint simd_id = simd_min(best == simd_best ? best_id : 0xffffffffu);
+  const float simd_total = simd_sum(best == -INFINITY ? 0.0f : sum * exp(best - simd_best));
+  if (lane == 0) {
+    best_values[sg] = simd_best;
+    best_ids[sg] = simd_id;
+    sums[sg] = simd_total;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid != 0) return;
+  float top = best_values[0];
+  uint token = best_ids[0];
+  for (uint g = 1; g < kSimdgroups; ++g)
+    if (best_values[g] > top || (best_values[g] == top && best_ids[g] < token)) {
+      top = best_values[g];
+      token = best_ids[g];
+    }
+  float total = 0.0f;
+  for (uint g = 0; g < kSimdgroups; ++g)
+    if (best_values[g] > -INFINITY) total += sums[g] * exp(best_values[g] - top);
+  const bool finite = token < p.vocabulary && top > -INFINITY;
+  if (!finite) token = 0;
+  previous[batch] = token;
+  const ulong at = ulong(batch) * kProposals + p.position;
+  tokens[at] = token;
+  confidence[at] = finite ? 1.0f / total : 0.0f;
+}
+
 // Each lane's tree (DSparkTreeParams), a thread per lane: its chain's rows
 // in the selector's tree buffers.
 kernel void dspark_tree(device const uint *proposals [[buffer(0)]],

@@ -286,8 +286,9 @@ void runCase(MetalBackend &backend, uint32_t lanes, DraftAttentionShape shape,
               dispatches[1].threadgroups.x == groupsOf(shape) &&
               dispatches[1].threadgroups.y == lanes &&
               dispatches[1].threadgroups.z == 1 &&
-              (!lilicorr || (dispatches[0].pipelineName == "draft_attention_bf16_split_window1024" &&
-                             dispatches[1].pipelineName == "draft_attention_bf16_reduce_sinks")),
+              (!lilicorr ||
+               (dispatches[0].pipelineName.ends_with(shape.causal ? "_q32kv2_causal_window1024" : "split_window1024") &&
+                dispatches[1].pipelineName == "draft_attention_bf16_reduce_sinks")),
           "draft attention core dispatch changed");
   // The split reaches each lane's key ring, then its value ring, through a
   // table it reads after the attention's parameters.
@@ -1366,13 +1367,16 @@ int main(int argc, char **argv) {
                   tiled(std::array<uint32_t, 8>{1, 2, 3, 4, 5, 6, 7, 16}, kLanes), splits);
       }
     }
-    // Bolt's LiLiCorr draft: 1024 visible positions and sinks.
-    const DraftAttentionShape lilicorr{4096, 1024, 6144, 4096, 32, 8, 128, false, 1024};
-    for (const std::array<uint32_t, kLanes> &lengths :
-         {std::array<uint32_t, kLanes>{0, 0, 0, 0}, {1022, 1023, 1024, 0}, {2100, 4094, 6143, 1025},
-          {262137, 4094, 500, 6143}, {2046, 2049, 4095, 4096}})
-      for (const uint32_t splits : kSplitCounts)
-        runCase(backend, 4, lilicorr, {lengths.begin(), lengths.end()}, splits);
+    // Bolt's LiLiCorr draft: 1024 visible positions and sinks; and
+    // Lightning's Qwen3 DSpark draft, 32 over 2 at 2688, causal in its block
+    // over the same window with sinks.
+    for (const DraftAttentionShape windowed : {DraftAttentionShape{4096, 1024, 6144, 4096, 32, 8, 128, false, 1024},
+                                               DraftAttentionShape{2688, 704, 4608, 4096, 32, 2, 128, true, 1024}})
+      for (const std::array<uint32_t, kLanes> &lengths :
+           {std::array<uint32_t, kLanes>{0, 0, 0, 0}, {1022, 1023, 1024, 0}, {2100, 4094, 6143, 1025},
+            {262137, 4094, 500, 6143}, {2046, 2049, 4095, 4096}})
+        for (const uint32_t splits : kSplitCounts)
+          runCase(backend, 4, windowed, {lengths.begin(), lengths.end()}, splits);
     std::cout << "draft_attention_metal_test: PASS\n";
     return 0;
   } catch (const std::exception &error) {

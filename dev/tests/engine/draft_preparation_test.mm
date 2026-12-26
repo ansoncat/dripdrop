@@ -251,6 +251,74 @@ void checkPackedDraft(MetalBackend &backend, model::DFlashDraftLayout layout) {
 
 } // namespace
 
+// A Qwen3 DSpark checkpoint (Lightning's draft, DraftSelectorKind::Markov)
+// of tinyDraftLayout's sizes: no convolutions, its sinks named
+// attention_sink_bias, its mask embedding its token table's mask token row
+// and its Markov head's markov_w1 rows and markov_w2 float rows, each read
+// as stored.
+void checkMarkovDraft(MetalBackend &backend) {
+  model::DFlashDraftLayout layout = tinyDraftLayout();
+  layout.convolutions = false;
+  layout.attentionSinks = true;
+  layout.selector = model::DraftSelectorKind::Markov;
+  layout.markovRank = 64;
+  layout.maskToken = 7;
+  const uint64_t hidden = layout.hiddenSize, vocabulary = layout.vocabularySize, rank = layout.markovRank;
+  const uint64_t kv = layout.contextKvSize() / 2, heads = layout.attentionSize / layout.attentionHeadDimension;
+  // Distinct bytes of a tensor of `values` BF16 values.
+  uint8_t seed = 0;
+  const auto distinct = [&](uint64_t values) {
+    std::vector<uint8_t> bytes(values * 2);
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = uint8_t(i * 7 + seed);
+    ++seed;
+    return bytes;
+  };
+  const std::vector<uint8_t> table = distinct(vocabulary * hidden), w1 = distinct(vocabulary * rank),
+                             w2 = distinct(vocabulary * rank), sinks = distinct(heads);
+  std::vector<splash::test::SyntheticTensor> tensors{
+      {"embed_tokens.weight", "BF16", {vocabulary, hidden}, table},
+      {"markov_head.markov_w1.weight", "BF16", {vocabulary, rank}, w1},
+      {"markov_head.markov_w2.weight", "BF16", {vocabulary, rank}, w2},
+      {"fc.weight", "BF16", {hidden, layout.targetHiddenSize()}},
+      {"hidden_norm.weight", "BF16", {hidden}},
+      {"norm.weight", "BF16", {hidden}}};
+  for (uint32_t layer = 0; layer < layout.layers; ++layer) {
+    const std::string prefix = "layers." + std::to_string(layer) + ".", attention = prefix + "self_attn.";
+    for (const auto &[name, shape] : std::vector<std::pair<std::string, std::vector<uint64_t>>>{
+             {prefix + "input_layernorm.weight", {hidden}},
+             {attention + "q_proj.weight", {layout.attentionSize, hidden}},
+             {attention + "k_proj.weight", {kv, hidden}},
+             {attention + "v_proj.weight", {kv, hidden}},
+             {attention + "q_norm.weight", {layout.attentionHeadDimension}},
+             {attention + "k_norm.weight", {layout.attentionHeadDimension}},
+             {attention + "o_proj.weight", {hidden, layout.attentionSize}},
+             {prefix + "post_attention_layernorm.weight", {hidden}},
+             {prefix + "mlp.gate_proj.weight", {layout.intermediateSize, hidden}},
+             {prefix + "mlp.up_proj.weight", {layout.intermediateSize, hidden}},
+             {prefix + "mlp.down_proj.weight", {hidden, layout.intermediateSize}}})
+      tensors.push_back({name, "BF16", shape});
+    tensors.push_back({attention + "attention_sink_bias", "BF16", {heads}, sinks});
+  }
+  const splash::test::TemporaryDirectory directory("splash-draft-markov");
+  splash::test::writeSyntheticShard(directory.path() / "model.safetensors", tensors);
+  model::WeightImages images(backend, "markov fixture");
+  model::DraftCheckpointLoader loader(backend, images, directory.path(), layout);
+  check(loader.hasMaskEmbedding(), "a Qwen3 DSpark draft holds its mask embedding");
+  const model::DFlashDraftWeights draft = model::loadDFlashDraftWeights(backend, loader, layout);
+  const auto row = table.begin() + layout.maskToken * hidden * 2;
+  check(draft.maskEmbedding && bytesOf(model::contentsOf(draft.maskEmbedding)) == std::vector<uint8_t>(row, row + hidden * 2),
+        "a Qwen3 DSpark's mask embedding is its token table's mask token row");
+  bool read = draft.markovEmbedding.outputSize == vocabulary && draft.markovEmbedding.inputSize == rank &&
+              draft.markovEmbedding.rows().formatId == GGUF_FMT_BF16 &&
+              bytesOf(model::contentsOf(draft.markovEmbedding.rows().rows)) == w1 &&
+              draft.markovProjection.formatId == GGUF_FMT_BF16 &&
+              bytesOf(model::contentsOf(draft.markovProjection.plane0)) == w2;
+  for (const auto &layer : draft.layers)
+    read = read && !layer.attentionConvolution && !layer.mlpConvolution &&
+           bytesOf(model::contentsOf(layer.sinks)) == sinks;
+  check(read, "a Qwen3 DSpark's Markov head and sinks read as stored, without convolutions");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     if (argc != 4) {
@@ -302,6 +370,7 @@ int main(int argc, char **argv) {
       check(read && !draft.maskEmbedding, "the draft loader reads the draft images");
     });
     guarded("draft mask embedding", [&] { checkMaskEmbedding(backend, root, layout); });
+    guarded("Qwen3 DSpark draft", [&] { checkMarkovDraft(backend); });
     guarded("packed draft", [&] { checkPackedDraft(backend, layout); });
     guarded("quantized draft", [&] { checkQuantizedDraft(layout); });
     std::printf("%s (%d failures)\n", failures ? "draft preparation tests FAILED" : "draft preparation tests passed",

@@ -33,6 +33,15 @@ public:
     image_.copy({name, ggml::kBF16, tensor.offset, 1, tensor.bytes, {}, tensor.file});
   }
 
+  // Row `row` of a [rows, width] tensor, as stored: a Qwen3 DSpark's mask
+  // embedding, its token table's mask token row.
+  void storedRow(const std::string &name, const std::vector<uint64_t> &shape, uint64_t row) {
+    const SourceTensor &tensor = require(name, shape);
+    if (shape.size() != 2 || row >= shape[0]) throw WeightStoreError("source tensor row is out of range: " + name);
+    const uint64_t rowBytes = shape[1] * 2;
+    image_.copy({name, ggml::kBF16, tensor.offset + row * rowBytes, 1, rowBytes, {}, tensor.file});
+  }
+
   // A projection of `columns` inputs: its parts' rows in order, af4g64
   // planes of BF16 tensors, or with `fractionalQ4` Q4_K planes of packed INT4
   // modules (safetensors::fractionalQuantized), zero rows padding them to
@@ -104,15 +113,18 @@ gguf::Image layerImage(const SafetensorsCheckpoint &checkpoint, const DFlashDraf
     b.projection({{name + ".kernel_projection", rows}}, hidden);
   };
   b.stored(prefix + "input_layernorm.weight", {hidden});
-  convolution(prefix + "attention_conv");
+  if (layout.convolutions) convolution(prefix + "attention_conv");
   b.projection({{attention + "q_proj", layout.attentionSize}, {attention + "k_proj", kv}, {attention + "v_proj", kv}},
                hidden, layout.fractionalQ4);
   b.stored(attention + "q_norm.weight", {layout.attentionHeadDimension});
   b.stored(attention + "k_norm.weight", {layout.attentionHeadDimension});
-  if (layout.attentionSinks) b.stored(attention + "sinks", {layout.attentionSize / layout.attentionHeadDimension});
+  // A Qwen3 DSpark names its sinks attention_sink_bias.
+  if (layout.attentionSinks)
+    b.stored(attention + (layout.markov() ? "attention_sink_bias" : "sinks"),
+             {layout.attentionSize / layout.attentionHeadDimension});
   b.projection({{attention + "o_proj", hidden}}, layout.attentionSize, layout.fractionalQ4);
   b.stored(prefix + "post_attention_layernorm.weight", {hidden});
-  convolution(prefix + "mlp_conv");
+  if (layout.convolutions) convolution(prefix + "mlp_conv");
   b.projection({{prefix + "mlp.gate_proj", layout.intermediateSize}}, hidden, layout.fractionalQ4);
   b.projection({{prefix + "mlp.up_proj", layout.intermediateSize}}, hidden, layout.fractionalQ4);
   b.projection({{prefix + "mlp.down_proj", hidden}}, layout.intermediateSize, layout.fractionalQ4);
@@ -132,6 +144,17 @@ gguf::Image modelImage(const SafetensorsCheckpoint &checkpoint, const DFlashDraf
     b.stored(selector + "successor_codebook", {layout.vocabularySize, layout.selectorRank});
   }
   if (checkpoint.find(kDraftMaskEmbedding)) b.stored(std::string(kDraftMaskEmbedding), {hidden});
+  if (layout.markov()) {
+    // Its mask embedding, its token table's one trained row (the others are
+    // its target's: readDSparkDraftLayout), then its Markov head in
+    // loadDFlashDraftWeights' order: markov_w1's rows, gathered, and
+    // markov_w2's, multiplied unrounded.
+    if (checkpoint.find(kDraftMaskEmbedding))
+      throw WeightStoreError("a Qwen3 DSpark's mask embedding is its token table's row");
+    b.storedRow("embed_tokens.weight", {layout.vocabularySize, hidden}, layout.maskToken);
+    b.stored("markov_head.markov_w1.weight", {layout.vocabularySize, layout.markovRank});
+    b.stored("markov_head.markov_w2.weight", {layout.vocabularySize, layout.markovRank});
+  }
   if (layout.lilicorr()) {
     // In loadDFlashDraftWeights' order (readLiLiCorr).
     constexpr uint64_t width = SPLASH_LILICORR_HIDDEN;
@@ -189,6 +212,7 @@ DraftCheckpointLoader::DraftCheckpointLoader(metal::MetalBackend &backend, Weigh
                                              const std::filesystem::path &directory, const DFlashDraftLayout &layout)
     : backend_(backend), images_(images), planned_(std::make_shared<Planned>(directory)) {
   planned_->images = planDraftImages(planned_->checkpoint, layout);
+  planned_->markov = layout.markov();
 }
 
 WeightFile DraftCheckpointLoader::open(size_t index) {
@@ -204,7 +228,7 @@ WeightFile DraftCheckpointLoader::layer(uint32_t index) {
 WeightFile DraftCheckpointLoader::model() { return open(planned_->images.size() - 1); }
 
 bool DraftCheckpointLoader::hasMaskEmbedding() const noexcept {
-  return planned_->checkpoint.find(kDraftMaskEmbedding) != nullptr;
+  return planned_->markov || planned_->checkpoint.find(kDraftMaskEmbedding) != nullptr;
 }
 
 } // namespace splash::model

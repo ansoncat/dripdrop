@@ -217,8 +217,8 @@ loadModel(metal::MetalBackend &backend,
                                                        gguf::Float16Weights weights,
                                                        const ops::ExecutionPlans *operators = nullptr);
 
-// The scratch of the LiLiCorr selector of `descriptor`'s draft, from its
-// files before the model loads (DFlashDraft::liLiCorrBytes); zero without
+// The scratch of the LiLiCorr or Markov selector of `descriptor`'s draft, from its
+// files before the model loads (DFlashDraft::selectorBytes); zero without
 // one. The stores are planned beside it, as the loaded model's plan holds it.
 [[nodiscard]] uint64_t plannedSelectorBytes(metal::MetalBackend &backend, const std::filesystem::path &root,
                                             const ModelDescriptor &descriptor,
