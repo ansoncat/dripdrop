@@ -1652,12 +1652,11 @@ void sharedOutputScatter(MetalBackend &backend) {
   }
 }
 
-// Whether the device's plans run the matrix tile (MoeConfig::matrixTile).
-// The fork's ungated blocks (Nemotron-H's ReLU²) keep the staged passes: the
-// matrix tile's kernels are SwiGLU's (selectMoe).
+// Whether the device's plans run the matrix tile (MoeConfig::matrixTile):
+// SwiGLU's, and the fork's ungated blocks' (Nemotron-H's ReLU²,
+// moe_expert_gguf_matrix_up_s0) of a prefill chunk's rows (selectMoe).
 bool matrixTile(const MetalBackend &backend) {
-  return kGated &&
-         splash::ops::KernelCalibration::of(backend.capabilities()).matmulLanes == splash::ops::MatmulLanes::Quads;
+  return splash::ops::KernelCalibration::of(backend.capabilities()).matmulLanes == splash::ops::MatmulLanes::Quads;
 }
 // The passes of 32-row tiles the device's plans run: the staged ones, and on
 // the matrix tile where the family has it, in down threadgroups of one column

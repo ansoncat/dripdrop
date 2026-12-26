@@ -253,8 +253,8 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
                       {MOE_CONSTANT_FORMAT2, gateUpFormats[2]}, {MOE_CONSTANT_FORMAT3, gateUpFormats[3]}});
     graph.addresses(weights.chunks.planes());
   } else {
-    // The fork's: up alone, projection 1, with ReLU^2 fused into its store into expertIntermediate (never on the
-    // matrix tile, KernelSelection).
+    // The fork's: up alone, projection 1, with ReLU^2 fused into its store into expertIntermediate (on the matrix
+    // tile moe_expert_gguf_matrix_up_s0, which reads the step's rows in place).
     graph.add(kernel + "_up" + slices,
               {plan.readsInPlace() ? buffers.input : scratch.groupedInput, scratch.tileDescriptors, scratch.tileCount,
                up.shared.plane0, up.shared.plane1Slot(), up.shared.meta, scratch.expertIntermediate, slots,

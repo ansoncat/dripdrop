@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <string_view>
 #include <variant>
 
 namespace splash::ops {
@@ -764,17 +766,27 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
   config.int8Passes = shape.int8Experts && shape.activation == MoeActivation::SwiGlu &&
                       int8PrefillPaths(calibration, int8Activations, step) &&
                       rows > kMaximumDecodeTileRows && routes >= uint64_t{kInt8PassRoutesPerExpert} * shape.experts;
-  // An ungated block (Nemotron-H's ReLU²) and a clamped SwiGLU
-  // (DeepSeek-V4.1's swigluLimit) keep the passes below, whose kernels
-  // compile them; the matrix tile's are the plain SwiGLU's.
+  // A clamped SwiGLU (DeepSeek-V4.1's swigluLimit) keeps the passes below,
+  // whose kernels compile it; the matrix tile's are the plain SwiGLU's and the
+  // fork's ungated block's (Nemotron-H's ReLU², moe_expert_gguf_matrix_up_s0,
+  // SPLASH_MOE_RELU2_MATRIX=0 to keep it on the passes below).
   // The int8 passes and the matrix tile's: 32-row tiles that read the step's
   // rows in place.
-  if (config.int8Passes || (calibration.matmulLanes == MatmulLanes::Quads && !shape.trellisExperts &&
-                            shape.activation == MoeActivation::SwiGlu && shape.swigluLimit == 0.0f)) {
+  static const bool relu2Matrix = [] {
+    const char *v = std::getenv("SPLASH_MOE_RELU2_MATRIX");
+    return !(v && std::string_view(v) == "0");
+  }();
+  // Of a prefill chunk's rows alone: a decode step's ungated passes stay the staged ones.
+  const bool ungated = shape.activation == MoeActivation::ReluSquared && shape.sharedSlices == 0 && relu2Matrix &&
+                       rows > kMaximumDecodeTileRows;
+  if (config.int8Passes ||
+      (calibration.matmulLanes == MatmulLanes::Quads && !shape.trellisExperts &&
+       ((shape.activation == MoeActivation::SwiGlu && shape.swigluLimit == 0.0f) || ungated))) {
     config.expertTile = MoeExpertTile::M32;
     config.matrixTile = !config.int8Passes;
     const uint32_t downColumns = shape.hiddenSize / GGUF_TILE_COLUMNS;
-    config.chainedPasses = config.matrixTile && chaining == MoeChaining::On &&
+    // The chained kernels run SwiGLU's gate/up pass alone (groupParams).
+    config.chainedPasses = config.matrixTile && shape.activation == MoeActivation::SwiGlu && chaining == MoeChaining::On &&
                            rows <= (shape.gridLookupExperts ? calibration.moe.gridChainedRows
                                                             : calibration.moe.matrixChainedRows) &&
                            downColumns <= MOE_CHAINED_MAX_DOWN_COLUMNS;

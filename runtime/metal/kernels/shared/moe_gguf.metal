@@ -125,6 +125,40 @@ template [[host_name("moe_expert_gguf_m32_up_s0")]] kernel MoeExpertGgufUpKernel
 // Column tiles first .. first + across - 1 of tile t of the matrix tile's down pass, one after another: the projection
 // of the intermediate rows `input` by the tile's expert, times its down scale, in bf16 to `output`. They are of one
 // tile, whose expert's format fills one pair table for them all.
+// Of projection `Projection` (1 up, 2 down) from the rows row_at gives, each output through store(offset, scaled sum).
+template <uint Shared, uint Projection, class RowAt, class Store, class Formats>
+inline void moe_matrix_projection_tiles(RowAt row_at, MoeTileDescriptor tile, bool column_tile, device uchar *sw0,
+                                        device uchar *sw1, device uchar *smeta, device const uint *slots,
+                                        device const float *expert_scales, constant MoeGgufExpertParams &p,
+                                        constant ulong *chunks, uint first, uint across, uint simd_lane,
+                                        uint simd_group, threadgroup half2 *tl, threadgroup float2 *scales,
+                                        Formats formats, Store store) {
+  const MoeGgufSegment s =
+      moe_gguf_segment<Shared>(tile.expert, p.experts, p.input_size, p.output_size, p.routed_format, p.shared_format,
+                               slots, chunks, p.floor_slots, p.chunk_slots, Projection, sw0, sw1, smeta);
+  const float scale = moe_expert_scale(expert_scales, tile.expert, p.experts, Projection);
+  const uint K = p.input_size, N = p.output_size;
+  formats(s.format, [&](auto f) {
+    quant_pair_table<decltype(f)>(tl, simd_group * 32 + simd_lane, GGUF_STAGED_THREADS);
+  });
+  for (uint i = 0; i < across; ++i) {
+    const uint origin = (first + i) * GGUF_TILE_COLUMNS + simd_group * GGUF_COLUMN_COLUMNS;
+    const ulong out = ulong(tile.first_row) * N + origin;
+    if (column_tile) {
+      float sums[GGUF_COLUMN_ROWS];
+      moe_column_sums(formats, row_at, tile.rows, K, s, origin + simd_lane, tl, sums);
+      for (uint row = 0; row < tile.rows; ++row) store(out + ulong(row) * N + simd_lane, sums[row] * scale);
+    } else {
+      MoeMatrixSums sums;
+      formats(s.format, [&](auto f) {
+        moe_matrix_sums<decltype(f)>(row_at, tile.rows, K, s, origin, tl, scales, ushort(simd_lane), sums);
+      });
+      moe_matrix_elements(tile.rows, ushort(simd_lane), sums,
+                          [&](uint row, uint column, float v) { store(out + ulong(row) * N + column, v * scale); });
+    }
+  }
+}
+
 template <uint Shared, class Input, class Formats>
 inline void moe_matrix_down_tiles(Input input, device const MoeTileDescriptor *tiles, uint t, device uchar *sw0,
                                   device uchar *sw1, device uchar *smeta, device bfloat *output,
@@ -133,34 +167,12 @@ inline void moe_matrix_down_tiles(Input input, device const MoeTileDescriptor *t
                                   uint simd_lane, uint simd_group, threadgroup half2 *tl, threadgroup float2 *scales,
                                   Formats formats) {
   const MoeTileDescriptor tile = tiles[t];
-  const MoeGgufSegment s =
-      moe_gguf_segment<Shared>(tile.expert, p.experts, p.input_size, p.output_size, p.routed_format, p.shared_format,
-                               slots, chunks, p.floor_slots, p.chunk_slots, 2, sw0, sw1, smeta);
-  const float scale = moe_expert_scale(expert_scales, tile.expert, p.experts, 2);
-  const uint K = p.input_size, N = p.output_size;
+  const uint K = p.input_size;
   const Input rows = input + ulong(tile.first_row) * K;
-  const auto row_at = [rows, K](uint row) { return rows + ulong(row) * K; };
-  formats(s.format, [&](auto f) {
-    quant_pair_table<decltype(f)>(tl, simd_group * 32 + simd_lane, GGUF_STAGED_THREADS);
-  });
-  const bool column_tile = kMoeColumnTiles && moe_column_tile(tiles, t);
-  for (uint i = 0; i < across; ++i) {
-    const uint origin = (first + i) * GGUF_TILE_COLUMNS + simd_group * GGUF_COLUMN_COLUMNS;
-    const ulong out = ulong(tile.first_row) * N + origin;
-    if (column_tile) {
-      float sums[GGUF_COLUMN_ROWS];
-      moe_column_sums(formats, row_at, tile.rows, K, s, origin + simd_lane, tl, sums);
-      for (uint row = 0; row < tile.rows; ++row) output[out + ulong(row) * N + simd_lane] = bfloat(sums[row] * scale);
-    } else {
-      MoeMatrixSums sums;
-      formats(s.format, [&](auto f) {
-        moe_matrix_sums<decltype(f)>(row_at, tile.rows, K, s, origin, tl, scales, ushort(simd_lane), sums);
-      });
-      moe_matrix_elements(tile.rows, ushort(simd_lane), sums, [&](uint row, uint column, float v) {
-        output[out + ulong(row) * N + column] = bfloat(v * scale);
-      });
-    }
-  }
+  moe_matrix_projection_tiles<Shared, 2>([rows, K](uint row) { return rows + ulong(row) * K; }, tile,
+                                         kMoeColumnTiles && moe_column_tile(tiles, t), sw0, sw1, smeta, slots,
+                                         expert_scales, p, chunks, first, across, simd_lane, simd_group, tl, scales,
+                                         formats, [&](ulong o, float v) { output[o] = bfloat(v); });
 }
 
 // The 32-row down pass on the matrix tile (ops::MoeConfig::matrixTile), one of the hidden size's column tiles a
@@ -196,6 +208,32 @@ template [[host_name("moe_expert_gguf_matrix_down_s2")]] kernel MoeExpertGgufMat
     moe_expert_gguf_matrix_down<2>;
 template [[host_name("moe_expert_gguf_matrix_down_s0")]] kernel MoeExpertGgufMatrixDownKernel
     moe_expert_gguf_matrix_down<0>;
+
+// The fork's: the ungated (ReLU^2) experts' up pass on the matrix tile, the down pass's tiles of GGUF_TILE_COLUMNS
+// (groupParams) over the step's rows in place through the grouped routes, as the matrix gate/up pass reads them, with
+// moe_expert_gguf_up's ReLU^2 store.
+kernel void moe_expert_gguf_matrix_up_s0(
+    device bfloat *input [[buffer(0)]], device const MoeTileDescriptor *tiles [[buffer(1)]],
+    device const uint *tile_count [[buffer(2)]], device uchar *sw0 [[buffer(3)]], device uchar *sw1 [[buffer(4)]],
+    device uchar *smeta [[buffer(5)]], device bfloat *output [[buffer(6)]], device const uint *slots [[buffer(7)]],
+    device const float *expert_scales [[buffer(8)]], device const uint *grouped_routes [[buffer(9)]],
+    constant MoeGgufUpParams &p [[buffer(10)]], constant ulong *chunks [[buffer(11)]],
+    uint2 group [[threadgroup_position_in_grid]], uint simd_lane [[thread_index_in_simdgroup]],
+    uint simd_group [[simdgroup_index_in_threadgroup]]) {
+  threadgroup half2 tl[kQuantPairTableEntries];
+  alignas(16) threadgroup float2 scales[GGUF_TILE_COLUMNS / GGUF_COLUMN_COLUMNS][kMoeScaleStage];
+  const uint t = moe_first_tile(tile_count, p.expert.tiles) + group.y;
+  if (t >= moe_end_tile(tile_count, p.expert.tiles)) return;
+  const MoeTileDescriptor tile = tiles[t];
+  const uint K = p.expert.input_size;
+  moe_matrix_projection_tiles<0, 1>(
+      [&](uint row) { return input + ulong(grouped_routes[tile.first_row + row] / p.routes_per_row) * K; }, tile,
+      kMoeColumnTiles && moe_column_tile(tiles, t), sw0, sw1, smeta, slots, expert_scales, p.expert, chunks, group.x,
+      1, simd_lane, simd_group, tl, scales[simd_group], moe_formats<2>(), [&](ulong o, float v) {
+        const float x = max(float(bfloat(v)), 0.0f);
+        output[o] = bfloat(x * x);
+      });
+}
 
 // The gate and up passes in one (ops/MoE.cpp): threadgroup (x, y) runs a gate simdgroup and an up simdgroup on the same
 // 32 columns of tile y, grid (N / 32, tiles), each through its own stage in its own pass's formats, as in
