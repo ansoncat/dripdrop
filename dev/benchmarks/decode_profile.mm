@@ -950,6 +950,7 @@ int main(int argc, char **argv) {
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - prefillStarted).count());
         static_cast<void>(model::RuntimeInstrumentation::takeStepChoices(executor));
       }
+      static_cast<void>(model::RuntimeInstrumentation::takeForcedChoices(executor));
       model::RuntimeInstrumentation::forceStepRows(executor, stepRows);
       if (plainRows) model::RuntimeInstrumentation::skipDraft(executor, plainRows);
       model::RuntimeInstrumentation::planBlocks(executor, blockPlans);
@@ -1072,10 +1073,30 @@ int main(int argc, char **argv) {
                         title, choice.rows, choice.laneCap, choice.expected, choice.cost, choice.verified,
                         choice.retained, choice.wallMilliseconds, choice.gpuMilliseconds, choice.contextCost,
                         choice.floor);
-            std::printf("%s step chances:", title);
-            for (const float chance : choice.curve)
-              std::printf(" %.4f", chance);
-            std::printf("\n");
+            // Its first lane's curve, against its rows and retained tokens
+            // only where it is its one lane.
+            if (choice.lanes == 1) {
+              std::printf("%s step chances:", title);
+              for (const float chance : choice.curve)
+                std::printf(" %.4f", chance);
+              std::printf("\n");
+            }
+          }
+        // A forced step's cycles (--step-rows): every row verified, their
+        // retained tokens against their curves uncensored by a choice.
+        if (stepLog)
+          for (const auto &choice : model::RuntimeInstrumentation::takeForcedChoices(executor)) {
+            std::printf("%s forced step: %u rows, verified %u, retained %u, wall %.2f ms, gpu %.2f ms\n", title,
+                        choice.rows, choice.verified, choice.retained, choice.wallMilliseconds,
+                        choice.gpuMilliseconds);
+            // Its first lane's curve, against its rows and retained tokens
+            // only where it is its one lane.
+            if (choice.lanes == 1) {
+              std::printf("%s step chances:", title);
+              for (const float chance : choice.curve)
+                std::printf(" %.4f", chance);
+              std::printf("\n");
+            }
           }
         // The cycles in the order they ran, and their mean: a greedy prompt
         // runs the same cycle sequence every time, so two builds compare

@@ -854,6 +854,8 @@ struct Runtime::Impl {
   // The choices of the cycles the budget sized (RuntimeInstrumentation::
   // takeStepChoices).
   std::vector<RuntimeInstrumentation::StepChoice> stepChoices;
+  // Those a forced step sized (takeForcedChoices).
+  std::vector<RuntimeInstrumentation::StepChoice> forcedChoices;
   // The level check's remembered cost of its step over its median now
   // (RuntimeInstrumentation::levelRatio; none without a check).
   std::optional<double> levelRatio;
@@ -4069,8 +4071,10 @@ struct Runtime::Impl {
     counters.totalDecodeGpuSeconds += timing.gpuSeconds;
     counters.lastDecodeWallSeconds = timing.wallSeconds;
 #ifdef SPLASH_RUNTIME_INSTRUMENTATION
-    if (!stepChoices.empty() && !stepChoices.back().wallMilliseconds) {
-      RuntimeInstrumentation::StepChoice &choice = stepChoices.back();
+    for (std::vector<RuntimeInstrumentation::StepChoice> *choices : {&stepChoices, &forcedChoices}) {
+      if (choices->empty() || choices->back().wallMilliseconds)
+        continue;
+      RuntimeInstrumentation::StepChoice &choice = choices->back();
       choice.wallMilliseconds = timing.wallSeconds * 1000.0;
       choice.gpuMilliseconds = timing.gpuSeconds * 1000.0;
       for (const DecodeLaneResult &lane : lanes.first(items.size())) {
@@ -4925,6 +4929,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
                                   .contextCost = impl_->stepCosts ? impl_->stepCosts->contextCost() : 0.0,
                                   .floor = choice.floor,
                                   .curve = curves[0]});
+  } else if (impl_->forcedStep) {
+    impl_->forcedChoices.push_back({.lanes = width, .rows = step.rows, .laneCap = step.laneCap, .curve = curves[0]});
   }
 #endif
   for (uint32_t lane = 0; lane < width; ++lane) {
@@ -6071,6 +6077,10 @@ void RuntimeInstrumentation::replaceCapturedRows(Runtime &runtime, std::span<con
 
 std::vector<RuntimeInstrumentation::StepChoice> RuntimeInstrumentation::takeStepChoices(Runtime &runtime) {
   return std::exchange(runtime.impl_->stepChoices, {});
+}
+
+std::vector<RuntimeInstrumentation::StepChoice> RuntimeInstrumentation::takeForcedChoices(Runtime &runtime) {
+  return std::exchange(runtime.impl_->forcedChoices, {});
 }
 
 std::vector<StepCosts::Point> RuntimeInstrumentation::stepPoints(const Runtime &runtime, uint32_t lanes) {

@@ -142,13 +142,19 @@ public:
     double floor = 0.0;
     double sampleMilliseconds = 0.0;
     // Its first lane's chances of the cycle's rows past its anchor, best
-    // first (Impl::laneCurve), whose leading rows - 1 the step weighed: the
-    // prediction its retained rows check, depth by depth.
+    // first (Impl::laneCurve): of a single lane's cycle, whose leading
+    // rows - 1 the step weighed, the ranked candidates its retained rows
+    // check (a chain's depth by depth; a tree's ranks are not its depths).
     std::vector<float> curve;
   };
   // The choices of the decode cycles the step costs sized since the last
   // take, which it clears.
   [[nodiscard]] static std::vector<StepChoice> takeStepChoices(Runtime &runtime);
+  // The cycles a forced step sized (forceStepRows) since the last take, which
+  // it clears: their rows, lanes, curve, verified and retained tokens and
+  // times, no expected tokens nor cost; every row verified, their retained
+  // tokens are their curves' outcomes uncensored by a choice.
+  [[nodiscard]] static std::vector<StepChoice> takeForcedChoices(Runtime &runtime);
   // The classes of `lanes` lanes' steps and their measured costs
   // (StepCosts::points); none without --verify-rows auto.
   [[nodiscard]] static std::vector<StepCosts::Point> stepPoints(const Runtime &runtime, uint32_t lanes);
