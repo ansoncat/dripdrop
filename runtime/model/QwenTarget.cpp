@@ -44,10 +44,6 @@ void QwenTargetGeometry::finish(std::span<const ops::BlockMoeWeights *const> moe
   moeRouterFormat = ops::moeRouterFormat(moeBlocks);
   moeInt8Experts = ops::moeInt8Experts(moeBlockShape(), moeBlocks);
   moeGridLookupExperts = ops::moeGridLookupExperts(moeBlocks);
-  moeAnyGridLookupExperts = std::ranges::any_of(moeBlocks, [](const auto *block) {
-    return ops::gridLookup(block->gate.routed.formatId) || ops::gridLookup(block->up.routed.formatId) ||
-           ops::gridLookup(block->down.routed.formatId);
-  });
   // A single workspace serves every layer. Ordinary experts use their own
   // gather and weight kernels with the same grouping.
   moeTrellisExperts =

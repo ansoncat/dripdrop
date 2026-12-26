@@ -112,6 +112,14 @@ NemotronHWeights loadNemotronHWeights(metal::MetalBackend &backend, const Nemotr
     file.finish();
     result.files.push_back(file.record());
   }
+  // Grid-lookup experts in any block keep every block's ReLU² passes staged
+  // (ops::MoeShape::anyGridLookupExperts): Bolt's IQ2_XXS, Super's IQ3_XXS ups.
+  const bool grid = std::ranges::any_of(result.layers, [](const NemotronHLayerWeights &layer) {
+    const auto *m = std::get_if<NemotronMoeWeights>(&layer.block);
+    return m && (ops::gridLookup(m->experts.up.routed.formatId) || ops::gridLookup(m->experts.down.routed.formatId));
+  });
+  for (NemotronHLayerWeights &layer : result.layers)
+    if (auto *m = std::get_if<NemotronMoeWeights>(&layer.block)) m->shape.anyGridLookupExperts = grid;
   {
     WeightFile file = gguf.head();
     result.finalNorm = readNorm(file, layout.hiddenSize, true, "final-norm", layout.rmsEpsilon);
@@ -148,6 +156,7 @@ QwenTargetGeometry qwenTargetGeometry(const NemotronHWeights &weights, std::span
             for (const ops::Projection *p : {&block.latentDown, &block.latentUp, &block.sharedUp, &block.sharedDown})
               if (p->outputSize) geometry.include(*p);
             moeBlocks.push_back(&block.experts);
+            geometry.moeAnyGridLookupExperts |= block.shape.anyGridLookupExperts;
             geometry.moeMinExperts =
                 geometry.moeMinExperts ? std::min(geometry.moeMinExperts, block.shape.experts) : block.shape.experts;
           } else if constexpr (std::is_same_v<Block, NemotronMambaWeights>) {

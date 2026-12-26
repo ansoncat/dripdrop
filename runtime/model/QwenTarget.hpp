@@ -150,7 +150,7 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   // Whether the blocks' experts decode by grid lookups
   // (ops::moeGridLookupExperts).
   bool moeGridLookupExperts = false;
-  // Whether any block's routed experts decode by grid lookups (ops::MoeShape::anyGridLookupExperts).
+  // Whether any block's routed experts decode by grid lookups (ops::MoeShape::anyGridLookupExperts; Nemotron-H's loader).
   bool moeAnyGridLookupExperts = false;
   bool moeTrellisExperts = false;
   // Whether a runtime LoRA adapter updates a block's shared expert, which the
