@@ -117,13 +117,18 @@ int timing(MetalBackend &backend, MoeShape shape, uint32_t rounds, bool int8, Fm
   const QuantizedSegment sharedGateSegment =
       shape.sharedGate ? floatSegment(backend, sharedGate, 1, H) : QuantizedSegment{};
   const std::vector<float> scales(3 * E, 1.0f);
+  // A block of no shared slices (nemotron) binds a one-row shared segment its passes never read.
+  const uint32_t slices = std::max(shape.sharedSlices, 1u);
   BlockMoeWeights gguf{routerSegment, sharedGateSegment,
-                       {planes(gateUpFormat, E * I, H), planes(sharedFormat, shape.sharedSlices * I, H)},
-                       {planes(gateUpFormat, E * I, H), planes(sharedFormat, shape.sharedSlices * I, H)},
-                       {planes(downFormat, E * H, I), planes(sharedFormat, shape.sharedSlices * H, I)},
+                       {planes(gateUpFormat, E * I, H), planes(sharedFormat, slices * I, H)},
+                       {planes(gateUpFormat, E * I, H), planes(sharedFormat, slices * I, H)},
+                       {planes(downFormat, E * H, I), planes(sharedFormat, slices * H, I)},
                        upload(backend, scales.data(), scales.size() * sizeof(float), "moe-expert-scales"),
                        splash::model::residentExpertSlots(backend, E), E};
   gguf.chunks = splash::ops::residentExpertChunks(gguf);
+  const std::vector<float> noBias(E, 0.0f);
+  if (shape.router == splash::ops::MoeRouter::SigmoidBiased)
+    gguf.selectionBias = upload(backend, noBias.data(), noBias.size() * sizeof(float), "moe-selection-bias");
   const std::array<const BlockMoeWeights *, 1> blocks{&gguf};
   const uint32_t routerFormat = splash::ops::moeRouterFormat(blocks);
   // The plans follow the experts' formats as a target's do (QwenTargetGeometry::finish), but for the int8 passes,
@@ -289,7 +294,9 @@ int timing(MetalBackend &backend, MoeShape shape, uint32_t rounds, bool int8, Fm
       runs.push_back(layers(tiled(rows, splash::ops::MoeExpertTile::M32), Routing::Random));
       if (matrixTile)
         for (const uint8_t down : {uint8_t{1}, splash::ops::kMoeDownColumnTiles})
-          runs.push_back(layers(tiled(rows, splash::ops::MoeExpertTile::M32, true, down), Routing::Random));
+          // The wide down threadgroups take whole column tiles (nemotron's 42 do not split in kMoeDownColumnTiles).
+          if (down == 1 || H / GGUF_TILE_COLUMNS % down == 0)
+            runs.push_back(layers(tiled(rows, splash::ops::MoeExpertTile::M32, true, down), Routing::Random));
       std::vector<double> ms(runs.size());
       for (size_t i = 0; i < runs.size(); ++i) ms[i] = time(runs[i]);
       for (size_t i = runs.size(); i-- > 0;) ms[i] = (ms[i] + time(runs[i])) / 2;
@@ -591,15 +598,27 @@ int main(int argc, const char *argv[]) {
     // Or HxIxExK: hidden H, intermediate I, E experts, top K, routed as the 35B's (softmax, a gated shared slice).
     uint32_t custom[4] = {};
     const bool sized = std::sscanf(shapeName.c_str(), "%ux%ux%ux%u", &custom[0], &custom[1], &custom[2], &custom[3]) == 4;
-    if (count < 2 || count > 7 || (shapeName != "35b" && shapeName != "flash-next" && shapeName != "flint" && !sized) ||
+    if (count < 2 || count > 7 || (shapeName != "35b" && shapeName != "flash-next" && shapeName != "flint" && shapeName != "nemotron" && !sized) ||
         gateUp == FMT_COUNT || down == FMT_COUNT || shared == FMT_COUNT) {
-      std::cerr << "usage: gguf-moe-benchmark <metallib> [tiles|int8|chained] [35b|flash-next|flint|HxIxExK] [rounds] "
+      std::cerr << "usage: gguf-moe-benchmark <metallib> [tiles|int8|chained] [35b|flash-next|flint|nemotron|HxIxExK] [rounds] "
                    "[gate/up format] [down format] [shared format]\n";
       return 2;
     }
-    const bool flashNext = shapeName == "flash-next", flint = shapeName == "flint";
-    const uint32_t H = sized ? custom[0] : flashNext ? 2560 : 2048, I = sized ? custom[1] : flashNext ? 640 : 512;
-    MoeShape shape{H, sized ? custom[2] : flashNext ? 512u : 256u, sized ? custom[3] : flashNext ? 10u : flint ? 6u : 8u, I};
+    // nemotron: Lightning／Cascade-3's (Nemotron-H 30B-A3B) routed experts, hidden 2688, 128 experts, top 6,
+    // intermediate 1856, ungated ReLU^2 and no shared slices (its shared expert runs apart), routed by its biased
+    // sigmoid (a bias of 0) with its routed scale of 2.5.
+    const bool flashNext = shapeName == "flash-next", flint = shapeName == "flint", nemotron = shapeName == "nemotron";
+    const uint32_t H = sized ? custom[0] : flashNext ? 2560 : nemotron ? 2688 : 2048,
+                   I = sized ? custom[1] : flashNext ? 640 : nemotron ? 1856 : 512;
+    MoeShape shape{H, sized ? custom[2] : flashNext ? 512u : nemotron ? 128u : 256u,
+                   sized ? custom[3] : flashNext ? 10u : flint || nemotron ? 6u : 8u, I};
+    if (nemotron) {
+      shape.router = splash::ops::MoeRouter::SigmoidBiased;
+      shape.routedScale = 2.5f;
+      shape.sharedSlices = 0;
+      shape.sharedGate = false;
+      shape.activation = splash::ops::MoeActivation::ReluSquared;
+    }
     if (flint) {
       shape.router = splash::ops::MoeRouter::SigmoidNormalized;
       shape.sharedSlices = 2;
