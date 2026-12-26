@@ -18,6 +18,10 @@
 > - **NVIDIA Nemotron 3.5 Bolt (74B-A9B) and Super VL (120B-A12B)**, with
 >   NVIDIA's LiLiCorr drafts, RADIO vision, SSD expert streaming and video
 >   input ([Nemotron 3.5](docs/dripdrop.md#nemotron-35)).
+> - **NVIDIA Nemotron 3.5 Lightning and Nemotron-Labs Cascade-3 (30B-A3B)**,
+>   text alone, with NVIDIA's DSpark draft for Lightning and community DFlash2
+>   drafts for Cascade-3
+>   ([Lightning and Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)).
 > - **DeepSeek-V4.1-Flash with its DSpark drafter**, from
 >   [incoai/splash#619](https://github.com/incoai/splash/pull/619) by
 >   Thomas Zenkel (not merged upstream), ported to 1.9.1 with fixes and an
@@ -82,12 +86,12 @@
 >
 > The desktop app, Homebrew formula and CI badge below are upstream's and
 > don't include these changes. Install the fork's prebuilt
-> [1.9.1-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.1)
+> [1.9.1-dripdrop.2](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.2)
 > (unsigned; Apple silicon, macOS 26.4 or later) as a `dripdrop` command,
 > beside any Homebrew `splash` or earlier `splash-nemotron`:
 >
 > ```bash
-> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.1/install.sh | sh
+> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.2/install.sh | sh
 > dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 > ```
 >

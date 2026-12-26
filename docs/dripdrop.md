@@ -8,6 +8,7 @@ upstream, whose documentation in this folder applies unchanged. Commands below a
 build's `./splash`; a release installs the same as `dripdrop`.
 
 - [Nemotron 3.5](#nemotron-35) (Bolt and Super VL)
+- [Nemotron 3.5 Lightning and Cascade-3](#nemotron-35-lightning-and-cascade-3)
 - [DeepSeek-V4.1-Flash](#deepseek-v41-flash)
 - [Qwen3.8-Flash-Next control vector](#qwen38-flash-next-control-vector)
 - [Streamed-expert read-ahead](#streamed-expert-read-ahead)
@@ -97,6 +98,67 @@ Not done yet:
   installer converts the draft again from that file (the weights aren't
   downloaded again). A converted Super draft from an earlier release, with ε
   1e-6, is refused at startup if passed directly.
+
+## Nemotron 3.5 Lightning and Cascade-3
+
+NVIDIA Nemotron 3.5 Lightning 30B-A3B and Nemotron-Labs Cascade-3 30B-A3B,
+which shares Lightning's layers and was post-trained again from its base, serve
+text alone, from GGUFs. We ran Lightning from ggml-org's Q8_0 and Cascade-3
+from bartowski's Q8_0, with `--activations bf16`. Lightning's window is
+262,144 tokens; Cascade-3's native 1,048,576 is served to 1,010,000.
+
+Neither picks a draft automatically. Lightning's is NVIDIA's DSpark draft
+(`Qwen3DSparkModel`), which NVIDIA publishes only as NVFP4; the fork loads it
+in BF16. `mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-DSpark-bf16` has
+the same tensors and config (we ran our own dequantization of NVIDIA's file
+and didn't compare the two copies' values):
+
+```bash
+hf download ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF \
+  NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf --local-dir ~/models/lightning
+hf download mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-DSpark-bf16 \
+  --local-dir ~/models/lightning/dspark
+./splash serve --model local/Lightning \
+  --model-dir ~/models/lightning/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf \
+  --draft-model ~/models/lightning/dspark --activations bf16
+```
+
+Cascade-3 has no official draft and no MTP layer. Two community DFlash2 drafts
+load: `leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2` and
+`latencylabs/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2`. The latencylabs draft was
+trained over a 4,096-token window with a full-attention last layer; the draft
+kernels attend a 2,048-token ring, so every layer of it sees the last 2,048
+positions alone. Up to 2,048 tokens of context that is what it was trained on;
+past them it drafts from fewer positions, which can only lower acceptance:
+the target verifies every token either way.
+
+```bash
+hf download bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF \
+  Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf --local-dir ~/models/cascade3
+hf download leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2 --local-dir ~/models/cascade3/draft
+./splash serve --model local/Cascade3 \
+  --model-dir ~/models/cascade3/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf \
+  --draft-model ~/models/cascade3/draft --activations bf16
+```
+
+Measured on our M5 Pro (20-core GPU, 64 GB): Q8_0 weights, BF16 activations,
+BF16 KV, drafts BF16 with their projections loaded as af4g64; greedy, prefix
+cache off, six prompts (code, English, Chinese, a 2K-token code file, a 5K-token
+document and a 33K-token one), each draft between two runs without one in the
+same session. Without a draft both decode at about 59–66 tok/s. Speed with a
+draft, as a ratio to the runs without one (geometric mean over the six prompts):
+
+| Model and draft | Thinking on | Thinking off |
+|---|---|---|
+| Lightning, NVIDIA DSpark | 1.39× | 1.22× |
+| Cascade-3, leventct DFlash2 | 1.26–1.30× | 0.99–1.01× |
+| Cascade-3, latencylabs DFlash2 | 1.28× | 1.02× |
+| Cascade-3, NVIDIA's Lightning DSpark | 1.02–1.04× | 0.89–0.91× |
+| Lightning, latencylabs DFlash2 | 0.80× | — |
+
+Thinking on generated 512 tokens a prompt and thinking off 256; ranges are two
+sessions. Cascade-3's drafts on Lightning, and Lightning's on Cascade-3, gain
+little or lose: draft each with its own.
 
 ## DeepSeek-V4.1-Flash
 

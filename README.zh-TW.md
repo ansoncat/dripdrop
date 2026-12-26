@@ -13,6 +13,7 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
   - Bolt 和 Super 建議加 `--activations bf16` 啟動。上游 1.7.2 起，M5 以後的 Mac 跑 Q8_0 prefill 預設用
     int8 activation。在我們的 64 GB M5 Pro 上，Bolt decode 約慢 4%（草稿接受數變少）、prefill 也沒變快，
     Super 常駐 expert 時的自動 context 從 205K 降到 197K token。
+- **NVIDIA Nemotron 3.5 Lightning 與 Nemotron-Labs Cascade-3**（30B-A3B）：只支援文字，草稿要自己下載。Lightning 用 NVIDIA 的 DSpark 草稿（BF16 版），Cascade-3 用社群的 DFlash2 草稿（leventct 或 latencylabs）（[說明](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)）。
 - **DeepSeek-V4.1-Flash** 與 DSpark 草稿：來自上游未合併的
   [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.9.1 並修正（[下面](#deepseek-v41-flash)）。
 - **Qwen3.8-Flash-Next control vector**（[下面](#flash-next-control-vector)），不打算送上游。
@@ -82,12 +83,12 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 
 ## 安裝預先編譯版
 
-[1.9.1-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.1)：
+[1.9.1-dripdrop.2](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.2)：
 Apple silicon、macOS 26.4 以上，沒有簽章。裝成 `dripdrop` 指令（在 `~/.local`），不會蓋掉
 Homebrew 的 `splash` 或先前裝的 `splash-nemotron`。
 
 ```bash
-curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.1/install.sh | sh
+curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.2/install.sh | sh
 dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 ```
 
