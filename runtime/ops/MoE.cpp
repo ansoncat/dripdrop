@@ -110,10 +110,14 @@ MoeWorkspace workspaceFor(MoeShape shape, uint32_t rows, uint32_t tileRows, cons
   // passes read the step's rows in place, the grouped input is the scores
   // alone.
   const uint64_t scoreBytes = uint64_t{rows} * shape.routerWidth() * sizeof(float);
+  // The ReLU² matrix tile reads its rows in place too, but keeps the grouped
+  // input whole: Nemotron-H's Mamba-2 layers borrow a prefill chunk's
+  // (NemotronHTarget's mambaPrefillPlacement), as under the staged passes.
+  const bool ungatedMatrix = config.matrixTile && shape.activation == MoeActivation::ReluSquared;
   // A trellis block's passes rotate each pass's grouped rows into it, with their block sums (trellisGroupedBytes).
   const uint64_t groupedBytes = shape.trellisExperts ? std::max(trellisGroupedBytes(shape, rows, tileRows),
                                                                 tableBytes(shape.hiddenSize, matmulRows))
-                                : inPlace ? 0 : tableBytes(shape.hiddenSize, matmulRows);
+                                : inPlace && !ungatedMatrix ? 0 : tableBytes(shape.hiddenSize, matmulRows);
   // The int8 passes' codes and scales (addGgufPrefillInt8Quantize): the
   // chunk's rows, which the gate/up pass reads in place, and the intermediate
   // it writes as such, a row per route. The int8 walk reads a tile's live rows
