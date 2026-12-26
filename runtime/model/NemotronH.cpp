@@ -87,6 +87,17 @@ NemotronHLayerWeights readLayer(WeightFile &file, const NemotronHLayout &layout,
 
 } // namespace
 
+// Grid-lookup experts in any block keep every block's ReLU² passes staged
+// (ops::MoeShape::anyGridLookupExperts): Bolt's IQ2_XXS, Super's IQ3_XXS ups.
+void markGridLookupExperts(std::vector<NemotronHLayerWeights> &layers) {
+  const bool grid = std::ranges::any_of(layers, [](const NemotronHLayerWeights &layer) {
+    const auto *m = std::get_if<NemotronMoeWeights>(&layer.block);
+    return m && (ops::gridLookup(m->experts.up.routed.formatId) || ops::gridLookup(m->experts.down.routed.formatId));
+  });
+  for (NemotronHLayerWeights &layer : layers)
+    if (auto *m = std::get_if<NemotronMoeWeights>(&layer.block)) m->shape.anyGridLookupExperts = grid;
+}
+
 NemotronHWeights loadNemotronHWeights(metal::MetalBackend &backend, const NemotronHLayout &layout,
                                       const QwenTargetFiles &files) {
   const auto *loader = std::get_if<std::reference_wrapper<GgufTargetLoader>>(&files);
@@ -112,14 +123,7 @@ NemotronHWeights loadNemotronHWeights(metal::MetalBackend &backend, const Nemotr
     file.finish();
     result.files.push_back(file.record());
   }
-  // Grid-lookup experts in any block keep every block's ReLU² passes staged
-  // (ops::MoeShape::anyGridLookupExperts): Bolt's IQ2_XXS, Super's IQ3_XXS ups.
-  const bool grid = std::ranges::any_of(result.layers, [](const NemotronHLayerWeights &layer) {
-    const auto *m = std::get_if<NemotronMoeWeights>(&layer.block);
-    return m && (ops::gridLookup(m->experts.up.routed.formatId) || ops::gridLookup(m->experts.down.routed.formatId));
-  });
-  for (NemotronHLayerWeights &layer : result.layers)
-    if (auto *m = std::get_if<NemotronMoeWeights>(&layer.block)) m->shape.anyGridLookupExperts = grid;
+  markGridLookupExperts(result.layers);
   {
     WeightFile file = gguf.head();
     result.finalNorm = readNorm(file, layout.hiddenSize, true, "final-norm", layout.rmsEpsilon);

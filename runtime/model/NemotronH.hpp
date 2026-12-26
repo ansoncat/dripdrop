@@ -350,6 +350,9 @@ struct SparseRowStoreOptions;
   return ops::mamba2TapeLayerBytes(mamba2Shape(dimensions));
 }
 
+// Marks every MoE block's shape anyGridLookupExperts where any block's routed
+// up or down experts decode by grid lookups (loadNemotronHWeights).
+void markGridLookupExperts(std::vector<NemotronHLayerWeights> &layers);
 // From a GGUF only (GgufTarget's NemotronHGguf plan).
 [[nodiscard]] NemotronHWeights loadNemotronHWeights(metal::MetalBackend &backend, const NemotronHLayout &layout,
                                                     const QwenTargetFiles &files);

@@ -1665,14 +1665,19 @@ bool matrixTile(const MetalBackend &backend) {
 int ungatedSelection(const MetalBackend &backend) {
   if (kGated || !matrixTile(backend)) return 0;
   const auto &calibration = splash::ops::KernelCalibration::of(backend.capabilities());
-  const auto select = [&](bool grid, uint32_t rows) {
+  const auto select = [&](bool grid, uint32_t rows, splash::ops::StepKind step = splash::ops::StepKind::Prefill,
+                           splash::ops::Int8Activations int8 = splash::ops::Int8Activations::Off) {
     MoeShape shape = kShape;
     shape.anyGridLookupExperts = grid;
-    return splash::ops::selectMoe(calibration, splash::ops::Int8Activations::Off, splash::ops::StepKind::Prefill,
-                                  shape, 0, rows, splash::ops::MoeChaining::On).matrixTile;
+    const MoeConfig c = splash::ops::selectMoe(calibration, int8, step, shape, 0, rows, splash::ops::MoeChaining::On);
+    return c.matrixTile && !c.chainedPasses && !c.int8Passes;
   };
-  const bool ok = select(false, 512) && !select(true, 512) && !select(false, 64);
-  printf("ungated selection: matrix tile at 512 rows, staged with grid experts and at 64 rows %s\n", ok ? "ok" : "FAIL");
+  const bool ok = select(false, 512) && select(false, 65) && select(false, 512, splash::ops::StepKind::Prefill,
+                                                                     splash::ops::Int8Activations::On) &&
+                  !select(true, 512) && !select(false, 64) && !select(false, 128, splash::ops::StepKind::Decode);
+  printf("ungated selection: matrix tile, unchained, at 65 and 512 prefill rows (int8 activations too), staged with "
+         "grid experts, at 64 rows and at a decode step's 128 %s\n",
+         ok ? "ok" : "FAIL");
   return !ok;
 }
 // The passes of 32-row tiles the device's plans run: the staged ones, and on
@@ -1721,6 +1726,8 @@ int moe(MetalBackend &backend) {
         const MoeRun result = runPlan(backend, m, b, plan, products, stats, label);
         const auto compareChained = [&](MoeConfig chain, const MoeRun &apart, const std::string &name) {
           if (!chain.matrixTile && rows > splash::ops::kMaximumDecodeTileRows) return;
+          // The chained kernels run SwiGLU's passes alone (groupParams): an ungated block's would run apart.
+          if (!kGated) return;
           chain.chainedPasses = true;
           for (const uint32_t polls : {MOE_CHAINED_POLLS, 0u}) {
             const std::string chained = name + " chained, " + std::to_string(polls) + " polls";

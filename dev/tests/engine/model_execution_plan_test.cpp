@@ -1386,12 +1386,41 @@ void checkPrefillAttentionHistory() {
   require(splitsAfter(65'536) > splitsAfter(0), "a chunk's attention plan does not follow its history");
 }
 
+// Nemotron-H's ReLU² blocks keep the staged passes where any block's up or
+// down experts decode by grid lookups (Super: IQ3_XXS ups beside IQ4_NL downs,
+// which no majority of grid lookups names), every block, and take the matrix
+// tile where none does (Lightning's Q8_0).
+void checkNemotronGridLookups() {
+  const auto blocks = [](std::initializer_list<std::pair<uint32_t, uint32_t>> formats) {
+    std::vector<model::NemotronHLayerWeights> layers(1);   // a Mamba-2 layer
+    for (const auto &[up, down] : formats) {
+      model::NemotronMoeWeights m;
+      m.experts.up.routed.formatId = up;
+      m.experts.down.routed.formatId = down;
+      layers.push_back({.block = std::move(m)});
+    }
+    model::markGridLookupExperts(layers);
+    std::vector<bool> marked;
+    for (const auto &layer : layers)
+      if (const auto *m = std::get_if<model::NemotronMoeWeights>(&layer.block))
+        marked.push_back(m->shape.anyGridLookupExperts);
+    return marked;
+  };
+  require(blocks({{GGUF_FMT_Q80, GGUF_FMT_Q80}, {GGUF_FMT_IQ3XXS, GGUF_FMT_IQ4NL}}) == std::vector<bool>{true, true},
+          "a block of grid-lookup ups left a Nemotron-H block off the staged passes");
+  require(blocks({{GGUF_FMT_IQ2XXS, GGUF_FMT_IQ2XXS}}) == std::vector<bool>{true},
+          "Bolt's IQ2_XXS experts were not marked as grid lookups");
+  require(blocks({{GGUF_FMT_Q80, GGUF_FMT_Q80}, {GGUF_FMT_Q80, GGUF_FMT_Q80}}) == std::vector<bool>{false, false},
+          "Q8_0 experts were marked as grid lookups");
+}
+
 int main() {
   try {
     checkPrefillAttentionHistory();
     checkUnsizedProjection();
     checkCaptureLayers();
     checkGdnWidths();
+    checkNemotronGridLookups();
     checkMuseGlimmer();
     checkDraftVocabulary();
     checkNarrowDraftArenas<model::Qwen3_8Weights>("Qwen3.8-27B", {}, test::qwen3_8Draft());

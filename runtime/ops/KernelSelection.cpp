@@ -776,11 +776,11 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
     const char *v = std::getenv("SPLASH_MOE_RELU2_MATRIX");
     return !(v && std::string_view(v) == "0");
   }();
-  // Of a prefill chunk's rows alone: a decode step's ungated passes stay the staged ones. Of blocks of no
-  // expert read by grid entry (Lightning's Q8_0), whose sums the matrix tile adds in the staged passes'
-  // order: Bolt's IQ2_XXS and Super's IQ3_XXS ups keep the staged passes, and their outputs.
+  // Of a prefill chunk's rows alone: a decode step's ungated passes, its 5-8 lanes' 80-128 rows too, stay the
+  // staged ones. Of blocks of no expert read by grid entry (Lightning's Q8_0), whose sums the matrix tile adds
+  // in the staged passes' order: Bolt's IQ2_XXS and Super's IQ3_XXS ups keep the staged passes, and their outputs.
   const bool ungated = shape.activation == MoeActivation::ReluSquared && shape.sharedSlices == 0 && relu2Matrix &&
-                       !shape.anyGridLookupExperts && rows > kMaximumDecodeTileRows;
+                       !shape.anyGridLookupExperts && step == StepKind::Prefill && rows > kMaximumDecodeTileRows;
   if (config.int8Passes ||
       (calibration.matmulLanes == MatmulLanes::Quads && !shape.trellisExperts &&
        ((shape.activation == MoeActivation::SwiGlu && shape.swigluLimit == 0.0f) || ungated))) {

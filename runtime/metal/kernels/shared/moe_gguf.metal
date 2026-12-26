@@ -225,9 +225,13 @@ kernel void moe_expert_gguf_matrix_up_s0(
   const uint t = moe_first_tile(tile_count, p.expert.tiles) + group.y;
   if (t >= moe_end_tile(tile_count, p.expert.tiles)) return;
   const MoeTileDescriptor tile = tiles[t];
-  const uint K = p.expert.input_size;
+  // Copies, not references: moe_column_sums' row_at (see there).
+  const uint K = p.expert.input_size, first_row = tile.first_row, routes_per_row = p.routes_per_row;
   moe_matrix_projection_tiles<0, 1>(
-      [&](uint row) { return input + ulong(grouped_routes[tile.first_row + row] / p.routes_per_row) * K; }, tile,
+      [input, grouped_routes, first_row, routes_per_row, K](uint row) {
+        return input + ulong(grouped_routes[first_row + row] / routes_per_row) * K;
+      },
+      tile,
       kMoeColumnTiles && moe_column_tile(tiles, t), sw0, sw1, smeta, slots, expert_scales, p.expert, chunks, group.x,
       1, simd_lane, simd_group, tl, scales[simd_group], moe_formats<2>(), [&](ulong o, float v) {
         const float x = max(float(bfloat(v)), 0.0f);
