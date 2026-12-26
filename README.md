@@ -88,12 +88,12 @@
 >
 > The desktop app, Homebrew formula and CI badge below are upstream's and
 > don't include these changes. Install the fork's prebuilt
-> [1.9.1-dripdrop.2](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.2)
+> [1.9.1-dripdrop.3](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.3)
 > (unsigned; Apple silicon, macOS 26.4 or later) as a `dripdrop` command,
 > beside any Homebrew `splash` or earlier `splash-nemotron`:
 >
 > ```bash
-> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.2/install.sh | sh
+> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.3/install.sh | sh
 > dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 > ```
 >
