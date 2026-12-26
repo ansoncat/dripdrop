@@ -255,7 +255,8 @@ void checkPackedDraft(MetalBackend &backend, model::DFlashDraftLayout layout) {
 // of tinyDraftLayout's sizes: no convolutions, its sinks named
 // attention_sink_bias, its mask embedding its token table's mask token row
 // and its Markov head's markov_w1 rows and markov_w2 float rows, each read
-// as stored.
+// as stored, or with markovQ8_0 markov_w2's rows as ggml's
+// quantize_row_q8_0_ref writes them.
 void checkMarkovDraft(MetalBackend &backend) {
   model::DFlashDraftLayout layout = tinyDraftLayout();
   layout.convolutions = false;
@@ -274,7 +275,16 @@ void checkMarkovDraft(MetalBackend &backend) {
     return bytes;
   };
   const std::vector<uint8_t> table = distinct(vocabulary * hidden), w1 = distinct(vocabulary * rank),
-                             w2 = distinct(vocabulary * rank), sinks = distinct(heads);
+                             sinks = distinct(heads);
+  // Finite BF16 values (Q8_0 refuses others), exact: k / 64 for k in [-125, 125].
+  std::vector<uint8_t> w2(vocabulary * rank * 2);
+  for (uint64_t i = 0; i < vocabulary * rank; ++i) {
+    const float value = float(int(i * 37 % 251) - 125) / 64.0F;
+    uint32_t bits;
+    std::memcpy(&bits, &value, 4);
+    const uint16_t high = uint16_t(bits >> 16);
+    std::memcpy(w2.data() + 2 * i, &high, 2);
+  }
   std::vector<splash::test::SyntheticTensor> tensors{
       {"embed_tokens.weight", "BF16", {vocabulary, hidden}, table},
       {"markov_head.markov_w1.weight", "BF16", {vocabulary, rank}, w1},
@@ -317,6 +327,33 @@ void checkMarkovDraft(MetalBackend &backend) {
     read = read && !layer.attentionConvolution && !layer.mlpConvolution &&
            bytesOf(model::contentsOf(layer.sinks)) == sinks;
   check(read, "a Qwen3 DSpark's Markov head and sinks read as stored, without convolutions");
+
+  // The reference Q8_0 blocks: d = max |x| / 127 as F16, q = round(x * (1 / d)).
+  std::vector<uint8_t> q8;
+  for (uint64_t block = 0; block < vocabulary * rank / 32; ++block) {
+    float x[32], most = 0.0F;
+    for (int i = 0; i < 32; ++i) {
+      uint16_t high;
+      std::memcpy(&high, w2.data() + 2 * (block * 32 + i), 2);
+      const uint32_t bits = uint32_t(high) << 16;
+      std::memcpy(&x[i], &bits, 4);
+      most = std::max(most, std::fabs(x[i]));
+    }
+    const float d = most / 127.0F, inverse = d != 0.0F ? 1.0F / d : 0.0F;
+    const __fp16 scale = __fp16(d);
+    const auto *scaleBytes = reinterpret_cast<const uint8_t *>(&scale);
+    q8.insert(q8.end(), scaleBytes, scaleBytes + 2);
+    for (int i = 0; i < 32; ++i) q8.push_back(uint8_t(int8_t(std::round(x[i] * inverse))));
+  }
+  layout.markovQ8_0 = true;
+  model::WeightImages q8Images(backend, "markov q8 fixture");
+  model::DraftCheckpointLoader q8Loader(backend, q8Images, directory.path(), layout);
+  const model::DFlashDraftWeights q8Draft = model::loadDFlashDraftWeights(backend, q8Loader, layout);
+  check(q8Draft.markovProjection.formatId == GGUF_FMT_Q80 && q8Draft.markovProjection.outputSize == vocabulary &&
+            q8Draft.markovProjection.inputSize == rank &&
+            bytesOf(model::contentsOf(q8Draft.markovProjection.plane0)) == q8 &&
+            bytesOf(model::contentsOf(q8Draft.markovEmbedding.rows().rows)) == w1,
+        "a Qwen3 DSpark's markov_w2 loads as ggml's Q8_0 rows of it (markovQ8_0), markov_w1 as stored");
 }
 
 int main(int argc, char **argv) {

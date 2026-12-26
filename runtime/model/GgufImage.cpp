@@ -1431,7 +1431,9 @@ std::string imageFormats(const Image &image) {
   for (const Copy &copy : image.copies) {
     const std::string written = copy.conversion == Conversion::None              ? typeName(copy.source.type)
                                 : copy.conversion == Conversion::NarrowToBfloat16 ? std::string("bf16")
-                                                                                 : std::string("f32");
+                                : copy.conversion == Conversion::QuantizeQ8_0
+                                    ? std::string(kQuantFormats[GGUF_FMT_Q80].name)
+                                    : std::string("f32");
     lines.push_back(copy.source.name + " " + std::to_string(copy.source.first) + "+" +
                     std::to_string(copy.source.rows) + " " + written);
   }
@@ -1492,6 +1494,13 @@ uint64_t convertedBytes(const TensorRows &source, Conversion conversion, uint64_
     const uint64_t columns = decodedColumns(source);
     if (sourceBytes % source.rowBytes) throw GgufError("decoded bytes are not whole rows: " + source.name);
     return sourceBytes / source.rowBytes * columns * sizeof(float);
+  }
+  case Conversion::QuantizeQ8_0: {
+    const QuantFormat &q8 = kQuantFormats[GGUF_FMT_Q80];
+    const uint64_t blockBytes = uint64_t{q8.block_elements} * 2;
+    if (source.type != ggml::kBF16 || source.rowBytes % blockBytes || sourceBytes % blockBytes)
+      throw GgufError("Q8_0 rows are quantized from BF16 rows of whole blocks: " + source.name);
+    return sourceBytes / blockBytes * q8.block_bytes;
   }
   case Conversion::None: break;
   }

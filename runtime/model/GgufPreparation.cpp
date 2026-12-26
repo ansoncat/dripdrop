@@ -801,6 +801,16 @@ void widenToFloat32(const uint8_t *values, uint64_t count, bool float16, uint8_t
   }
 }
 
+// Writes the block_q8_0 blocks of `count` BF16 values, whole blocks
+// (quantizeQ8_0Block).
+void quantizeQ8_0(const uint8_t *values, uint64_t count, uint8_t *to, const std::string &name) {
+  std::array<float, kQ8_0BlockValues> x;
+  for (uint64_t block = 0; block < count / kQ8_0BlockValues; ++block) {
+    widenToFloat32(values + block * kQ8_0BlockValues * 2, kQ8_0BlockValues, false, reinterpret_cast<uint8_t *>(x.data()));
+    quantizeQ8_0Block(x.data(), to + block * kQuantFormats[GGUF_FMT_Q80].block_bytes, name);
+  }
+}
+
 // Writes the F32 values of `rows` rows of `columns` BF16 (or F32) values
 // transposed: value c of row r at index c * rows + r.
 void transposeToFloat32(const uint8_t *values, uint64_t rows, uint64_t columns, bool bfloat16, uint8_t *to) {
@@ -868,8 +878,10 @@ void addCopyTasks(uint8_t *image, const gguf::Copy &copy, std::vector<std::funct
     return;
   }
   const RowReader reader = rowReader(rows);
-  const uint64_t unit =
-      reader == RowReader::Stored || reader == RowReader::ScaledFloat8 ? 4 : nativeFormat(rows).block_bytes;
+  // A Q8_0 copy reads whole blocks of BF16 values.
+  const uint64_t unit = copy.conversion == gguf::Conversion::QuantizeQ8_0             ? 2 * kQ8_0BlockValues
+                        : reader == RowReader::Stored || reader == RowReader::ScaledFloat8 ? 4
+                                                                                          : nativeFormat(rows).block_bytes;
   const uint64_t span = std::min<uint64_t>(rows.rowBytes, kLoadStepBytes / unit * unit);
   const uint64_t batch = span == rows.rowBytes ? kLoadStepBytes / rows.rowBytes : 1;
   for (uint64_t first = 0; first < rows.rows; first += batch) {
@@ -906,6 +918,7 @@ void addCopyTasks(uint8_t *image, const gguf::Copy &copy, std::vector<std::funct
           writeGdnDecay(widened.empty() ? staging.data() : widened.data(), values, rows.type == ggml::kBF16, to);
           break;
         }
+        case gguf::Conversion::QuantizeQ8_0: quantizeQ8_0(staging.data(), count * width / 2, to, rows.name); break;
         case gguf::Conversion::DequantizeToFloat32: // decoded on the GPU (addDecodedChunks)
         case gguf::Conversion::TransposeToFloat32:  // one task of its own (above)
         case gguf::Conversion::None: break;

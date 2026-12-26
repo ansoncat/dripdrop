@@ -33,6 +33,13 @@ public:
     image_.copy({name, ggml::kBF16, tensor.offset, 1, tensor.bytes, {}, tensor.file});
   }
 
+  // A tensor's BF16 rows as Q8_0 rows (gguf::Conversion::QuantizeQ8_0).
+  void quantizedQ8_0(const std::string &name, const std::vector<uint64_t> &shape) {
+    const SourceTensor &tensor = require(name, shape);
+    image_.copy({name, ggml::kBF16, tensor.offset, shape[0], tensor.bytes / shape[0], {}, tensor.file},
+                gguf::Conversion::QuantizeQ8_0);
+  }
+
   // Row `row` of a [rows, width] tensor, as stored: a Qwen3 DSpark's mask
   // embedding, its token table's mask token row.
   void storedRow(const std::string &name, const std::vector<uint64_t> &shape, uint64_t row) {
@@ -148,12 +155,15 @@ gguf::Image modelImage(const SafetensorsCheckpoint &checkpoint, const DFlashDraf
     // Its mask embedding, its token table's one trained row (the others are
     // its target's: readDSparkDraftLayout), then its Markov head in
     // loadDFlashDraftWeights' order: markov_w1's rows, gathered, and
-    // markov_w2's, multiplied unrounded.
+    // markov_w2's, multiplied unrounded (or as Q8_0 rows: markovQ8_0).
     if (checkpoint.find(kDraftMaskEmbedding))
       throw WeightStoreError("a Qwen3 DSpark's mask embedding is its token table's row");
     b.storedRow("embed_tokens.weight", {layout.vocabularySize, hidden}, layout.maskToken);
     b.stored("markov_head.markov_w1.weight", {layout.vocabularySize, layout.markovRank});
-    b.stored("markov_head.markov_w2.weight", {layout.vocabularySize, layout.markovRank});
+    if (layout.markovQ8_0)
+      b.quantizedQ8_0("markov_head.markov_w2.weight", {layout.vocabularySize, layout.markovRank});
+    else
+      b.stored("markov_head.markov_w2.weight", {layout.vocabularySize, layout.markovRank});
   }
   if (layout.lilicorr()) {
     // In loadDFlashDraftWeights' order (readLiLiCorr).

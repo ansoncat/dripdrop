@@ -221,7 +221,9 @@ struct Fill {
 // or as the F32 values of BF16 or F32
 // rows transposed, the source's rows the columns written (a checkpoint's
 // matrix stored transposed of the one its image holds, as Inkling 2's
-// relative bias is), every row in one step.
+// relative bias is), every row in one step, or as the block_q8_0 rows of
+// BF16 rows of whole blocks, quantized as ggml's quantize_row_q8_0_ref rounds
+// them (a DSpark Markov head's projection, DFlashDraftLayout::markovQ8_0).
 enum class Conversion : uint8_t {
   None,
   NarrowToBfloat16,
@@ -230,7 +232,8 @@ enum class Conversion : uint8_t {
   DequantizeToFloat32,
   CenteredNorm,
   ScaledNorm,
-  TransposeToFloat32
+  TransposeToFloat32,
+  QuantizeQ8_0
 };
 // Rows written back to back, each value converted as `conversion` says, a
 // ScaledNorm's by `factor`.

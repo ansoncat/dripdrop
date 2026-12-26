@@ -793,8 +793,11 @@ DFlashDraftWeights loadDFlashDraftWeights(metal::MetalBackend &backend,
       result.markovEmbedding = ops::EmbeddingWeights(
           layout.vocabularySize, layout.markovRank,
           ops::StoredRows(file.section(markovBytes, "markov-embedding"), GGUF_FMT_BF16));
-      result.markovProjection = ops::QuantizedSegment::rows(GGUF_FMT_BF16, layout.vocabularySize, layout.markovRank,
-                                                            file.section(markovBytes, "markov-projection"));
+      const uint32_t format = layout.markovQ8_0 ? GGUF_FMT_Q80 : GGUF_FMT_BF16;
+      const uint64_t projectionBytes = checkedMultiply<WeightStoreError>(
+          layout.vocabularySize, ops::QuantizedSegment::rowBytes(format, layout.markovRank), "draft Markov bytes");
+      result.markovProjection = ops::QuantizedSegment::rows(format, layout.vocabularySize, layout.markovRank,
+                                                            file.section(projectionBytes, "markov-projection"));
     }
     file.finish();
     result.files.push_back(file.record());

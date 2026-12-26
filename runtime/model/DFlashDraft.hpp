@@ -128,6 +128,10 @@ struct DFlashDraftLayout final {
   // mask token, whose row of its token table is its mask embedding.
   uint32_t markovRank = 0;
   uint32_t maskToken = 0;
+  // Whether its Markov head's projection (markov_w2) loads as the Q8_0 rows
+  // of its BF16 ones (SPLASH_DSPARK_MARKOV_Q8=1): 53% of the bytes its seven
+  // projections a cycle read, which bound them.
+  bool markovQ8_0 = false;
   // Muse Glimmer's packed INT4 assistant stores the context, attention
   // and MLP projections as fractional_q4. Its convolutions and selector
   // keep their BF16 sources.

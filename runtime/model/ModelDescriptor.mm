@@ -15,6 +15,7 @@
 
 #import <Foundation/Foundation.h>
 
+#include <cstdlib>
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -1324,6 +1325,12 @@ DFlashDraftLayout readDSparkDraftLayout(NSDictionary *draft, const QwenTargetDim
   layout.selector = DraftSelectorKind::Markov;
   layout.markovRank = markovRank;
   layout.maskToken = target.maskToken;
+  if (const char *q8 = std::getenv("SPLASH_DSPARK_MARKOV_Q8"); q8 && *q8) {
+    const std::string_view value(q8);
+    if (value != "0" && value != "1")
+      throw std::invalid_argument("SPLASH_DSPARK_MARKOV_Q8 is 0 or 1");
+    layout.markovQ8_0 = value == "1";
+  }
   requireLayerTypes(requireArray(draft, @"layer_types", "draft config layer_types"), layout.layers,
                     [](uint32_t) { return @"sliding_attention"; }, "checkpoint", "draft config layer_types");
   return layout;
