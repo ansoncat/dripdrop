@@ -4923,7 +4923,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
                                   .expected = choice.expected,
                                   .cost = choice.milliseconds,
                                   .contextCost = impl_->stepCosts ? impl_->stepCosts->contextCost() : 0.0,
-                                  .floor = choice.floor});
+                                  .floor = choice.floor,
+                                  .curve = curves[0]});
   }
 #endif
   for (uint32_t lane = 0; lane < width; ++lane) {

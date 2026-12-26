@@ -1072,6 +1072,10 @@ int main(int argc, char **argv) {
                         title, choice.rows, choice.laneCap, choice.expected, choice.cost, choice.verified,
                         choice.retained, choice.wallMilliseconds, choice.gpuMilliseconds, choice.contextCost,
                         choice.floor);
+            std::printf("%s step chances:", title);
+            for (const float chance : choice.curve)
+              std::printf(" %.4f", chance);
+            std::printf("\n");
           }
         // The cycles in the order they ran, and their mean: a greedy prompt
         // runs the same cycle sequence every time, so two builds compare

@@ -141,6 +141,10 @@ public:
     // (CostLine::observe; none where no line did).
     double floor = 0.0;
     double sampleMilliseconds = 0.0;
+    // Its first lane's chances of the cycle's rows past its anchor, best
+    // first (Impl::laneCurve), whose leading rows - 1 the step weighed: the
+    // prediction its retained rows check, depth by depth.
+    std::vector<float> curve;
   };
   // The choices of the decode cycles the step costs sized since the last
   // take, which it clears.
