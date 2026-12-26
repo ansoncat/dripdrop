@@ -11,6 +11,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -129,9 +130,10 @@ class ConversionTest(unittest.TestCase):
             ({"quantization": QUANTIZATION | {"group_size": 32}}, "groups of 32"),
             ({"scale": 0xB8}, "negative or NaN scale"),
             ({"scale": 0x7F}, "negative or NaN scale"),
-            ({"outer": float("nan")}, "negative or NaN scale"),
-            ({"outer": float("inf")}, "negative or NaN scale"),
-            ({"outer": -0.75}, "negative or NaN scale"),
+            ({"outer": float("nan")}, "weight_scale_2 is not finite and positive"),
+            ({"outer": float("inf")}, "weight_scale_2 is not finite and positive"),
+            ({"outer": -0.75}, "weight_scale_2 is not finite and positive"),
+            ({"outer": 0.0}, "weight_scale_2 is not finite and positive"),
             ({"outer": 3e38}, "overflows BF16"),
             (
                 {"edit": lambda t: t | {"bias": ("F32", [2], bytes(8))}},
@@ -161,18 +163,57 @@ class ConversionTest(unittest.TestCase):
                 with self.assertRaisesRegex(models.ModelError, refusal):
                     self.convert(source, source.name + "-stage")
 
-    def test_overlapping_tensors_are_refused(self):
-        # Two names for the same bytes would write them twice.
+    def test_malformed_headers_are_refused(self):
+        a = '"a": {"dtype": "BF16", "shape": [4], "data_offsets": [0, 8]}'
+        for text, data, refusal in (
+            # Two names for the same bytes would write them twice.
+            ("{" + a + ", " + a.replace('"a"', '"b"') + "}", 8, "tensors overlap"),
+            ("{" + a + ", " + a + "}", 8, "invalid NVFP4 draft safetensors header"),
+            (a.join("{}").replace("[0, 8]", "[false, true]"), 8, "a is not one"),
+            (a.join("{}").replace('"BF16"', "[]"), 8, "a is not one"),
+            # 2**64 values in no bytes: offsets alone don't size a tensor.
+            (
+                a.join("{}").replace("[4]", "[4294967296, 4294967296]"),
+                0,
+                "a lies outside its data",
+            ),
+        ):
+            with self.subTest(text=text):
+                source = self.root / str(len(list(self.root.iterdir())))
+                release(source)
+                encoded = text.encode()
+                (source / "model.safetensors").write_bytes(
+                    struct.pack("<Q", len(encoded)) + encoded + bytes(data)
+                )
+                with self.assertRaisesRegex(models.ModelError, refusal):
+                    self.convert(source, source.name + "-stage")
+
+    def test_a_header_shorter_than_its_size_is_refused(self):
         source = self.root / "release"
         release(source)
-        weights = source / "model.safetensors"
-        table = {
-            name: {"dtype": "BF16", "shape": [4], "data_offsets": [0, 8]}
-            for name in ("a", "b")
-        }
-        encoded = json.dumps(table).encode()
-        weights.write_bytes(struct.pack("<Q", len(encoded)) + encoded + bytes(8))
-        with self.assertRaisesRegex(models.ModelError, "tensors overlap"):
+        (source / "model.safetensors").write_bytes(struct.pack("<Q", 100) + b"{}")
+        with self.assertRaisesRegex(models.ModelError, "invalid NVFP4 draft"):
+            self.convert(source)
+
+    def test_a_configuration_of_another_quantization_is_refused(self):
+        path = CONFIGS / "nemotron-3.5-lightning/dspark-draft-config.json"
+        config = json.loads(path.read_text())
+        with self.assertRaisesRegex(models.ModelError, "not a ModelOpt W4A16_NVFP4"):
+            nvfp4_draft.config_bytes(config)
+
+    def test_a_short_read_is_refused(self):
+        # The file shrank after its header was read.
+        source = self.root / "release"
+        release(source)
+        fromfile = np.fromfile
+        with (
+            mock.patch.object(
+                nvfp4_draft.np,
+                "fromfile",
+                side_effect=lambda *a, **k: fromfile(*a, **k)[:-1],
+            ),
+            self.assertRaisesRegex(models.ModelError, "changed while converting"),
+        ):
             self.convert(source)
 
     def test_a_tensor_outside_its_data_is_refused(self):
@@ -263,6 +304,37 @@ class DerivedDraftTest(unittest.TestCase):
             assembly.draft_key(
                 {assembly.NVFP4_FILES[1]: records[assembly.NVFP4_FILES[1]]}
             )
+
+    def test_a_start_reassembles_an_incomplete_record(self):
+        derived = self.derive()
+        draft = hub.Repository.local_directory(self.root / "release")
+        complete = {
+            "family": LIGHTNING.name,
+            "target_format": "gguf",
+            "metadata": None,
+            "sources": {"draft": draft.identity()},
+            # What 1.7.4's records add (upstream.OPTION_KEYS).
+            "quantizable_weights": [],
+            "reasoning": None,
+            "files": {name: self.records[path] for name, path in self.files.items()}
+            | {name: {"path": str(path)} for name, path in derived.items()},
+        }
+
+        def changes(installed):
+            with mock.patch.object(
+                upstream.assembly, "metadata_key", return_value=None
+            ):
+                return upstream._changes(installed, LIGHTNING, draft)
+
+        self.assertEqual(changes(complete), [])
+        for name in complete["files"]:
+            with self.subTest(lacking=name):
+                files = dict(complete["files"])
+                del files[name]
+                found = changes(complete | {"files": files})
+                self.assertNotEqual(found, [])
+                if name in assembly.NVFP4_FILES:
+                    self.assertIn("its draft record is incomplete", found[0])
 
 
 if __name__ == "__main__":

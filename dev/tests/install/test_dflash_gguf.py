@@ -332,8 +332,8 @@ class DerivedDraftTest(unittest.TestCase):
             "reasoning": None,
             "files": {
                 "draft/draft.gguf": record,
-                "draft/config.json": {"path": str(derived["draft/config.json"])},
-            },
+            }
+            | {name: {"path": str(path)} for name, path in derived.items()},
         }
         self.assertEqual(upstream._changes(installed, BOLT, draft), [])
         installed["files"]["draft/config.json"]["path"] = "/m/.metadata/old/config.json"

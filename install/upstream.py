@@ -1983,9 +1983,9 @@ def _changes(installed, family, draft):
     except models.ModelError as error:
         key = None
         changes.append(f"its draft record is incomplete: {error}")
-    if (
-        key
-        and f"/.metadata/{key}/" not in installed["files"]["draft/config.json"]["path"]
+    if key and any(
+        f"/.metadata/{key}/" not in installed["files"].get(name, {}).get("path", "")
+        for name in ("draft/config.json", "draft/model.safetensors")
     ):
         changes.append("the draft converter changed")
     if not OPTION_KEYS <= installed.keys():

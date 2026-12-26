@@ -64,8 +64,8 @@ def _whole(value):
 def _header(path):
     """The safetensors header of path: tensors of whole-number shapes and
     offsets, each of its dtype's size, lying in its data without overlapping
-    another, so that the converted checkpoint is at most four times the
-    size of the release's."""
+    another, so that the converted tensor data is at most four times the
+    release's."""
     invalid = "invalid NVFP4 draft safetensors header"
     with open(path, "rb") as file:
         prefix = file.read(8)
@@ -88,7 +88,8 @@ def _header(path):
         entry = entry if isinstance(entry, dict) else {}
         offsets, shape = entry.get("data_offsets"), entry.get("shape")
         if not (
-            entry.get("dtype") in WIDTHS
+            isinstance(entry.get("dtype"), str)
+            and entry["dtype"] in WIDTHS
             and isinstance(offsets, list)
             and len(offsets) == 2
             and all(map(_whole, offsets))
@@ -149,9 +150,14 @@ def write_checkpoint(config, weights, stage):
         if header[name]["dtype"] == "BF16":
             return read(name)
         rows, half = header[name]["shape"]
+        outer = read(name + "_scale_2", np.float32)[0]
+        if not np.isfinite(outer) or outer <= 0:
+            raise ModelError(
+                f"NVFP4 draft tensor {name}'s weight_scale_2 is not finite and positive"
+            )
         packed = read(name).reshape(rows, half)
         blocks = read(name + "_scale")
-        # ModelOpt's block scales are positive and finite: no sign bit, and
+        # ModelOpt's block scales are nonnegative and finite: no sign bit, and
         # never E4M3's NaN, which UE4M3 (ggml's table) reads as zero.
         if (blocks >= 0x7F).any():
             raise ModelError(f"NVFP4 draft tensor {name} has a negative or NaN scale")
@@ -161,10 +167,9 @@ def write_checkpoint(config, weights, stage):
         values = E2M1[nibbles.reshape(rows, -1, GROUP)] * UE4M3[blocks].reshape(
             rows, -1, 1
         )
-        outer = read(name + "_scale_2", np.float32)[0]
-        if not np.isfinite(outer) or outer <= 0:
-            raise ModelError(f"NVFP4 draft tensor {name} has a negative or NaN scale")
-        words = _to_bf16(values.reshape(rows, -1) * outer)
+        # An overflow is refused below, not warned of.
+        with np.errstate(over="ignore"):
+            words = _to_bf16(values.reshape(rows, -1) * outer)
         if ((words & 0x7F80) == 0x7F80).any():
             raise ModelError(f"NVFP4 draft tensor {name} overflows BF16")
         return words
