@@ -28,7 +28,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import assembly, dflash_gguf, families, gguf, hub, models
+from . import assembly, dflash_gguf, families, gguf, hub, models, nvfp4_draft
 
 # The tokenizer files an MLX target may supply, linked when present, from
 # its root or, where only it holds a tokenizer.json, from TOKENIZER_COMPAT.
@@ -1883,8 +1883,8 @@ def publish(
             )
             files = files | derived
             records |= _file_records(previous, derived.values())
-        # A DSpark draft's GGUF is the engine's own; only a LiLiCorr GGUF
-        # derives a checkpoint.
+        # A DSpark draft's GGUF is the engine's own; only a LiLiCorr GGUF,
+        # or an NVFP4 checkpoint, derives a checkpoint.
         derived = (
             {}
             if families.named(record["family"]).dspark
@@ -2205,7 +2205,9 @@ def dspark_files(repo, target, following=0):
 def draft_files(repo, target, following=0):
     """The DFlash2 draft in repo for target's family, downloaded, by assembly
     path: config.json, the safetensors weights and the mask embedding when
-    shipped (DRAFT_MASK_EMBEDDING), at the repository's root. The weights
+    shipped (DRAFT_MASK_EMBEDDING), at the repository's root, or a draft
+    released in NVFP4 or as a LiLiCorr GGUF, from which publish derives
+    the checkpoint (_nvfp4_draft, _gguf_draft). The weights
     download only once the engine accepts its configuration with the
     target's (check_model); following is the bytes of the downloads after
     them (Repository.download's reserve)."""
@@ -2224,6 +2226,9 @@ def draft_files(repo, target, following=0):
             f"{repo.name} does not contain a DFlash2 checkpoint for {family.name}"
             f" ({error})"
         ) from error
+    config = models.read_json(repo.file("config.json"))
+    if nvfp4_draft.is_nvfp4(config):
+        return _nvfp4_draft(repo, config, weights, target, following)
     _check_draft(repo, target, repo.file("config.json"))
     mask = {DRAFT_MASK_EMBEDDING} & set(repo.files)
     downloaded = repo.download({"config.json", *weights, *mask}, reserve=following)
@@ -2244,6 +2249,28 @@ def _check_draft(repo, target, config):
             f"{repo.name}'s draft configuration is incompatible with "
             f"{target.family.name}: {error}"
         ) from error
+
+
+def _nvfp4_draft(repo, config, weights, target, following=0):
+    """A draft released in ModelOpt NVFP4 (nvfp4_draft), one
+    model.safetensors: its configuration, converted, checked before the
+    download; publish derives its BF16 checkpoint (assembly.derived_draft)
+    from the release's files, linked under assembly.NVFP4_DRAFT."""
+    if set(weights) != {"model.safetensors"}:
+        raise models.ModelError(
+            f"{repo.name}'s NVFP4 draft is not one model.safetensors, which "
+            "Splash converts"
+        )
+    try:
+        converted = nvfp4_draft.config_bytes(config)
+    except models.ModelError as error:
+        raise models.ModelError(f"{repo.name}: {error}") from error
+    with tempfile.TemporaryDirectory(prefix="splash-draft-") as scratch:
+        path = Path(scratch) / "config.json"
+        path.write_bytes(converted)
+        _check_draft(repo, target, path)
+    downloaded = repo.download({"config.json", "model.safetensors"}, reserve=following)
+    return {assembly.NVFP4_DRAFT + name: path for name, path in downloaded.items()}
 
 
 def _gguf_draft(repo, name, target, following=0):

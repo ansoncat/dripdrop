@@ -110,19 +110,23 @@ Lightning's window is 262,144 tokens; Cascade-3's native 1,048,576 is served to
 1,010,000. Our prompts went up to about 33K tokens.
 
 Neither picks a draft automatically. Lightning's is NVIDIA's DSpark draft
-(`Qwen3DSparkModel`), which NVIDIA publishes only as NVFP4; the fork loads it
-in BF16 and doesn't convert NVFP4. A BF16 copy,
-`mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-DSpark-bf16`, loads with
-the commands below, but was made before NVIDIA corrected the draft's fused MLP
-scales (October 12): 7 of its 78 tensors, MLP gate and up projections, differ
-from a BF16 dequantization of NVIDIA's current file. We measured the current
-file, not this copy. The target verifies every drafted token, so the draft's
-weights change how many are accepted, not what the target can answer:
+(`Qwen3DSparkModel`), which NVIDIA publishes only as NVFP4
+(`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark`). The installer
+converts it to BF16 once, about a second, into the models folder
+(`.metadata/`), and loads that. The release's files stay linked under
+`draft/nvfp4/`, where the engine doesn't read them. Any ModelOpt NVFP4 draft
+in 16-value groups and a single `model.safetensors` converts the same way; the
+engine then checks the converted draft as it checks any other. An earlier BF16
+copy, `mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-DSpark-bf16`, also
+loads, but it predates NVIDIA's October 12 fix to the draft's fused MLP scales: 7 of its 78 tensors, MLP gate and up projections, differ from
+NVIDIA's current file. We measured the current file. The target verifies every
+drafted token, so the draft's weights change how many are accepted, not what
+the target can answer:
 
 ```bash
 hf download ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF \
   NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf --local-dir ~/models/lightning
-hf download mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-DSpark-bf16 \
+hf download nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark \
   --local-dir ~/models/lightning/dspark
 ./splash serve --model local/Lightning \
   --model-dir ~/models/lightning/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf \

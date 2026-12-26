@@ -36,7 +36,11 @@ The paths an assembly links, and what reads each:
                          a LiLiCorr GGUF, draft/<name>.gguf, which
                          the engine does not read, and the checkpoint
                          derived from it (models/.metadata/<key>,
-                         dflash_gguf.py)
+                         dflash_gguf.py); or, for a draft released in
+                         NVFP4, its config.json and model.safetensors
+                         under draft/nvfp4/, which the engine does not
+                         read, and the BF16 checkpoint derived from them
+                         (nvfp4_draft.py)
   draft/<name>.gguf      a DeepSeek-V4.1 target's DSpark draft
                          (ModelDescriptor.mm, DSpark.cpp)
   vision/<shard>         the MLX shards holding a vision tower's tensors
@@ -58,7 +62,7 @@ import tempfile
 from contextlib import suppress
 from pathlib import Path
 
-from . import dflash_gguf, families, gguf, hub, models
+from . import dflash_gguf, families, gguf, hub, models, nvfp4_draft
 
 GGUF_VISION = "vision/mmproj.gguf"
 LORA_FILES = ("adapter_config.json", "adapter_model.safetensors")
@@ -538,46 +542,68 @@ def is_held(assembly: Path) -> bool:
 
 
 DRAFT_FILES = ("config.json", "model.safetensors")
+NVFP4_DRAFT = "draft/nvfp4/"
+NVFP4_FILES = tuple(NVFP4_DRAFT + name for name in DRAFT_FILES)
 
 
 def _draft_input(files):
-    """The assembly path of the draft GGUF the draft checkpoint is derived
-    from, or None for a draft released as a checkpoint."""
+    """The assembly paths the draft checkpoint is derived from: the draft
+    GGUF, or an NVFP4 draft's NVFP4_FILES; None for a draft released as the
+    checkpoint."""
+    if NVFP4_FILES[0] in files:
+        return NVFP4_FILES
     names = [n for n in files if n.startswith("draft/") and n.endswith(".gguf")]
     if len(names) > 1:
         raise models.ModelError("a draft is one GGUF file")
-    return names[0] if names else None
+    return tuple(names) or None
+
+
+def _identity(record):
+    return {"bytes": record["bytes"], "digest": record["digest"]}
 
 
 def draft_key(file_records):
     """The .metadata entry this release derives the draft checkpoint into
-    from an assembly's draft GGUF, given each assembly path's file record;
-    None without one. The converter is part of the derivation."""
-    name = _draft_input(file_records)
-    if name is None:
+    from an assembly's draft GGUF or NVFP4 draft, given each assembly path's
+    file record; None without one. The converter is part of the derivation."""
+    names = _draft_input(file_records)
+    if names is None:
         return None
-    source = file_records[name]
-    identity = {
-        "draft": {"bytes": source["bytes"], "digest": source["digest"]},
-        "converter": models.sha256(Path(dflash_gguf.__file__)),
-    }
+    if names == NVFP4_FILES:
+        identity = {
+            "nvfp4_draft": [_identity(file_records[name]) for name in names],
+            "converter": [
+                models.sha256(Path(module.__file__))
+                for module in (nvfp4_draft, dflash_gguf)
+            ],
+        }
+    else:
+        identity = {
+            "draft": _identity(file_records[names[0]]),
+            "converter": models.sha256(Path(dflash_gguf.__file__)),
+        }
     return hashlib.sha256(models.json_bytes(identity)).hexdigest()
 
 
 def derived_draft(models_root: Path, files, records):
     """The files, by assembly path, of the draft checkpoint derived from the
-    draft GGUF among files (assembly path -> source file), if any: derived
-    once, and again when its entry is damaged. records maps each source file
-    to its record (file_record). Call it under the installation lock."""
-    name = _draft_input(files)
-    if name is None:
+    draft GGUF or NVFP4 draft among files (assembly path -> source file), if
+    any: derived once, and again when its entry is damaged. records maps
+    each source file to its record (file_record). Call it under the
+    installation lock."""
+    names = _draft_input(files)
+    if names is None:
         return {}
-    source, recorded = files[name], records[files[name]]
+    sources = [files[name] for name in names]
 
     def write(stage):
-        dflash_gguf.write_checkpoint(source, stage)
-        if file_record(source, recorded) != recorded:
-            raise models.ModelError("draft GGUF changed while converting it")
+        if names == NVFP4_FILES:
+            config, weights = sources
+            nvfp4_draft.write_checkpoint(models.read_json(config), weights, stage)
+        else:
+            dflash_gguf.write_checkpoint(sources[0], stage)
+        if any(file_record(path, records[path]) != records[path] for path in sources):
+            raise models.ModelError("the draft changed while converting it")
         hashes = {}
         for derived in DRAFT_FILES:
             with (stage / derived).open("rb+") as stream:
@@ -585,7 +611,11 @@ def derived_draft(models_root: Path, files, records):
             hashes[derived] = models.sha256(stage / derived)
         _write_durably(stage / "files.json", models.json_bytes(hashes))
 
-    entry = models_root / ".metadata" / draft_key({name: recorded})
+    entry = (
+        models_root
+        / ".metadata"
+        / draft_key({name: records[path] for name, path in zip(names, sources)})
+    )
     _reuse_or_write(entry, write, _check_draft)
     return {"draft/" + derived: entry / derived for derived in DRAFT_FILES}
 

@@ -35,6 +35,7 @@ INSTALL_FILES = (
     "cached.py",
     "gguf.py",
     "dflash_gguf.py",
+    "nvfp4_draft.py",
     "requirements.txt",
     "suggested-models.tsv",
 )
