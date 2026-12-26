@@ -132,8 +132,9 @@ struct DFlashDraftLayout final {
   // and MLP projections as fractional_q4. Its convolutions and selector
   // keep their BF16 sources.
   bool fractionalQ4 = false;
-  // The epsilon of its RMS norms, its target's
-  // (QwenTargetDimensions::rmsEpsilon): its layers' and its final norms',
+  // The epsilon of its RMS norms, its target's draft epsilon
+  // (QwenTargetDimensions::draftEpsilon) or, where its target lets it choose
+  // (draftChoosesEpsilon), its config's: its layers' and its final norms',
   // which its weights carry to their kernels (ops::NormWeights::epsilon), and
   // its attention's q and k norms', which its attention's shape carries
   // (attentionShape).
@@ -194,7 +195,7 @@ struct DraftAttentionHeads final {
 // (a positive multiple of 64), rotary base `rotaryTheta` (positive), reading
 // the target's layers `targetLayers` (ascending, 1 to
 // ExecutionLimits::maximumDraftTargetLayers), with attention `heads` (a pair
-// the kernels are built for) and norms of `rmsEpsilon`, its target's; its
+// the kernels are built for) and norms of `rmsEpsilon` (1e-6 or 1e-5); its
 // selector is the kernels'.
 [[nodiscard]] DFlashDraftLayout draftLayout(uint32_t hiddenSize, uint32_t vocabularySize, uint32_t layers,
                                             uint32_t intermediateSize, float rotaryTheta,

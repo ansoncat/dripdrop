@@ -1412,10 +1412,18 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
                "silu", "checkpoint", "draft config hidden_act");
   NSDictionary *rope =
       requireObject(draft, @"rope_parameters", "draft config rope_parameters");
-  // Its rotation's type, default where it states none.
-  if (stated(rope, @"rope_type"))
-    requireEqual(requireString(rope, @"rope_type", "draft config rope_parameters rope_type"), "default",
-                 "checkpoint", "draft config rope_parameters rope_type");
+  // Its rotation's type, default: in rope_parameters and in a rope_scaling
+  // beside it, under rope_type or the older type that Transformers also
+  // reads, where either states one; default where neither does.
+  for (NSString *object : {@"rope_parameters", @"rope_scaling"}) {
+    if (!stated(draft, object)) continue;
+    NSDictionary *scaling = requireObject(draft, object, std::string("draft config ") + object.UTF8String);
+    for (NSString *key : {@"rope_type", @"type"})
+      if (stated(scaling, key)) {
+        const std::string label = std::string("draft config ") + object.UTF8String + " " + key.UTF8String;
+        requireEqual(requireString(scaling, key, label), "default", "checkpoint", label);
+      }
+  }
   // Its rotary dimensions, every one of a head's (partial_rotary_factor 1, as
   // a config may state it beside rope_parameters too), without FoPE.
   for (NSDictionary *object : {draft, rope})
@@ -1535,8 +1543,8 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
     layout.selector = DraftSelectorKind::LiLiCorr;
   }
   // Every layer slides (layer_types), as the draft kernels attend each
-  // layer's window (sliding_window) alone: a full layer read as sliding
-  // drafts from keys it was not trained on, and decodes slower, so only a
+  // layer's window (sliding_window) alone: a full layer read as sliding loses
+  // the keys older than the window, which may cost acceptance, so only a
   // target that narrows its drafts' windows (draftNarrowsWindows) takes one.
   // A LiLiCorr draft's config names no layer_types: its layers slide by
   // sliding_window.

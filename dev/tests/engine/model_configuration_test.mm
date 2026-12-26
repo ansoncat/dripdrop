@@ -342,6 +342,14 @@ void testFamilies(const std::filesystem::path &fixtures) {
           "a Qwen4 draft of another epsilon than its target's was accepted");
   refuses(qwen4.with(&SourceModel::draft, R"("sliding_attention")", R"("full_attention")"), "layer_types",
           "a Qwen4 draft with a full-attention layer was accepted");
+  // A rotation other than the default, under either key, in either object,
+  // is refused; latencylabs' states none (above).
+  // (The fixture's first rope_type is its rope_scaling's.)
+  refuses(qwen4.with(&SourceModel::draft, R"("rope_type": "default")", R"("rope_type": "linear")"),
+          "rope_scaling rope_type", "a Qwen4 draft of a linear rope_scaling was accepted");
+  refuses(qwen4.with(&SourceModel::draft, R"("rope_parameters": {)",
+                     R"("rope_parameters": {"type": "linear", "factor": 2.0, )"),
+          "rope_parameters type", "a Qwen4 draft of a linear rotation under the older key was accepted");
   // Without a draft, Lightning and Cascade-3 hold no mask token and decode a
   // token a cycle.
   for (const std::string_view family : {"nemotron-3.5-lightning", "nemotron-labs-cascade-3"}) {
