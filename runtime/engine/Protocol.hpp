@@ -145,9 +145,11 @@ validateLimits(const ProtocolLimits &limits);
 //  122 callOpening: u32 tag, 4 u32 mark
 // then the prompt tokens, the 52-byte image spans (u32 offset, tokens, grid
 // height and width in patches, content height and width in pixels, u64 digest
-// low and high halves), the score tokens, the thinking end tokens, the
-// thinking start tokens and, with kSpanFramesFlag, a u32 frame count for each
-// image span, which holds one frame without it.
+// low and high halves, u32 frames, tubelets and text tokens: the fork's, in
+// place of upstream's trailing frame counts), each pruned video's text cuts (a
+// u32 per tubelet, in span order), the score tokens, the thinking end tokens
+// and the thinking start tokens. Wire 22 is the fork's: server and engine
+// update together.
 inline constexpr uint64_t kRequestFixedBytes = 142;
 inline constexpr uint32_t kNoThinkingBudget = 0xFFFFFFFFU;
 // An end holds at least one token. Only a model that opens its thinking itself has a start.

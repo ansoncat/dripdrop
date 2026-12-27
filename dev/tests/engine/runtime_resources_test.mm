@@ -256,17 +256,11 @@ void testAToolsStoreIsItsSize(const RuntimeResourcesConfig &config) {
           "a tool's store of --expert-memory " + std::to_string(size) + " bytes has a floor of " +
               std::to_string(store.floorBytes) + " bytes and holds " + std::to_string(store.liveBytes) +
               " of its " + std::to_string(store.capBytes));
-  const uint64_t unheld = loaded.unheldVisionBytes();
-  require(store.loanBytes && loaded.expertStore()->returnLoan(test::admitAll) &&
-              loaded.unheldVisionBytes() == unheld + store.loanBytes,
-          "a tool's store lent the vision tower's memory to no expert, or did not give it back");
+  // The fork lends the store none of the vision tower (ModelFactory's visionImages), which a tool's first image loads.
+  require(!store.loanBytes && !loaded.unheldVisionBytes() && !loaded.images->deferredBytes(),
+          "a tool's store was lent the fork's vision tower");
   loaded.expertStore()->release();
-  require(loaded.unheldVisionBytes() == unheld, "a released store's loan is charged beside the floor that takes it back");
   require(loaded.expertStore()->restore(test::admitAll), "a tool's store did not come back");
-  const uint64_t held = backend.memoryStats().allocatedBytes;
-  tools::loadVision(loaded);
-  require(backend.memoryStats().allocatedBytes == held + unheld && !loaded.images->deferredBytes(),
-          "a tool loaded the vision tower beside the memory its expert store held for it");
 }
 
 // A tool that plans its streamed parts holds what splash serve does without an SSD cache. Returns the start.
@@ -1466,11 +1460,20 @@ void testADraftlessModelDecodes(const char *metallibPath) {
               "a draftless prompt failed or ended it");
     }
     std::array<uint64_t, 2> positions{tokens, tokens};
-    while (positions[0] < tokens + 32) {
-      std::array<ModelBatchItem, 2> items;
+    // A sampled lane can draw a stop token, which ends it: later cycles leave it out.
+    std::array<bool, 2> finished{};
+    while (positions[0] < tokens + 32 && !finished[0]) {
+      std::vector<uint32_t> active;
       for (uint32_t lane = 0; lane < 2; ++lane)
-        items[lane] = {.requestId = ids[lane], .logicalPosition = positions[lane], .pageTable = pages[lane],
-                       .pageTableRevision = 1};
+        if (!finished[lane]) active.push_back(lane);
+      std::vector<ModelBatchItem> items(active.size());
+      BatchPlan plan{.kind = WorkKind::Decode};
+      for (size_t row = 0; row < active.size(); ++row) {
+        const uint32_t lane = active[row];
+        items[row] = {.requestId = ids[lane], .logicalPosition = positions[lane], .pageTable = pages[lane],
+                      .pageTableRevision = 1};
+        plan.items.push_back({ids[lane], 0});
+      }
       // The first lane's reply captures its state at the page boundary
       // after its prompt, once its cycle may reach it.
       const uint32_t boundary = (tokens / kv::kPageTokens + 1) * kv::kPageTokens;
@@ -1482,16 +1485,18 @@ void testADraftlessModelDecodes(const char *metallibPath) {
         require(reservation != nullptr, "the draftless reply's state was refused");
         items[0].stateCaptures.push_back({boundary, reservation});
       }
-      auto decoded = executor.decode({.kind = WorkKind::Decode, .items = {{ids[0], 0}, {ids[1], 0}}}, items);
-      require(decoded.size() == 2, "a draftless cycle lost a lane");
-      for (uint32_t lane = 0; lane < 2; ++lane) {
-        require(decoded[lane].failure.empty() && !decoded[lane].outputTokens.empty(),
-                "a draftless cycle failed or decoded nothing: " + decoded[lane].failure);
-        positions[lane] += decoded[lane].outputTokens.size() - decoded[lane].outputTokensWithoutKv;
-        outputs += static_cast<uint32_t>(decoded[lane].outputTokens.size());
+      auto decoded = executor.decode(plan, items);
+      require(decoded.size() == active.size(), "a draftless cycle lost a lane");
+      for (size_t row = 0; row < active.size(); ++row) {
+        const uint32_t lane = active[row];
+        require(decoded[row].failure.empty() && !decoded[row].outputTokens.empty(),
+                "a draftless cycle failed or decoded nothing: " + decoded[row].failure);
+        positions[lane] += decoded[row].outputTokens.size() - decoded[row].outputTokensWithoutKv;
+        outputs += static_cast<uint32_t>(decoded[row].outputTokens.size());
+        finished[lane] = decoded[row].finished;
       }
       captured = captured || !decoded[0].capturedStates.empty();
-      ++cycles;
+      cycles += active.size() == 2;
     }
     for (const uint64_t id : ids) executor.end(id);
   });
@@ -2636,29 +2641,25 @@ void testStreamedRuntimeBoundary(RuntimeResourcesConfig moe) {
   require(released && released == state.releaseUnitBytes && freed >= released && freed - released < 16384 &&
               experts.state().currentBytes == state.currentBytes - released,
           "a unit the store gave back did not leave the backend's allocations");
-  // Even at critical pressure the first image gets the tower into the memory charged for it all along, after one whose
-  // start a tower written since the load failed; then the encoder refuses this small one.
+  // The fork lends the experts none of the tower (ModelFactory's visionImages): the first image restores it on demand,
+  // inside its start's admission. The fixture's tower is no Qwen3.5 one, so the encoder's layout check refuses the
+  // image before that restore (upstream's test of a tower written since the load, VisionUnreadable, cannot reach it
+  // here); the refusal leaves the tower released and charges nothing.
   MemoryGovernor &governor = resources->memoryGovernor();
   const model::RuntimeContext context = resources->modelContext();
-  const uint64_t waiting = context.model.images->deferredBytes(), charged = governor.snapshot().chargedBytes;
+  require(context.model.visionImages && context.model.visionImages->released() &&
+              !context.model.images->deferredBytes(),
+          "the fork's tower was lent, or loaded before its first image");
+  const uint64_t charged = governor.snapshot().chargedBytes;
   const std::vector<uint32_t> prompt(8, 7);
   const std::array<ImageSpan, 1> images{{{0, 1, 2, 2, 139, 431}}};
   const std::vector<uint8_t> pixels(images[0].pixelBytes(context.model.descriptor.vision.patchSize));
-  governor.setPressure(MemoryPressure::Critical);
   const ModelRequest request{.id = 912, .prompt = prompt, .images = images, .imagePixels = pixels, .maxNewTokens = 1};
-  const std::filesystem::path tower = moe.modelRoot / "vision" / "model.safetensors";
-  const auto written = std::filesystem::last_write_time(tower);
-  std::filesystem::last_write_time(tower, written + std::chrono::seconds(1));
-  require(runtime->begin(request).failure == StateFailure::VisionUnreadable && waiting &&
-              context.model.images->deferredBytes() == waiting && governor.snapshot().chargedBytes == charged,
-          "a tower written since the load did not fail its image's start alone, or changed the charge");
-  std::filesystem::last_write_time(tower, written);
   const test::ClaimScope start(governor, ClaimClass::Start);
   rejects([&] { static_cast<void>(runtime->begin(request)); }, "vision kernels are specialized",
           "the encoder took the test's tower");
-  require(!context.model.images->deferredBytes() && governor.snapshot().chargedBytes == charged &&
-              !governor.allocationAdmission()(1, [] {}),
-          "the first image did not find the tower's memory, or its load changed the charge or paid for more");
+  require(context.model.visionImages->released() && governor.snapshot().chargedBytes == charged,
+          "a refused image kept the fork's tower or a charge");
 }
 
 // A budget where the scratch would run a request fewer starts without it. A relaunch decides as the first start did.
