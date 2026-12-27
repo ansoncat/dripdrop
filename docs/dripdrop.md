@@ -174,6 +174,25 @@ Answers were capped at 512 tokens with thinking on and 256 with it off; ranges
 are two sessions. Cascade-3's drafts on Lightning, and Lightning's on Cascade-3, gain
 little or lose: draft each with its own.
 
+Two more changes speed both models up on the same machine (Q8_0 weights, BF16
+activations, int8 KV, greedy):
+
+- On M5 and M6 GPUs, prefill chunks of more than 64 rows run the experts' up
+  projection, and with it their ReLU², on the matrix tile that the down
+  projection already used. Lightning's and Cascade-3's prompt logits are
+  bit-identical to before, over prefixes up to 32K tokens; a 32K-token prefill
+  took 3–6% less time. Models with any expert in a grid lookup format (IQ2_XXS,
+  IQ3_XXS and the like), Bolt and Super among them, keep the earlier passes,
+  whose sums are added in a different order, and answer word for word as
+  before. `SPLASH_MOE_RELU2_MATRIX=0` in the server's environment keeps the
+  earlier passes for every model.
+- `SPLASH_DSPARK_MARKOV_Q8=1` (opt-in) loads Lightning's DSpark draft's Markov
+  projection as Q8_0 instead of BF16, about half the bytes a draft cycle reads.
+  Lightning decoded 2.1–2.8% faster per token with a fixed 8-row
+  verification on five prompts, with the same text and the same accepted
+  tokens. The target still verifies every drafted token. It needs a draft
+  whose `markov_rank` is a multiple of 32, as NVIDIA's is.
+
 ## DeepSeek-V4.1-Flash
 
 DeepSeek-V4.1-Flash and its DSpark block drafter come from
