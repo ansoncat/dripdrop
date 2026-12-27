@@ -160,6 +160,10 @@ inline void loadVision(const model::LoadedModel &model,
                        const metal::AllocationAdmission &admit = metal::admittedWithin) {
   if (model.images->deferredBytes() && !(model.expertStore()->returnLoan(admit) && model.images->loadDeferred(admit)))
     throw std::runtime_error("the vision tower did not load");
+  // The fork's tower, in images of its own that an image restores on demand (ModelFactory's visionImages).
+  if (const auto &tower = model.visionImages; tower && tower->released() &&
+      !admit(model.vision.imageBytes, [&] { tower->restoreAllSync(); }))
+    throw std::runtime_error("the vision tower did not load");
 }
 
 // The stores of the parts of the model in `root` that `settings` leaves to

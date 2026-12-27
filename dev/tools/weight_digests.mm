@@ -56,7 +56,10 @@ int main(int argc, char **argv) {
       const model::ModelDescriptor descriptor = model::inspectModelRoot(root);
       const model::LoadedModel loaded = tools::loadModel(backend, root, descriptor, options);
       tools::loadVision(loaded);
-      const auto images = loaded.images->contents();
+      auto images = loaded.images->contents();
+      // The fork's vision tower is in images of its own (tools::loadVision restored them).
+      if (loaded.visionImages)
+        for (auto &image : loaded.visionImages->contents()) images.push_back(image);
       for (const auto &image : images)
         if (image.bytes.empty()) throw std::runtime_error(std::string(image.component) + " holds no bytes");
       std::vector<std::string> digests(images.size());
