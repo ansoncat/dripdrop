@@ -809,12 +809,15 @@ std::vector<BlockMoeWeights> moeBlocks(const MoeShape &shape, const MoeFormatSet
 
 // The router format of the target's MoE blocks, and `shape` with what their
 // experts' formats decide, as its loaded weights give them
-// (QwenTargetGeometry::finish).
+// (QwenTargetGeometry::finish, and Nemotron-H's markGridLookupExperts).
 uint32_t takeFormats(MoeShape &shape, const std::vector<BlockMoeWeights> &blocks) {
   std::vector<const BlockMoeWeights *> pointers;
   for (const BlockMoeWeights &block : blocks) pointers.push_back(&block);
   shape.int8Experts = moeInt8Experts(shape, pointers);
   shape.gridLookupExperts = moeGridLookupExperts(pointers);
+  shape.anyGridLookupExperts = std::ranges::any_of(blocks, [](const BlockMoeWeights &block) {
+    return gridLookup(block.up.routed.formatId) || gridLookup(block.down.routed.formatId);
+  });
   return moeRouterFormat(pointers);
 }
 
@@ -910,32 +913,43 @@ void chainedMoeSteps() {
 // (MoeConfig::matrixTile), which it reads in place, a prefill chunk on a decode
 // step's plan of its rows. Not on Apple9, nor in a target of oQh experts, whose
 // passes rotate each expert's rows (of the one routing such experts have, a
-// softmax router with one shared slice: ops/MoE.cpp, validate). Nor in the
-// fork's blocks the matrix tile does not compile (chainedMoeSteps).
+// softmax router with one shared slice: ops/MoE.cpp, validate), nor in
+// DeepSeek-V4.1's clamped SwiGLU blocks. Nemotron-H's ungated ReLU² blocks run
+// it on a prefill chunk of more than a decode tile's rows alone, and not where
+// any block's experts are grid lookups (MoeShape::anyGridLookupExperts).
 void matrixMoeSteps() {
   for (const auto [family, cores] : kDevices) {
     const ExecutionPlans plans(device(family, cores), Int8Activations::On);
     model::forEachFamily([&](const auto &f) {
       if (f.ffnKind != model::QwenFfnKind::SparseMoe) return;
-      for (const bool oqh : {false, true}) {
-        MoeShape shape = f.moeBlockShape();
-        if (oqh && (shape.router != MoeRouter::Softmax || shape.sharedSlices != 1)) continue;
-        shape.trellisExperts = oqh;
-        const bool matrix = family >= 10 && !oqh && shape.activation == MoeActivation::SwiGlu &&
-                            shape.swigluLimit == 0.0f;
-        for (uint32_t rows = 1; rows <= SPLASH_PREFILL_TOKEN_BUDGET; rows += rows < 128 ? 1 : 64) {
-          const MoePlan decode = plans.moe(shape, QuantizedSegment::kFloat32, rows, StepKind::Decode),
-                        prefill = plans.moe(shape, QuantizedSegment::kFloat32, rows, StepKind::Prefill);
-          for (const MoePlan &plan : {decode, prefill})
-            test::require(plan.configuration().matrixTile == matrix && plan.readsInPlace() == (matrix || plan.narrow()),
+      for (const bool oqh : {false, true})
+        for (const bool grid : {false, true}) {
+          MoeShape shape = f.moeBlockShape();
+          if (oqh && (shape.router != MoeRouter::Softmax || shape.sharedSlices != 1)) continue;
+          shape.trellisExperts = oqh;
+          shape.anyGridLookupExperts = grid;
+          const bool swiglu = shape.activation == MoeActivation::SwiGlu && shape.swigluLimit == 0.0f,
+                     relu2 = shape.activation == MoeActivation::ReluSquared && !grid;
+          for (uint32_t rows = 1; rows <= SPLASH_PREFILL_TOKEN_BUDGET; rows += rows < 128 ? 1 : 64) {
+            const MoePlan decode = plans.moe(shape, QuantizedSegment::kFloat32, rows, StepKind::Decode),
+                          prefill = plans.moe(shape, QuantizedSegment::kFloat32, rows, StepKind::Prefill);
+            for (const StepKind step : {StepKind::Decode, StepKind::Prefill}) {
+              const MoePlan &plan = step == StepKind::Decode ? decode : prefill;
+              const bool matrix = family >= 10 && !oqh &&
+                                  (swiglu || (relu2 && step == StepKind::Prefill && rows > kMaximumDecodeTileRows));
+              test::require(plan.configuration().matrixTile == matrix &&
+                                plan.readsInPlace() == (matrix || plan.narrow()),
+                            std::to_string(family) + "," + std::to_string(cores) + " " + std::string(f.family) +
+                                (oqh ? " of oQh experts" : "") + (grid ? " of grid lookups" : "") + ": a " +
+                                (step == StepKind::Decode ? "decode step" : "prefill chunk") + " of " +
+                                std::to_string(rows) + " rows " +
+                                (plan.configuration().matrixTile ? "runs" : "misses") + " the matrix tile");
+            }
+            test::require(!(family >= 10 && !oqh && swiglu) || decode.configuration() == prefill.configuration(),
                           std::to_string(family) + "," + std::to_string(cores) + " " + std::string(f.family) +
-                              (oqh ? " of oQh experts" : "") + ": a step of " + std::to_string(rows) + " rows " +
-                              (plan.configuration().matrixTile ? "runs" : "misses") + " the matrix tile");
-          test::require(!matrix || decode.configuration() == prefill.configuration(),
-                        std::to_string(family) + "," + std::to_string(cores) + " " + std::string(f.family) +
-                            ": a prefill chunk of " + std::to_string(rows) + " rows leaves a decode step's plan");
+                              ": a prefill chunk of " + std::to_string(rows) + " rows leaves a decode step's plan");
+          }
         }
-      }
     });
   }
 }
