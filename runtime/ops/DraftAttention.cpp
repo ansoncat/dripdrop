@@ -225,6 +225,9 @@ void DraftAttention::addDecode(metal::CommandGraph &graph, DraftDecodeAttentionB
     // of four over any KV heads (LiLiCorr's 8, Lightning DSpark's 2).
     if (shape.queryHeads != SPLASH_DRAFT_QUERY_HEADS)
       throw std::invalid_argument("draft attention sinks need 32 query heads");
+    // Compiled for 8-row blocks alone: 1.9.2's 16-row split writes 16 groups, which it would read as 8.
+    if (shape.rows != SPLASH_DRAFT_QUERY_ROWS)
+      throw std::invalid_argument("draft attention sinks need 8-row blocks");
     requireBytes(buffers.sinks, uint64_t{shape.queryHeads} * sizeof(uint16_t), "draft attention sinks");
     graph.add("draft_attention_bf16_reduce_sinks", {buffers.groupedQueries, buffers.sinks, lengths},
               {groups, lanes, 1});

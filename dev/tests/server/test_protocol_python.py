@@ -796,19 +796,10 @@ class ProtocolPythonTests(unittest.TestCase):
         )
         self.assertEqual(message, request)
 
-    def test_a_span_s_pixels_fit_one_frame(self):
-        # The engine's LimitExceeded (validateRequest): 45 tubelets of a
-        # 64 x 64 grid pass the frame limit.
-        video = p.ImageSpan(1, 4 + 32 * 32, 64, 64, 3, 4, 2, 45, 4, cuts=(0,) * 45)
-        self.assertGreater(video.pixel_bytes, p.MAX_SPAN_PIXEL_BYTES)
-        request = replace(
-            example_request(), prompt_tokens=(7,) * 1030, image_spans=(video,)
-        )
-        self.assert_protocol_error(
-            p.FailureClass.REQUEST_ERROR,
-            p.IssueCode.LIMIT_EXCEEDED,
-            lambda: p.serialize_message(request),
-        )
+    # A pruned video's pixels past one frame: the frontend answers 400
+    # (_expand_videos) and the engine refuses it (protocol_test's
+    # testPrunedVideoCuts). The serializer writes only its description, so it
+    # has nothing to refuse (1.9.2 left the request checks to the engine).
 
     def test_a_request_s_fingerprint_names_its_images(self):
         # An engine failure counts a request and its re-run against one

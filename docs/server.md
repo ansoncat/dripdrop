@@ -1047,6 +1047,10 @@ off` loads every expert, as a SIZE that holds them all does.
   room beside the tower, which is then read from its file, and so does the first
   one after the weights were released while idle. That image takes 0.08 to
   0.45 s longer, and replies being written pause for about as long.
+  DripDrop does not lend it: the fork loads the vision tower on demand into
+  images of its own and frees them after the request, so the experts borrow
+  none of its memory (`vision_weights_bytes` stays 0) and the first image waits
+  for the tower's load instead.
 - The store's live chunks and staging are released while idle with the
   weights and restored with them: its floor and staging, as the request
   waiting needs them; its elastic chunks come back afterwards as above, a

@@ -257,7 +257,7 @@ StreamedMemoryResult planParts(const StreamedMemoryInputs &in, const Part &exper
   }
   uint64_t left = static_cast<uint64_t>(std::max<int64_t>(rest - allowance(expertsStream), 0));
   const uint64_t rows = std::min(left, static_cast<uint64_t>(tableShare));
-  // The fork: a table that streams anyway (Nemotron-H's) takes its rows even where they would hold it all.
+  // The fork: a table that streams anyway (DeepSeek-V4.1's Engram, streamsOnly) takes its rows even where they would hold it all.
   const bool rowsStream = table.automatic && (table.charged + rows < table.all || table.streams);
   plan.tableBytes = rowsStream ? table.charged + rows : table.streams ? table.charged : 0;
   left -= rows;

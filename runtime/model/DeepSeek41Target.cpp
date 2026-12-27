@@ -967,8 +967,13 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addDecode(metal::CommandGraph 
                                     std::span(committed).first(lanes), stride, layout.hiddenSize / 2, false);
   // The head computes each row as the plan of the lanes' rows does, as the
   // layers did, whatever rows the packed layout holds.
-  operators_.decodeLinear().addProjection(graph, d.finalHidden, weights_.logitsProjection, d.logits, step.rows,
-                                          linear, rows);
+  // A split head (readHead) ranks the rows its sampling reads, as QwenTarget::addHead does.
+  if (d.ranks.most)
+    operators_.decodeLinear().addRankedHead(graph, {.input = d.finalHidden, .output = d.logits, .scratch = linear},
+                                            weights_.logitsProjection, step.rows, d.ranks);
+  if (!d.ranks.most || graph.preparesAlternates())
+    operators_.decodeLinear().addProjection(graph, d.finalHidden, weights_.logitsProjection, d.logits, step.rows,
+                                            linear, rows);
   return {d.finalHidden};
 }
 

@@ -36,8 +36,8 @@ struct DSparkStepBuffers final {
 // (DSparkStepBuffers'), each lane's host chain's tokens and rates
 // (ops::DraftSelectorBuffers' chainTokens and chainRates), and the selector's
 // tree buffers they
-// fill (ops::DraftSelectorBuffers' tree tokens, trees, scores, sizes, draws
-// and caps).
+// fill (ops::DraftSelectorBuffers' tree tokens, trees, scores, sizes and
+// caps; 1.9.2 dropped the draws).
 struct DSparkTreeBuffers final {
   metal::MetalBuffer proposedTokens;
   metal::MetalBuffer confidence;

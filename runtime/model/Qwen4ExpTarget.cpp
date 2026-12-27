@@ -148,8 +148,10 @@ Qwen4ExpTarget::Qwen4ExpTarget(const Qwen4ExpWeights &weights, const QwenTargetG
 void Qwen4ExpTarget::addProjection(metal::CommandGraph &graph, const metal::MetalBuffer &streams, uint32_t index,
                                    std::span<const std::pair<uint32_t, uint32_t>> spans) const {
   if (!projects(index)) return;
+  // Rows of the streams' element, bf16 or f32 (QwenTargetGeometry::hyperStreamElement).
+  const uint64_t rowBytes = geometry_.streamRowBytes();
   for (const auto [begin, rows] : spans)
-    ops::HyperConnection::addProject(graph, rowsOf<float>(streams, begin, rows, geometry_.streamWidth()),
+    ops::HyperConnection::addProject(graph, backend_.view(streams, begin * rowBytes, rows * rowBytes),
                                      projections_[index], hyperShape(geometry_), rows);
 }
 

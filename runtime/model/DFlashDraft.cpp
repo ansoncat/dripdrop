@@ -708,7 +708,6 @@ DFlashDraftWeights loadDFlashDraftWeights(metal::MetalBackend &backend,
       result.markovProjection = ops::QuantizedSegment::rows(format, layout.vocabularySize, layout.markovRank,
                                                             file.section(projectionBytes, "markov-projection"));
     }
-    file.finish();
     result.files.push_back(file.finish());
   }
 

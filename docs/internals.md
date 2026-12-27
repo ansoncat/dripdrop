@@ -3986,7 +3986,10 @@ image reads the file again. The store starts at its floor, whatever the host
 holds; before the engine is ready the ledger grows it into the room the host
 leaves by the host's rule for growth (`MemoryGovernor::growToTargets`), its cap
 the limit's, and the chunks above what it grew stay in the plan, so the context
-does not move.
+does not move. DripDrop
+lends none of it: the fork loads the tower on demand into images of its own
+(`LoadedModel::visionImages`), so `loadTarget` passes no loan and the tower's
+deferred bytes stay 0.
 
 Regrowth waits for a quiet period because a chunk regrown sooner would go back
 to the next claim, and each cycle costs its refill and compaction; on 35B such

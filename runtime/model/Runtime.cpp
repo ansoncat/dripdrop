@@ -1216,9 +1216,19 @@ struct Runtime::Impl {
             : 0;
     std::shared_ptr<ops::ImageEncoder> encoder;
     const uint8_t *pixels = request.imagePixels.data();
+    // A tower that cannot be read fails its request alone (VisionUnreadable), as upstream's loadVision does.
+    bool visionUnreadable = false;
     const auto allocate = [&] {
       if (visionWeightBytes) {
-        model.visionImages->restoreAllSync();
+        try {
+          model.visionImages->restoreAllSync();
+        } catch (const metal::MetalBackendError &) {
+          throw;
+        } catch (const std::runtime_error &error) {
+          logLine("Vision tower not loaded, its request fails: ", error.what());
+          visionUnreadable = true;
+          throw;
+        }
       }
       if (encoderBytes) {
         encoder = ops::ImageEncoder::make(backend, model.vision.tensors, encodePatches);
@@ -1243,8 +1253,14 @@ struct Runtime::Impl {
         pixels += span.carriedPixelBytes(model.descriptor.vision.patchSize);
       }
     };
-    StateAdmission admission = laneAdmission(
-        stateLane, states.tryActivateLane(stateLane, request.id, visionWeightBytes + encoderBytes + bytes, allocate));
+    StateAdmission admission;
+    try {
+      admission = laneAdmission(
+          stateLane, states.tryActivateLane(stateLane, request.id, visionWeightBytes + encoderBytes + bytes, allocate));
+    } catch (const std::runtime_error &) {
+      if (!visionUnreadable) throw;
+      return {{}, StateFailure::VisionUnreadable};
+    }
     if (!admission.granted()) {
       admission.held = std::make_shared<const Matched>(
           Matched{std::move(shared), encodePatches && !encoderBytes ? vision : nullptr});

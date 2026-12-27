@@ -232,7 +232,7 @@ struct MoeInt8ExpertParams {
 };
 
 static_assert(sizeof(MoeInt8ExpertParams) == 40,
-              "MoE int8 expert parameters are 36 bytes on both sides");
+              "MoE int8 expert parameters are 40 bytes on both sides");
 
 // Gate is a chunk's projection 0, up its projection 1. With input_rows, grouped row g is read in
 // place from row grouped_routes[g] / routes_per_row; 0 reads the gathered rows.

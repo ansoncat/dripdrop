@@ -232,7 +232,7 @@ metal::MetalBuffer NemotronHTarget::addPrefillEnd(PrefillStep &step) const {
   const metal::MetalBuffer hidden = step.buffers.hidden[geometry_.layers & 1];
   if (const QwenTargetDecodeBuffers *d = step.decode)
     addNormalizedHead(step.graph, linear(step), weights_.finalNorm, hidden, d->finalHidden, d->logits, step.rows,
-                      step.buffers.linearScratch);
+                      step.buffers.linearScratch, d->ranks);
   return hidden;
 }
 

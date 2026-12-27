@@ -16,7 +16,9 @@
 // server/protocol.py does the reverse; both must agree on every byte.
 namespace splash::protocol {
 
-inline constexpr uint16_t kProtocolVersion = 21;
+// The fork's: upstream 1.9.2's 21 and one. Its request carries pruned video cuts and wider image spans, so neither
+// upstream's 21 nor 1.9.1-dripdrop's 21 reads it (server/protocol.py PROTOCOL_VERSION).
+inline constexpr uint16_t kProtocolVersion = 22;
 // A frame is its header, the magic "SPLH", the u16 protocol version, the
 // u16 FrameType and the u64 payload length, then the payload.
 inline constexpr size_t kFrameHeaderBytes = 16;
@@ -140,6 +142,7 @@ validateLimits(const ProtocolLimits &limits);
 //      without a budget
 //  114 u32 headTokens
 //  118 u32 thinking start token count, zero without a self-opening budget
+//  122 callOpening: u32 tag, 4 u32 mark
 // then the prompt tokens, the 52-byte image spans (u32 offset, tokens, grid
 // height and width in patches, content height and width in pixels, u64 digest
 // low and high halves), the score tokens, the thinking end tokens, the

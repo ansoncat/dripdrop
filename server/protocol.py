@@ -13,7 +13,9 @@ from enum import IntEnum, IntFlag
 from pathlib import Path
 from typing import TypeAlias
 
-PROTOCOL_VERSION = 21
+# The fork's: upstream 1.9.2's 21 and one, as its request carries pruned video
+# cuts and wider image spans (runtime/engine/Protocol.hpp kProtocolVersion).
+PROTOCOL_VERSION = 22
 # Magic, protocol version, frame type and payload length.
 FRAME_HEADER_BYTES = 16
 STATUS_SCHEMA_VERSION = 9
