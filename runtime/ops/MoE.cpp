@@ -435,11 +435,12 @@ void MoE::addCombine(metal::CommandGraph &graph, const MoeBuffers &buffers, cons
     return;
   }
   // One simdgroup per 256 values reads 16 bytes a thread; fewer rows leave cores idle, and moe_combine is faster.
-  if (shape.hiddenSize % 256 == 0 && plan.rows() >= 64) {
+  // The fork's: a width of whole 8-value reads (Nemotron-H's 2688) leaves its last group's tail lanes idle.
+  if (shape.hiddenSize % 8 == 0 && plan.rows() >= 64) {
     graph.add("moe_combine_vec",
               {scratch.expertOutput, scratch.routeRows, scratch.routingWeights,
                residual, buffers.output},
-              params, {plan.rows(), shape.hiddenSize / 256, 1}, {32, 1, 1});
+              params, {plan.rows(), (shape.hiddenSize + 255) / 256, 1}, {32, 1, 1});
     return;
   }
   graph.add("moe_combine",

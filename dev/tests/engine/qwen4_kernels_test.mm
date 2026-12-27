@@ -764,7 +764,7 @@ void moeCombineVecTest(MetalBackend &backend, bool exact) {
   std::mt19937 rng(37);
   bool ok = true;
   uint32_t cases = 0;
-  for (const uint32_t hidden : {2048u, 2560u})
+  for (const uint32_t hidden : {2048u, 2560u, 2688u})
     for (const uint32_t rows : {1u, 8u, 16u, 32u, 64u, 512u}) {
       constexpr uint32_t routesPerRow = 9;
       const uint64_t totalRoutes = uint64_t{rows} * routesPerRow;
@@ -783,9 +783,9 @@ void moeCombineVecTest(MetalBackend &backend, bool exact) {
       const MoeCombineParams params{rows, hidden, routesPerRow, rows != 64};
       CommandGraph graph;
       graph.add("moe_combine", {expertOut, routeRows, routingWeights, residual, scalarOut}, params,
-                {rows, hidden / 256, 1});
+                {rows, (hidden + 255) / 256, 1});
       graph.add("moe_combine_vec", {expertOut, routeRows, routingWeights, residual, vecOut}, params,
-                {rows, hidden / 256, 1}, {32, 1, 1});
+                {rows, (hidden + 255) / 256, 1}, {32, 1, 1});
       run(backend, graph);
       ++cases;
       if (!sameValues(exact, scalarOut, vecOut, outBytes)) {
