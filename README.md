@@ -39,21 +39,32 @@
 > **Measured on one M5 Pro** (20-core GPU, 64 GB) by the maintainer; not
 > upstream's numbers. These tables weren't remeasured on 1.9.1-dripdrop.1; its
 > [release notes](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.1)
-> list what was measured for it. Decode speed in tokens per second for 1.8.2-dripdrop.1
-> (median of four runs, greedy, thinking off, no cached prompt tokens), and
-> time to first token for the longest prompt:
+> list what was measured for it. Decode speed in tokens per second (median of
+> four runs, greedy, thinking off, no cached prompt tokens), and time to first
+> token for the longest prompt; Bolt, Super and DeepSeek on 1.8.2-dripdrop.1,
+> Lightning and Cascade-3 on 1.9.1-dripdrop.4:
 >
 > | Model | Weights; activations; KV | Code | English | Chinese | 2K code | 5K notes | 33K doc | 33K TTFT |
 > | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 > | Bolt, resident | NVIDIA 24 GB GGUF; bf16; int8 | 123 | 74 | 60 | 114 | 73 | 69 | 30.5 s |
 > | Super VL, experts streamed, 256K context | `UD-IQ3_XXS`; bf16; int8 | 47 | 35 | 31 | 42 | 31 | 32 | 46.3 s |
 > | DeepSeek-V4.1-Flash-1214 + DSpark, streamed, CED off¹ | `UD-IQ1_S`; auto (int8 in prefill chunks over 64 rows); bf16 | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 s |
+> | Lightning + NVIDIA DSpark, resident³ | ggml-org `Q8_0`; bf16; int8 | 113 | 75 | 63 | 95 | 59 | 67 | 11.9 s |
+> | Cascade-3 + latencylabs DFlash2, resident³ | bartowski `Q8_0`; bf16; int8 | 91 | 65 | 55 | 86 | 51 | 53 | 11.9 s |
 >
 > ¹ With DeepSeek's tokenizer the 5K and 33K prompts are about 4.7K and 28K
 > tokens. In an earlier session, Bolt decoded code at 115–120 tokens per
 > second against 45–46 for llama.cpp b11681 with its DFlash draft and Q8_0
 > Mamba weights, 2.5–2.6× as fast
 > ([Nemotron measurements](docs/dripdrop.md#nemotron-35-measurements)).
+>
+> ³ With the drafts named in the table, which you download and pass with
+> `--draft-model` ([Lightning and Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)).
+> Later in the same session, Lightning with `SPLASH_DSPARK_MARKOV_Q8=1` decoded
+> 113, 79, 66, 97, 64 and 70 tokens per second on the six prompts in the
+> table's order (medians of four runs per prompt, two in each of two arms);
+> each prompt carries its own nonce, and how many tokens the draft gets
+> accepted changes with it.
 >
 > Quality on the maintainer's eval suite, from earlier runs on
 > 1.8.0-dripdrop.1; the Qwen rows ran on upstream Splash 1.8.0, for reference.
@@ -88,12 +99,12 @@
 >
 > The desktop app, Homebrew formula and CI badge below are upstream's and
 > don't include these changes. Install the fork's prebuilt
-> [1.9.1-dripdrop.3](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.3)
+> [1.9.1-dripdrop.4](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.4)
 > (unsigned; Apple silicon, macOS 26.4 or later) as a `dripdrop` command,
 > beside any Homebrew `splash` or earlier `splash-nemotron`:
 >
 > ```bash
-> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.3/install.sh | sh
+> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.4/install.sh | sh
 > dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 > ```
 >
