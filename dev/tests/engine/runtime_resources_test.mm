@@ -2662,6 +2662,50 @@ void testStreamedRuntimeBoundary(RuntimeResourcesConfig moe) {
           "a refused image kept the fork's tower or a charge");
 }
 
+// The fork's tower restores inside its image's start (Runtime::Impl::activate): a restore whose write throws, as a
+// tower file written since the load or one that cannot be read does, fails that image's start alone
+// (VisionUnreadable), holds no memory and charges nothing, and the next image writes the tower again. The fixture's
+// tower takes the layout of a Qwen3.5 one, which the encoder's plan admits, and an image whose writer always throws,
+// so the start never reaches the tower's weights.
+void testAnUnreadableTowerFailsItsImageAlone(RuntimeResourcesConfig moe) {
+  moe.maximumMemoryBytes = startStreamed(moe).minimumRequired - 1;
+  const std::unique_ptr<RuntimeResources> resources = RuntimeResources::create(moe, 0);
+  auto &loaded = const_cast<model::LoadedModel &>(resources->modelContext().model);
+  uint32_t writes = 0;
+  auto tower = std::make_shared<model::WeightImages>(resources->backend(), "unreadable-tower");
+  constexpr uint64_t towerBytes = 64 * 1024;
+  static_cast<void>(tower->load({.component = "vision/model.bin",
+                                 .magic = std::string(model::kVisionMagic),
+                                 .bytes = towerBytes,
+                                 .write = [&writes](std::span<uint8_t> bytes, const metal::MetalBuffer &) {
+                                   // The load's write, as the fork's loader writes its tower, then releases it.
+                                   if (writes++)
+                                     throw std::runtime_error("the tower was written while the model is loaded");
+                                   const auto header = model::weightFileHeader(model::kVisionMagic, 0, 0);
+                                   std::copy(header.begin(), header.end(), bytes.begin());
+                                 }}));
+  tower->release();
+  loaded.visionImages = tower;
+  loaded.vision.imageBytes = towerBytes;
+  loaded.vision.tensors.layout = ops::visionLayout(ops::VisionTower::Qwen, loaded.vision.tensors.layout.outputHiddenSize);
+  const std::unique_ptr<model::Runtime> runtime = runtimeOf(*resources);
+  MemoryGovernor &governor = resources->memoryGovernor();
+  const uint64_t charged = governor.snapshot().chargedBytes;
+  const uint64_t allocated = resources->backend().memoryStats().allocatedBytes;
+  const std::vector<uint32_t> prompt(8, 7);
+  const std::array<ImageSpan, 1> images{{{0, 1, 2, 2, 139, 431}}};
+  const std::vector<uint8_t> pixels(images[0].pixelBytes(loaded.descriptor.vision.patchSize));
+  const test::ClaimScope start(governor, ClaimClass::Start);
+  for (const uint64_t id : {921, 922}) {
+    const ModelRequest request{.id = id, .prompt = prompt, .images = images, .imagePixels = pixels, .maxNewTokens = 1};
+    require(runtime->begin(request).failure == StateFailure::VisionUnreadable && writes == id - 919,
+            "a tower whose restore threw did not fail its image's start alone, or was not written again");
+    require(tower->released() && !tower->hasAttachedMemory() && governor.snapshot().chargedBytes == charged &&
+                resources->backend().memoryStats().allocatedBytes == allocated,
+            "an unreadable tower's start kept memory or a charge");
+  }
+}
+
 // A budget where the scratch would run a request fewer starts without it. A relaunch decides as the first start did.
 void testJoinedExpertsCostNoRequestItsPlace(const char *metallibPath) {
   const test::TemporaryDirectory root("splash-joined-places");
@@ -2890,6 +2934,7 @@ int main(int argc, char **argv) {
         testAutomaticExpertMemory(moe);
         testVerifyRows(argv[1], moe);
         testStreamedRuntimeBoundary(moe);
+        testAnUnreadableTowerFailsItsImageAlone(moe);
         RuntimeResourcesConfig streamed = moe;
         streamed.maximumMemoryBytes = startStreamed(moe).minimumRequired - 1;
         testLedgerAccountsSumToTheBackend(streamed);
