@@ -1776,15 +1776,19 @@ int moe(MetalBackend &backend) {
   // same tiles: NVFP4 gate and up with NVFP4 down of 64-element blocks (rows
   // of 320, not whole 256-element ones), Q5_K gate and up with Q8_0 down,
   // gate and up in two formats (the _mixed pass), and Bolt's IQ2_XXS and
-  // Super's IQ3_XXS experts.
+  // Super's IQ3_XXS experts, each projection in the first format from its own
+  // on that fits its rows (fitting: no 256-value blocks in down rows of 320).
   std::vector<std::array<Fmt, 6>> models;
   if (kShape.selectionBias) {
     for (const auto &[gate, up, down] : {std::array<const char *, 3>{"nvfp4", "nvfp4", "nvfp464"},
                                          std::array<const char *, 3>{"q5k", "q5k", "q80"},
                                          std::array<const char *, 3>{"q5k", "nvfp4", "q80"},
                                          std::array<const char *, 3>{"iq2xxs", "iq2xxs", "iq2xxs"},
-                                         std::array<const char *, 3>{"iq3xxs", "iq3xxs", "iq3xxs"}})
-      models.push_back({fmtNamed(gate), fmtNamed(up), fmtNamed(down), fmtNamed(gate), fmtNamed(up), fmtNamed(down)});
+                                         std::array<const char *, 3>{"iq3xxs", "iq3xxs", "iq3xxs"}}) {
+      const Fmt g = fitting(fmtNamed(gate), kHidden), u = fitting(fmtNamed(up), kHidden),
+                d = fitting(fmtNamed(down), kIntermediate);
+      models.push_back({g, u, d, g, u, d});
+    }
   } else {
     for (int f = 0; f < FMT_COUNT; ++f)
       if (testedFormat(f))

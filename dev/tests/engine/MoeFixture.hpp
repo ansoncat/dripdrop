@@ -155,6 +155,11 @@ inline Model makeModel(splash::metal::MetalBackend &backend, const splash::ops::
   Model m;
   m.shape = shape;
   m.formats = formats;
+  // A format whose column unit does not divide its rows makes no GGUF (fitting): its kernels read past the row.
+  for (int p = 0; p < 6; ++p)
+    if (k[p % 3] % quant_column_unit(kQuantFormats[formats[p]].block_elements))
+      throw std::logic_error(std::string("format ") + kQuantFormats[formats[p]].name + " does not fit rows of " +
+                             std::to_string(k[p % 3]));
   m.router = floating(backend, shape.experts, shape.routerInput(), 0.05f, rng);
   if (shape.sharedGate) m.sharedGate = floating(backend, 1, hidden, 0.05f, rng);
   for (int p = 0; p < 3; ++p) {
