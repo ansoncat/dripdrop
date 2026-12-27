@@ -1,15 +1,12 @@
 #pragma once
 
-// Source adapter for a Qwen GGUF: its images (model/GgufImageLayout.hpp) are
-// written into memory, and QwenTargetLoader reads them as block-quantized
-// weights (BlockTargetFormat).
+// Source adapter for a Qwen GGUF.
 
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "model/ExpertStore.hpp"
@@ -20,22 +17,17 @@
 
 namespace splash::model {
 
-// The .gguf files of a target directory: its one GGUF, or every part of a
-// split one, the parts of one name (NAME-0000K-of-0000N.gguf, K = 1..N), in
-// split order.
+// The one GGUF of a target directory, or every part of a split one
+// (NAME-0000K-of-0000N.gguf, K = 1..N) in split order.
 [[nodiscard]] std::vector<std::filesystem::path> findTargetGgufs(const std::filesystem::path &directory);
 
-// How a family's GGUFs plan (GgufTargetLoader): its images, from a GGUF's
-// metadata with what streams, its layer images first, `layerImages` of them,
-// the first MoE layer's `firstMoeLayer`.
+// The images, from a GGUF's metadata with what streams: the layers' first.
 struct GgufTargetPlan final {
   uint32_t layerImages = 0;
   uint32_t firstMoeLayer = 0;
   std::function<std::vector<gguf::Image>(const GgufFile &, gguf::PlanOptions)> images;
 };
-// A family whose GGUFs gguf::planImages plans as its layout's
-// ggufArchitecture, an image a layer; a family that plans its own declares
-// its overload beside its layout.
+// For families gguf::planImages plans; a family that plans its own declares an overload beside its layout.
 template <class Layout> [[nodiscard]] GgufTargetPlan ggufTargetPlan(const Layout &layout) {
   return {layout.layers, layout.leadingDenseLayers, [layout](const GgufFile &file, gguf::PlanOptions options) {
             return gguf::planImages(file, Layout::ggufArchitecture, layout, options);
@@ -59,11 +51,8 @@ public:
                    gguf::Float16Weights weights = gguf::Float16Weights::Published,
                    std::string directory = "target/");
 
-  // The streamed table, its store reading the open file the metadata was
-  // parsed from; none when the table loads.
+  // None when the table loads.
   [[nodiscard]] std::optional<StreamedTable> streamTable() const;
-  // The GGUF's header, for what a family reads beside its images (Flash-Next's
-  // PLE hash).
   [[nodiscard]] const GgufFile &file() const noexcept { return planned_->source.file(); }
   // The row store's options of a streamed table, its memory none where the
   // table loads: a family whose table lies in a file of its own
@@ -74,7 +63,6 @@ public:
   [[nodiscard]] const std::optional<GgufRotation> &rotation() const noexcept { return file().rotation(); }
 
 private:
-  // The GGUF's files and its images, which their writers share.
   struct Planned {
     explicit Planned(const std::vector<std::filesystem::path> &paths) : source(paths) {}
     OpenGguf source;

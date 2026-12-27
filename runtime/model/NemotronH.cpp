@@ -109,7 +109,7 @@ NemotronHWeights loadNemotronHWeights(metal::MetalBackend &backend, const Nemotr
   result.layers.reserve(layout.layers);
   // Its MoE layers' experts, in a store when they stream: its blocks those
   // layers, in order (gguf::streamedExperts).
-  MoeExperts experts{.experts = layout.experts};
+  MoeExperts experts;
   if (gguf.streamsExperts())
     experts.store = std::make_shared<ExpertStore>(backend, gguf.streamedExperts(), layout.moeBlockShape(),
                                                   gguf.expertStoreOptions());
@@ -120,23 +120,20 @@ NemotronHWeights loadNemotronHWeights(metal::MetalBackend &backend, const Nemotr
     WeightFile file = gguf.layer(index);
     result.layers.push_back(readLayer(file, layout, index, experts, block));
     block += NemotronHLayout::block(layout, index) == NemotronBlock::Moe;
-    file.finish();
-    result.files.push_back(file.record());
+    result.files.push_back(file.finish());
   }
   markGridLookupExperts(result.layers);
   {
     WeightFile file = gguf.head();
     result.finalNorm = readNorm(file, layout.hiddenSize, true, "final-norm", layout.rmsEpsilon);
-    result.logitsProjection = readBlockProjection(file, layout.vocabularySize, layout.hiddenSize, "logits");
-    result.logitsProjection.destination = ops::FloatOutput::Float32;
-    file.finish();
-    result.files.push_back(file.record());
+    // Split planes and their norms where the loader split the head (TargetImages::splitHead).
+    result.logitsProjection = readHead(file, layout.vocabularySize, layout.hiddenSize);
+    result.files.push_back(file.finish());
   }
   {
     WeightFile file = gguf.embedding();
     result.tokenEmbedding = readBlockEmbedding(file, layout.vocabularySize, layout.hiddenSize, "embedding");
-    file.finish();
-    result.files.push_back(file.record());
+    result.files.push_back(file.finish());
   }
   result.manifestFingerprintSha256 = weightManifestFingerprint(result.files);
   result.actualAllocatedBytes = metal::allocationDelta(allocationBaseline, backend.memoryStats().allocatedBytes);

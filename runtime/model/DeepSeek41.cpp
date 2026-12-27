@@ -23,14 +23,6 @@ DeepSeek41MixWeights readMix(WeightFile &file, const DeepSeek41Layout &layout, c
   return mix;
 }
 
-// A block projection that writes fp32, as the logits are read.
-ops::Projection floatProjection(WeightFile &file, const BlockTargetFormat &format, uint32_t outputSize,
-                                uint32_t inputSize, std::string_view label) {
-  ops::Projection projection = format.projection(file, outputSize, inputSize, label);
-  projection.destination = ops::FloatOutput::Float32;
-  return projection;
-}
-
 // A compressor or indexer projection as the GGUF stores it, F32, BF16 or a
 // quantized type's native rows but F16's (GgufImage.cpp qsaProjection), which
 // the float projection runs into fp32: rows as stored alone, never a
@@ -249,22 +241,19 @@ DeepSeek41Weights loadDeepSeek41Weights(metal::MetalBackend &backend, DeepSeek41
   for (uint32_t index = 0; index < layout.layers; ++index) {
     WeightFile file = loader.layer(index);
     result.layers.push_back(readDeepSeek41Layer(file, format, layout, experts, index));
-    file.finish();
-    result.files.push_back(file.record());
+    result.files.push_back(file.finish());
   }
   {
     WeightFile file = loader.head();
     result.finalNorm = format.norm(file, layout.hiddenSize, "final-norm");
-    // fp32 logits, as every target's (readQwenTargetHead).
-    result.logitsProjection = floatProjection(file, format, layout.vocabularySize, layout.hiddenSize, "logits");
-    file.finish();
-    result.files.push_back(file.record());
+    // fp32 logits, split where the loader split the head (TargetImages::splitHead), as every target's.
+    result.logitsProjection = readHead(file, layout.vocabularySize, layout.hiddenSize);
+    result.files.push_back(file.finish());
   }
   {
     WeightFile file = loader.embedding();
     result.tokenEmbedding = format.embedding(file, layout.vocabularySize, layout.hiddenSize);
-    file.finish();
-    result.files.push_back(file.record());
+    result.files.push_back(file.finish());
   }
   result.experts = experts.store;
   // The Engram's hash comes from the metadata; its tables stream from the

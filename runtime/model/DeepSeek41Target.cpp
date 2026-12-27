@@ -199,7 +199,7 @@ QwenTargetScratchBytes DeepSeek41Target::scratchBytes(const DeepSeek41Layout &la
                   counter(bytes.prefill));
   }
   Scratch s;
-  const uint32_t stepRows = stepStorageRows(ExecutionLimits::stepRows(lanes));
+  const uint32_t stepRows = ops::mostStorageRows(ExecutionLimits::stepRows(lanes));
   layoutScratch(layout, mhc, tableRowBytes, s, lanes, stepRows, stepRows, true, true, true, counter(bytes.decode));
   return bytes;
 }
@@ -636,7 +636,7 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addPrefill(metal::CommandGraph
         ids[at] += weights_.engramFirstRows[table];
     const uint64_t rowBytes = weights_.streamedTable->table().rowBytes;
     weights_.streamedTable->stage({ids, staged}, {contents<uint8_t>(s.engramStaging), staged * rowBytes},
-                                  {contents<uint32_t>(s.engramSlots), staged}, SparseRowUse::Prefill, true);
+                                  {contents<uint32_t>(s.engramSlots), staged}, SparseRowUse::Prefill);
     ops::ManifoldHyperConnection::addInit(graph, chunk.buffers.hidden[0], s.streams, mhc_, chunk.rows);
   }
   if (begins) readAhead(chunks);
@@ -663,7 +663,7 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addPrefill(metal::CommandGraph
       if (chunk.cedCanTrim && chunk.sequences.size() == 1) {
         const QwenTargetPrefillSequence &seq = chunk.sequences[0];
         bool shadowed = false;
-        const bool hasDraftCaptures = geometry_.captureLayerCount != 0 && seq.captureCount != 0;
+        const bool hasDraftCaptures = geometry_.captureLayerCount != 0 && !seq.captures.empty();
         if (!hasDraftCaptures && seq.stateCaptures.empty() && seq.endCodes.empty()) {
           for (uint32_t c2 = c + 1; c2 < chunks.size(); ++c2) {
             if (!chunks[c2].cedCanTrim) break;
@@ -687,8 +687,8 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addPrefill(metal::CommandGraph
         else
           keepStart = 0;
         if (geometry_.captureLayerCount != 0)
-          for (uint32_t i = 0; i < seq.captureCount; ++i)
-            keepStart = std::min(keepStart, seq.captures[i].sourceStart);
+          for (const QwenTargetPrefillCapture &capture : seq.captures)
+            keepStart = std::min(keepStart, capture.sourceStart);
         keepStart = std::min(keepStart, chunk.rows > window ? chunk.rows - window : 0u);
         if (keepStart > 0 && keepStart < chunk.rows) {
           const uint32_t off = keepStart, keepRows = chunk.rows - off;
@@ -770,8 +770,7 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addPrefill(metal::CommandGraph
         addEngram(graph, s, chunk.buffers.linearScratch, false, index, rows, engramLayers * rows * perToken);
       if (const auto slot = geometry_.captureSlot(index))
         for (const QwenTargetPrefillSequence &sequence : chunk.sequences)
-          for (uint32_t i = 0; i < sequence.captureCount; ++i) {
-            const QwenTargetPrefillCapture &capture = sequence.captures[i];
+          for (const QwenTargetPrefillCapture &capture : sequence.captures) {
             addStreamCapture(graph,
                              rowsOf<float>(s.streams, capture.sourceStart - tailOffsets[c], capture.rows,
                                            MHC_STREAMS * layout.hiddenSize),
@@ -888,7 +887,7 @@ void DeepSeek41Target::addVerifyInput(metal::CommandGraph &graph, const QwenVeri
       [store = weights_.streamedTable, ids = s.engramIds, slots = s.engramSlots, staging = s.engramStaging, count] {
         const uint64_t rowBytes = store->table().rowBytes;
         store->stage({contents<const uint32_t>(ids), count}, {contents<uint8_t>(staging), count * rowBytes},
-                     {contents<uint32_t>(slots), count}, SparseRowUse::Decode, false);
+                     {contents<uint32_t>(slots), count}, SparseRowUse::Decode);
       },
       {}, metal::HostStepGpu::Awake);
 }

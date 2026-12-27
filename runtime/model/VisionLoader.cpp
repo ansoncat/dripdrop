@@ -17,7 +17,6 @@
 #include <cerrno>
 #include <functional>
 #include <memory>
-#include <set>
 #include <system_error>
 
 namespace splash::model {
@@ -25,6 +24,15 @@ namespace {
 
 using vision::Plan;
 using vision::Section;
+
+// A RADIO mmproj's source tensor of a dtype preparation reads (bindMmproj); 1.9.2's
+// bindPlannedSections checks Qwen's own.
+vision::Input input(std::string name, SourceTensor tensor) {
+  if (tensor.dtype != "BF16" && tensor.dtype != "F16" && tensor.dtype != "F32")
+    throw WeightStoreError("vision tensor " + name + " in " + tensor.file->path().string() + " is " + tensor.dtype +
+                           "; preparation reads BF16, F16 or F32");
+  return {std::move(name), std::move(tensor)};
+}
 
 // RADIO's sections, in the order QwenVision.cpp reads them, from a
 // nemotron_omni mmproj (no MLX source): the patch embedding (already in the
@@ -78,97 +86,87 @@ Plan plan(const ops::VisionLayout &l) {
   auto &sections = result.sections;
   if (ops::isRadioVision(l)) {
     planRadio(l, sections);
-  } else {
-    const auto add = [&](std::string mlx, std::string gguf, uint32_t rows, uint32_t columns = 1,
-                         uint32_t paddedRows = 0, uint32_t paddedColumns = 0) {
-      sections.push_back({"vision_tower." + mlx, std::move(gguf), rows, columns, paddedRows ? paddedRows : rows,
-                          paddedColumns ? paddedColumns : columns});
-    };
-    const auto affine = [&](const std::string &mlx, const std::string &gguf, uint32_t rows, uint32_t columns,
-                            uint32_t paddedRows = 0, uint32_t paddedColumns = 0) {
-      add(mlx + ".weight", gguf + ".weight", rows, columns, paddedRows, paddedColumns);
-      add(mlx + ".bias", gguf + ".bias", rows, 1, paddedRows);
-    };
-    const auto norm = [&](const std::string &mlx, const std::string &gguf) {
-      add(mlx + ".weight", gguf + ".weight", l.hiddenSize);
-      add(mlx + ".bias", gguf + ".bias", l.hiddenSize);
-    };
-    affine("patch_embed.proj", "v.patch_embd", l.hiddenSize, l.patchDimension);
-    sections.front().patch = true;
-    add("pos_embed.weight", "v.position_embd.weight", l.positionGridSide * l.positionGridSide, l.hiddenSize);
-    for (uint32_t i = 0; i < l.depth; ++i) {
-      const auto mlx = "blocks." + std::to_string(i) + ".", gguf = "v.blk." + std::to_string(i) + ".";
-      norm(mlx + "norm1", gguf + "ln1");
-      affine(mlx + "attn.qkv", gguf + "attn_qkv", 3 * l.hiddenSize, l.hiddenSize);
-      affine(mlx + "attn.proj", gguf + "attn_out", l.hiddenSize, l.hiddenSize);
-      norm(mlx + "norm2", gguf + "ln2");
-      affine(mlx + "mlp.linear_fc1", gguf + "ffn_up", l.intermediateSize, l.hiddenSize, l.paddedIntermediateSize);
-      affine(mlx + "mlp.linear_fc2", gguf + "ffn_down", l.hiddenSize, l.intermediateSize, 0, l.paddedIntermediateSize);
+    // RADIO's BF16 sections, one of which may continue the one before it unaligned (Section::follows).
+    uint64_t at = kWeightFileAlignment, end = at;
+    for (auto &s : sections) {
+      s.offset = s.follows ? end : at;
+      end = s.offset + uint64_t(s.storedRows) * s.storedColumns * kBFloat16Bytes;
+      at = alignWeightOffset(end);
     }
-    norm("merger.norm", "v.post_ln");
-    affine("merger.linear_fc1", "mm.0", l.mergedHiddenSize, l.mergedHiddenSize);
-    affine("merger.linear_fc2", "mm.2", l.outputHiddenSize, l.mergedHiddenSize);
+    result.bytes = at;
+    return result;
   }
-  uint64_t at = kWeightFileAlignment, end = at;
-  for (auto &s : sections) {
-    s.offset = s.follows ? end : at;
-    end = s.offset + uint64_t(s.storedRows) * s.storedColumns * kBFloat16Bytes;
-    at = alignWeightOffset(end);
+  const auto add = [&](std::string mlx, std::string gguf, uint32_t rows, uint32_t columns = 1,
+                       uint32_t paddedRows = 0, uint32_t paddedColumns = 0) {
+    sections.push_back({"vision_tower." + mlx, std::move(gguf), rows, columns, paddedRows ? paddedRows : rows,
+                        paddedColumns ? paddedColumns : columns});
+    sections.back().tensors = {sections.back().gguf};
+  };
+  const auto affine = [&](const std::string &mlx, const std::string &gguf, uint32_t rows, uint32_t columns,
+                          uint32_t paddedRows = 0, uint32_t paddedColumns = 0) {
+    add(mlx + ".weight", gguf + ".weight", rows, columns, paddedRows, paddedColumns);
+    sections.back().projection = true;
+    add(mlx + ".bias", gguf + ".bias", rows, 1, paddedRows);
+  };
+  const auto norm = [&](const std::string &mlx, const std::string &gguf) {
+    add(mlx + ".weight", gguf + ".weight", l.hiddenSize);
+    add(mlx + ".bias", gguf + ".bias", l.hiddenSize);
+  };
+  affine("patch_embed.proj", "v.patch_embd", l.hiddenSize, l.patchDimension);
+  sections.front().patch = true;
+  // One weight a temporal frame.
+  sections.front().tensors.push_back("v.patch_embd.weight.1");
+  add("pos_embed.weight", "v.position_embd.weight", l.positionGridSide * l.positionGridSide, l.hiddenSize);
+  for (uint32_t i = 0; i < l.depth; ++i) {
+    const auto mlx = "blocks." + std::to_string(i) + ".", gguf = "v.blk." + std::to_string(i) + ".";
+    norm(mlx + "norm1", gguf + "ln1");
+    affine(mlx + "attn.qkv", gguf + "attn_qkv", 3 * l.hiddenSize, l.hiddenSize);
+    affine(mlx + "attn.proj", gguf + "attn_out", l.hiddenSize, l.hiddenSize);
+    norm(mlx + "norm2", gguf + "ln2");
+    affine(mlx + "mlp.linear_fc1", gguf + "ffn_up", l.intermediateSize, l.hiddenSize, l.paddedIntermediateSize);
+    affine(mlx + "mlp.linear_fc2", gguf + "ffn_down", l.hiddenSize, l.intermediateSize, 0, l.paddedIntermediateSize);
   }
-  result.bytes = at;
+  norm("merger.norm", "v.post_ln");
+  affine("merger.linear_fc1", "mm.0", l.mergedHiddenSize, l.mergedHiddenSize);
+  affine("merger.linear_fc2", "mm.2", l.outputHiddenSize, l.mergedHiddenSize);
+  vision::placeSections(result);
   return result;
 }
 
-// A source tensor of a dtype preparation reads.
-vision::Input input(std::string name, SourceTensor tensor) {
-  if (tensor.dtype != "BF16" && tensor.dtype != "F16" && tensor.dtype != "F32")
-    throw WeightStoreError("vision tensor " + name + " in " + tensor.file->path().string() + " is " + tensor.dtype +
-                           "; preparation reads BF16, F16 or F32");
-  return {std::move(name), std::move(tensor)};
-}
-
-// A safetensors checkpoint's unquantized tower, under the prefix whose patch
-// embedding it holds (vision::kCheckpointPrefixes). The patch embedding's
-// order its shape tells: MLX's Conv3d weight [output, frame, patch-row,
-// patch-col, channel], which preparation reorders, or transformers' [output,
-// channel, frame, patch-row, patch-col], in the image's order already, or
-// that weight flattened to [output, channel * frame * patch-row * patch-col]
-// (mlx-community's Qwen4-35B-A3B conversions, equal to the release's Conv3d
-// weight flattened, read 12-03), both of which the writer copies as stored.
+// Binds the tower under the prefix that holds its patch embedding. MLX's Conv3d patch weight is in another order than
+// the image's; the two other shapes are in it already.
 void bindCheckpoint(const SafetensorsCheckpoint &checkpoint, const ops::VisionLayout &layout, Plan &plan) {
   const uint64_t p = layout.patchSize;
   const std::string mlxPrefix = "vision_tower.";
   const auto holds = [&](std::string_view prefix) {
     return checkpoint.find(std::string(prefix) + "patch_embed.proj.weight") != nullptr;
   };
-  // Of none, MLX's, which a refusal then names.
+  // Without a match MLX's prefix, which the refusal then names.
   const auto found = std::ranges::find_if(vision::kCheckpointPrefixes, holds);
   const std::string prefix =
       found == std::ranges::end(vision::kCheckpointPrefixes) ? mlxPrefix : std::string(*found);
+  vision::CheckpointTensors source(checkpoint);
   for (auto &s : plan.sections) {
     const std::string name = prefix + s.mlx.substr(mlxPrefix.size());
-    const SourceTensor &tensor = vision::checkpointTensor(checkpoint, name);
-    const std::vector<uint64_t> mlxPatch{s.rows, 2, p, p, 3}, imagePatch{s.rows, 3, 2, p, p},
-        flatPatch{s.rows, 3 * 2 * p * p};
-    const bool matches = s.patch            ? tensor.shape == mlxPatch || tensor.shape == imagePatch ||
-                                                  tensor.shape == flatPatch
-                         : s.columns == 1 ? tensor.shape == std::vector<uint64_t>{s.rows}
-                                          : tensor.shape == std::vector<uint64_t>{s.rows, s.columns};
-    if (!matches) throw WeightStoreError("vision tensor shape mismatch: " + name);
-    // A patch embedding in the image's order needs no reordering.
-    if (s.patch && tensor.shape != mlxPatch) s.patch = false;
-    s.inputs.push_back(input(name, tensor));
+    if (s.patch) {
+      const std::vector<uint64_t> mlxPatch{s.rows, 2, p, p, 3}, imagePatch{s.rows, 3, 2, p, p},
+          flatPatch{s.rows, 3 * 2 * p * p};
+      s.inputs.push_back(source.input(name, {mlxPatch, imagePatch, flatPatch}));
+      // Only MLX's order needs reordering.
+      s.patch = s.inputs.back().tensor.shape == mlxPatch;
+    } else {
+      s.inputs.push_back(source.input(name, {s.columns == 1 ? std::vector<uint64_t>{s.rows}
+                                                            : std::vector<uint64_t>{s.rows, s.columns}}));
+    }
   }
+  vision::placeQuantizedMatrices(plan);
 }
 
-// The metadata of a clip qwen3vl_merger mmproj of this layout, with no
-// deepstack block.
 void requireMmprojMetadata(const GgufFile &gguf, const ops::VisionLayout &layout) {
   vision::requireClipMetadata(gguf, "clip.projector_type", "qwen3vl_merger", layout, SPLASH_VISION_NORM_EPSILON);
   if (gguf.metadata().unsignedValue("clip.use_gelu") != 1)
     throw WeightStoreError("vision metadata mismatch: clip.use_gelu");
-  // Each block must be declared: a deepstack block feeds the language model
-  // through tensors this tower does not have.
+  // A deepstack block feeds the language model through tensors this tower does not have.
   const auto deepstack = gguf.numericArray("clip.vision.is_deepstack_layers");
   if (!deepstack || deepstack->size() != layout.depth)
     throw WeightStoreError("vision metadata must list clip.vision.is_deepstack_layers per block");
@@ -216,11 +214,14 @@ void requireRadioMetadata(const GgufFile &gguf, const ops::VisionLayout &layout)
 // converter for Super), which then fills the three sections they follow in;
 // its position table may carry a trailing extent of 1.
 void bindMmproj(const GgufFile &gguf, const ops::VisionLayout &layout, Plan &plan) {
-  const bool radio = ops::isRadioVision(layout);
-  if (radio) requireRadioMetadata(gguf, layout);
-  else requireMmprojMetadata(gguf, layout);
-  if (radio && gguf.find("v.blk.0.attn_qkv.weight")) {
-    std::erase_if(plan.sections, [](Section &s) {
+  if (!ops::isRadioVision(layout)) {
+    requireMmprojMetadata(gguf, layout);
+    vision::bindPlannedSections(gguf, {}, plan);
+    return;
+  }
+  requireRadioMetadata(gguf, layout);
+  if (gguf.find("v.blk.0.attn_qkv.weight")) {
+    std::erase_if(plan.sections, [](vision::Section &s) {
       const auto at = s.gguf.find(".attn_");
       if (at == std::string::npos || s.gguf.size() < at + 8) return false;
       const char head = s.gguf[at + 6];
@@ -239,7 +240,7 @@ void bindMmproj(const GgufFile &gguf, const ops::VisionLayout &layout, Plan &pla
       std::string name = s.gguf + (frame ? ".1" : "");
       GgufTensor t = gguf.require(name);
       while (t.dims.size() > 2 && t.dims.back() == 1) t.dims.pop_back();
-      const bool radioPatch = radio && (&s == &plan.sections.front() || s.gguf == "v.patch_embd.weight.1");
+      const bool radioPatch = (&s == &plan.sections.front() || s.gguf == "v.patch_embd.weight.1");
       const std::vector<uint64_t> shape = s.patch          ? std::vector<uint64_t>{p, p, 3, s.rows}
                                           : radioPatch     ? std::vector<uint64_t>{p, p, s.columns / (p * p), s.rows}
                                           : s.columns == 1 ? std::vector<uint64_t>{s.rows}
@@ -258,8 +259,7 @@ void bindMmproj(const GgufFile &gguf, const ops::VisionLayout &layout, Plan &pla
                            gguf.source().path().string() + ")");
 }
 
-// A tower's image: its sections, a safetensors checkpoint's binding to them
-// or a GGUF mmproj's, and its weights read back.
+// How a tower's image is laid out, bound to either kind of source and read back.
 struct TowerImage {
   Plan (*plan)(const ops::VisionLayout &);
   void (*bindCheckpoint)(const SafetensorsCheckpoint &, const ops::VisionLayout &, Plan &);
@@ -270,9 +270,7 @@ struct TowerImage {
 // The image of the layout's tower. Qwen's and RADIO's sections are the
 // fork's plan's; RADIO loads from a GGUF mmproj only.
 const TowerImage &towerImage(const ops::VisionLayout &layout) {
-  static constexpr TowerImage kQwen{
-      plan, bindCheckpoint, bindMmproj,
-      [](WeightFile &file, const ops::VisionLayout &tower, const Plan &) { return readQwenVision(file, tower); }};
+  static constexpr TowerImage kQwen{plan, bindCheckpoint, bindMmproj, readQwenVision};
   static constexpr TowerImage kInkling{inklingVisionPlan, bindInklingCheckpoint, bindInklingMmproj, readInklingVision};
   static constexpr TowerImage kMuseGlimmer{museGlimmerVisionPlan, bindMuseGlimmerCheckpoint,
                                            bindMuseGlimmerMmproj, readMuseGlimmerVision};
@@ -289,7 +287,7 @@ const TowerImage &towerImage(const ops::VisionLayout &layout) {
 }
 } // namespace
 
-// The source and the plan bound to it, which the image's writer shares.
+// Shared with the image's writer, which outlives the loader's call.
 struct VisionLoader::Planned {
   ops::VisionLayout layout;
   std::unique_ptr<SafetensorsCheckpoint> checkpoint;
@@ -328,18 +326,13 @@ const ops::VisionLayout &VisionLoader::layout() const noexcept { return planned_
 const vision::Plan &VisionLoader::imagePlan() const noexcept { return planned_->plan; }
 
 ImagePlan VisionLoader::image() const {
-  const auto header = weightFileHeader(kVisionMagic, planned_->layout.depth, 0);
-  auto planned = std::make_shared<std::vector<gguf::Fill>>();
-  planned->push_back({0, std::vector<uint8_t>(header.begin(), header.end())});
-  // The fork's: its quantized sections' descriptors, which a reader of the
-  // released image (LoadedModel::visionImages) parses.
-  for (auto &[offset, bytes] : vision::descriptorBytes(planned_->plan)) planned->push_back({offset, std::move(bytes)});
   return {"vision/model.bin", std::string(kVisionMagic), planned_->layout.depth, 0, planned_->plan.bytes,
           [planned = planned_](std::span<uint8_t> bytes, const metal::MetalBuffer &) {
             vision::writeVision(bytes, planned->plan);
             planned->checkUnchanged();
           },
-          0, std::move(planned), vision::imageFormats(planned_->plan)};
+          0, std::make_shared<const std::vector<gguf::Fill>>(vision::parsedBytes(planned_->plan)),
+          vision::imageFormats(planned_->plan)};
 }
 
 void VisionLoader::check() const {
@@ -351,20 +344,18 @@ void VisionLoader::check() const {
   plan.write(std::span<uint8_t>(static_cast<uint8_t *>(memory), bytes), {});
 }
 
-
 VisionTowerWeights loadVisionTowerWeights(metal::MetalBackend &backend, WeightImages &images,
-                                          const VisionLoader &source) {
+                                          const VisionLoader &source, bool deferred) {
   const uint64_t allocationBaseline = backend.memoryStats().allocatedBytes;
   const ops::VisionLayout &layout = source.layout();
   VisionTowerWeights result;
   const ImagePlan plan = source.image();
-  WeightFile file = images.load(plan);
+  WeightFile file = images.load(plan, deferred);
   result.tensors = towerImage(layout).read(file, layout, source.imagePlan());
-  file.finish();
-  result.files.push_back(file.record());
+  result.files.push_back(file.finish());
   result.imageBytes = plan.bytes;
   result.actualAllocatedBytes =
-      metal::allocationDelta(allocationBaseline, backend.memoryStats().allocatedBytes);
+      images.deferredBytes() + metal::allocationDelta(allocationBaseline, backend.memoryStats().allocatedBytes);
   return result;
 }
 

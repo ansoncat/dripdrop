@@ -2,7 +2,7 @@
 #include "metal/kernels/common/draft_context_kv.h"
 #include "metal/kernels/common/draft_context_window.h"
 
-// A grid of (row, KV head) tasks of a draft of KVHeads KV heads.
+// The grid is (row, KV head).
 template <uint KVHeads, class Epsilon>
 inline void prefill_draft_context_kv_body(
     device const bfloat *context_kv, device const bfloat *k_norm,

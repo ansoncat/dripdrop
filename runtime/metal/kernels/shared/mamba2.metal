@@ -68,7 +68,13 @@ inline float mamba2_conv_silu(GdnConvTaps taps, device const float *weights, dev
 inline float mamba2_conv_silu(device const bfloat *packed, uint packed_width, uint packed_offset,
                               GdnConvHistory history, device const float *weights,
                               device const float *bias, uint token, uint channel) {
-  return mamba2_conv_silu(gdn_conv_taps(packed + packed_offset, packed_width, history, token), weights, bias, channel);
+  // A prompt's rows in order (1.9.2 dropped gdn_conv_taps' overload of them).
+  constexpr uint Taps = SPLASH_GDN_CONVOLUTION_TAPS, Carried = Taps - 1;
+  uint rows[Taps];
+  for (uint tap = 0; tap < Taps; ++tap)
+    rows[tap] = token + tap - Carried;
+  return mamba2_conv_silu(gdn_conv_taps(packed + packed_offset, packed_width, history, token, rows), weights, bias,
+                          channel);
 }
 
 inline uint mamba2_decode_path(device const SplashTreeRow *tree, uint row) {
@@ -381,7 +387,7 @@ inline void mamba2_prefill_prepare(device const bfloat *packed, device const flo
   const uint token = group.y, channel = group.x * 256 + thread_index;
   device float *row_inputs = inputs + ulong(token) * InputWidth;
   if (channel < ConvDim) {
-    const GdnConvHistory history = gdn_conv_history(conv_state_in, conv_state_in, ConvDim, ConvDim, 0);
+    const GdnConvHistory history = gdn_conv_history(conv_state_in, conv_state_in, ConvDim, ConvDim, 0, 0);
     const float value =
         mamba2_conv_silu(packed, PackedWidth, XbcOffset, history, conv_weights, conv_bias, token, channel);
     if (channel < XWidth)

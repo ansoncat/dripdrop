@@ -11,9 +11,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 
 namespace splash::ops {
@@ -22,8 +22,6 @@ namespace {
 using metal::CommandGraph;
 using metal::MetalBuffer;
 
-constexpr uint64_t kBf16Bytes = 2;
-constexpr uint64_t kFloatBytes = 4;
 // RADIO's own kernels' tiles (kernels/shared/vision.metal, _radio and _d80).
 constexpr uint32_t kGemmRowTile = 64;
 constexpr uint32_t kGemmColumnTile = 128;
@@ -40,7 +38,6 @@ static_assert(kRadioVisionLayout.hiddenSize % kGemmColumnTile == 0 &&
 // The one vision tower the kernels are specialized for; its projections'
 // sizes are DenseLinear's to check (requireWeights).
 constexpr VisionLayout kTower{};
-// Queries and keys of the tower's heads as the dense attention reads them.
 constexpr uint32_t kQkDimension = splash_dense_attention_padded(kTower.headDimension);
 
 // Scratch tensor byte sizes for one encoder sized to maximumPatches. The
@@ -242,15 +239,12 @@ void requireEncoderPatches(uint32_t maximumPatches) {
 }
 
 uint64_t ScratchArena::bytes(std::span<const uint64_t> sizes) {
+  constexpr std::string_view what = "vision scratch byte count";
   uint64_t total = 0;
   for (const uint64_t size : sizes) {
     // A size within a page of 2^64 would round up past it, to 0.
-    if (size > std::numeric_limits<uint64_t>::max() - (kHostPageBytes - 1))
-      throw std::overflow_error("vision scratch byte count overflows");
-    const uint64_t aligned = alignUp(size);
-    if (aligned > std::numeric_limits<uint64_t>::max() - total)
-      throw std::overflow_error("vision scratch byte count overflows");
-    total += aligned;
+    static_cast<void>(checkedAdd(size, kHostPageBytes - 1, what));
+    total = checkedAdd(total, alignUp(size), what);
   }
   return total;
 }
@@ -264,8 +258,6 @@ ScratchArena::ScratchArena(metal::MetalBackend &backend, std::span<const uint64_
   }
 }
 
-// Whole pages, each tower's the sum of its tensors' (alignUp), so the arena
-// Metal allocates is as large (arenaBytes).
 uint64_t ImageEncoder::scratchBytes(const VisionLayout &layout, uint32_t maximumPatches) {
   if (layout.tower == VisionTower::MuseGlimmer) return MuseGlimmerVision::scratchBytes(layout, maximumPatches);
   return layout.tower == VisionTower::Inkling ? InklingVision::scratchBytes(layout, maximumPatches)
@@ -281,11 +273,8 @@ std::shared_ptr<ImageEncoder> ImageEncoder::make(metal::MetalBackend &backend, c
   return std::make_shared<Vision>(backend, model, maximumPatches);
 }
 
-// An image's kernels differ from another's only in the projections' tiles,
-// which the graph's alternates add (DenseLinear::add).
+// Images differ only in the projections' tiles, which the graph's alternates add.
 void ImageEncoder::preparePipelines(metal::MetalBackend &backend, const VisionWeights &model) {
-  // A tower its kernels do not take encodes no image: make refuses it, by
-  // the same rule.
   if (!kernelsTake(model.layout))
     return;
   constexpr ImageGrid grid{2, 2};
@@ -320,8 +309,8 @@ uint32_t Vision::embeddingRows(ImageGrid grid) noexcept {
 Vision::Vision(metal::MetalBackend &backend, const VisionWeights &model,
                uint32_t maximumPatches)
     : model_(model), maximumPatches_(maximumPatches), radio_(requireLayout(model.layout)),
-      dense_(backend.capabilities()) {
-  // Its layout, patches and scratch's size first, then its weights.
+      dense_(backend.capabilities()), attention_(backend.capabilities()) {
+  // Check the layout and sizes before the weights.
   static_cast<void>(scratchBytes(model.layout, maximumPatches));
   requireWeights(model, radio_);
   arena_ = ScratchArena(backend, arenaSizes(model.layout, maximumPatches, radio_));
@@ -369,10 +358,7 @@ void Vision::encode(CommandGraph &graph, ImageGrid grid,
   const float epsilon = static_cast<float>(SPLASH_VISION_NORM_EPSILON);
   const VisionGridParams gridParams{grid.height, grid.width};
   const VisionQkvParams qkvParams{tokens, padded};
-  // vision_qkv_prepare's per-head planes of every padded token: queries and
-  // keys padded to 80 dimensions, values of 72. The output goes straight to
-  // the context rows the projection reads, each head's 72 dimensions after
-  // the heads before it.
+  // The output goes straight to the context rows the projection reads.
   const auto plane = [&](Scratch tensor, uint32_t width) {
     return HeadTensor{scratch(tensor), padded * width, width};
   };
@@ -398,15 +384,13 @@ void Vision::encode(CommandGraph &graph, ImageGrid grid,
   for (const VisionBlock &block : model_.blocks) {
     Normalization::addLayer(graph, hidden, block.norm1, normalized, hiddenSize, tokens, epsilon);
     dense_.add(graph, block.qkv, 3 * hiddenSize, hiddenSize, normalized, qkv, tokens);
-    // Padded key tokens are zeroed by the prepare pass so every 128-key tile
-    // is finite under the softmax mask.
+    // Zeroes the padded key tokens too, so that every key tile is finite under the softmax mask.
     graph.add("vision_qkv_prepare",
               {qkv, scratch(Scratch::RopeCos), scratch(Scratch::RopeSin),
                scratch(Scratch::Queries), scratch(Scratch::Keys),
                scratch(Scratch::Values)},
               qkvParams, {padded, 1, 1});
-    // Every patch attends every patch of the image.
-    DenseAttention::add(graph, attention, layout.heads, layout.headDimension, tokens, scale);
+    attention_.add(graph, attention, layout.heads, layout.headDimension, tokens, scale);
     dense_.add(graph, block.projection, hiddenSize, hiddenSize, context, hidden, tokens, DenseEpilogue::Residual);
     Normalization::addLayer(graph, hidden, block.norm2, normalized, hiddenSize, tokens, epsilon);
     dense_.add(graph, block.upProjection, layout.paddedIntermediateSize, hiddenSize, normalized,
@@ -415,8 +399,7 @@ void Vision::encode(CommandGraph &graph, ImageGrid grid,
                scratch(Scratch::Intermediate), hidden, tokens, DenseEpilogue::Residual);
   }
 
-  // The merger reads the normalized rows as (merged, 4608): four consecutive
-  // block-major patches form one merged token.
+  // Four consecutive block-major patches form one merged token.
   Normalization::addLayer(graph, hidden, model_.mergerNorm, normalized, hiddenSize, tokens, epsilon);
   dense_.add(graph, model_.mergerUpProjection, layout.mergedHiddenSize, layout.mergedHiddenSize, normalized,
              qkv, merged, DenseEpilogue::GeluErf);

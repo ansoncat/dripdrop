@@ -61,6 +61,7 @@ private:
   void addPrefillLayer(PrefillStep &step, uint32_t index) const;
   [[nodiscard]] const ops::BlockMoeWeights *moe(uint32_t index) const;
   void addPrefillExperts(PrefillStep &step, uint32_t index) const;
+  void addPrefillLayerEnd(PrefillStep &step, uint32_t index) const;
   [[nodiscard]] metal::MetalBuffer addPrefillEnd(PrefillStep &step) const;
 
   [[nodiscard]] const Rows &rows(const PrefillStep &step) const { return step.decode ? decodeRows_ : prefillRows_; }

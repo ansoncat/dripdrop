@@ -99,8 +99,7 @@ DSparkWeights loadDSparkWeights(metal::MetalBackend &backend, WeightImages &imag
   for (uint32_t index = 0; index < layers.layers; ++index) {
     WeightFile file = loader.layer(index);
     result.layers.push_back(readDeepSeek41Layer(file, format, layers, experts, index));
-    file.finish();
-    result.files.push_back(file.record());
+    result.files.push_back(file.finish());
   }
   {
     WeightFile file = loader.head();
@@ -112,14 +111,12 @@ DSparkWeights loadDSparkWeights(metal::MetalBackend &backend, WeightImages &imag
     result.markovHead.destination = ops::FloatOutput::Float32;
     result.confidence =
         file.section(uint64_t{layers.hiddenSize + layout.markovRank} * kFloat32Bytes, "confidence");
-    file.finish();
-    result.files.push_back(file.record());
+    result.files.push_back(file.finish());
   }
   {
     WeightFile file = loader.embedding();
     result.markovEmbedding = format.embedding(file, layers.vocabularySize, layout.markovRank);
-    file.finish();
-    result.files.push_back(file.record());
+    result.files.push_back(file.finish());
   }
   return result;
 }

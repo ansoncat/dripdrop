@@ -84,7 +84,7 @@ void layoutScratch(const DSparkWeights &weights, const ops::Projection &head, co
   // The server's lanes, at most the fork's (ExecutionLimits::forkFamilyLanes).
   if (!lanes || lanes > kLanes) throw std::invalid_argument("DSpark serves at most 8 requests at once");
   // A commit's most rows: the target's step's, as its linears store them.
-  const uint32_t commitRows = stepStorageRows(ExecutionLimits::stepRows(lanes));
+  const uint32_t commitRows = ops::mostStorageRows(ExecutionLimits::stepRows(lanes));
   const DeepSeek41Layout &layout = weights.layout.layers;
   const DeepSeek41Dimensions &d = layout.deepseek;
   const ops::Linear &linear = operators.linear();
@@ -438,7 +438,7 @@ void DSparkDraft::addSelection(metal::CommandGraph &graph, const ops::DraftSelec
                               [&](const DSparkStepParams &at) { ops::DSparkMarkov::addStep(graph, step, at); });
   ops::DSparkMarkov::addTrees(graph,
                               {s.proposals, s.confidence, tree.chainTokens, tree.chainRates, tree.treeTokens, tree.trees,
-                               tree.treeScores, tree.treeSizes, tree.treeDraws, tree.treeCaps},
+                               tree.treeScores, tree.treeSizes, tree.treeCaps},
                               trees);
 }
 

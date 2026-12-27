@@ -40,8 +40,8 @@ namespace splash::test {
 [[nodiscard]] inline model::DFlashDraftLayout qwen3_5_122BDraft() {
   constexpr model::Qwen3_6MoeLayout target = model::kQwen3_5_122BLayout;
   constexpr std::array<uint32_t, 8> targetLayers{1, 7, 14, 20, 26, 32, 39, 45};
-  return model::draftLayout(target.hiddenSize, target.vocabularySize, 6, 9216, 10'000'000.0F, targetLayers, {},
-                            target.rmsEpsilon);
+  return model::draftLayout(target.hiddenSize, target.vocabularySize, 6, 9216, 10'000'000.0F, targetLayers,
+                            {.longestBlock = SPLASH_DRAFT_LONG_QUERY_ROWS}, target.rmsEpsilon);
 }
 [[nodiscard]] inline model::DFlashDraftLayout flashNextDraft() {
   constexpr model::Qwen4ExpLayout target;
@@ -49,10 +49,7 @@ namespace splash::test {
   return model::draftLayout(target.hiddenSize, target.vocabularySize, 3, 5120, 1'000'000.0F, targetLayers, {},
                             target.rmsEpsilon);
 }
-// RadixArk's released draft of Qwen4-35B-A3B
-// (qwen4-35b-a3b/draft/config.json): 16 query heads over 2 KV heads, its
-// block rows causal, reading the mixes the next layers' mixers read of the
-// target's layers 19 to 35 by fours (draftReadsNextMix).
+// qwen4-35b-a3b/draft/config.json.
 [[nodiscard]] inline model::DFlashDraftLayout qwen4_35bDraft() {
   constexpr model::Qwen4ExpLayout target = model::kQwen4_35BLayout;
   constexpr std::array<uint32_t, 5> targetLayers{19, 23, 27, 31, 35};
@@ -77,8 +74,8 @@ namespace splash::test {
 [[nodiscard]] inline model::DFlashDraftLayout museGlimmerDraft() {
   constexpr model::MuseGlimmerLayout target;
   constexpr std::array<uint32_t, 5> targetLayers{1, 13, 25, 37, 49};
-  return model::draftLayout(target.hiddenSize, target.vocabularySize, 5, 19968, 500'000.0F, targetLayers, {},
-                            target.rmsEpsilon);
+  return model::draftLayout(target.hiddenSize, target.vocabularySize, 5, 19968, 500'000.0F, targetLayers,
+                            {.longestBlock = SPLASH_DRAFT_LONG_QUERY_ROWS}, target.rmsEpsilon);
 }
 
 [[nodiscard]] inline model::DFlashDraftLayout nemotronBoltDraft() {

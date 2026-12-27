@@ -19,6 +19,7 @@
 
 #include "metal/abi/DenseAttention.h"
 #include "metal/abi/Vision.h"
+#include "metal/kernels/common/merge_blocks.h"
 #include <metal_stdlib>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 
@@ -27,11 +28,10 @@ using namespace mpp::tensor_ops;
 
 constant ushort kVisionHeads = 16;
 constant ushort kVisionHeadDim = 72;
-// Q/K are stored padded as the dense attention reads them (80 dimensions).
+// Padded as the dense attention reads them.
 constant ushort kVisionQkDim = splash_dense_attention_padded(kVisionHeadDim);
 constant ushort kVisionHidden = 1152;
 constant ushort kVisionPatch = 16;
-constant ushort kVisionMerge = 2;
 constant ushort kVisionPatchDim = 1536;  // 3 channels x 2 temporal x 16 x 16
 constant ushort kVisionGridSide = 48;    // learned position table is 48 x 48
 constant float kVisionRopeTheta = 10000.0f;
@@ -47,20 +47,8 @@ constant ushort kRadioPrefix = 10;
 constant float kRadioMean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
 constant float kRadioStd[3] = {0.26862954f, 0.26130258f, 0.27577711f};
 
-// Block-major (row, col) of one patch token.
-inline uint2 vision_patch_position(uint token, uint grid_width) {
-    uint blocks_w = grid_width / kVisionMerge;
-    uint block = token / (kVisionMerge * kVisionMerge);
-    uint inner = token % (kVisionMerge * kVisionMerge);
-    return uint2((block / blocks_w) * kVisionMerge + inner / kVisionMerge,
-                 (block % blocks_w) * kVisionMerge + inner % kVisionMerge);
-}
-
-// Patchify: uint8 RGB pixels (H, W, 3) -> bf16 patch rows (tokens, 1536) in
-// block-major token order with per-patch feature order (channel, temporal,
-// row, col). Normalization is mean 0.5 / std 0.5, and the single frame is
-// duplicated across the temporal patch dimension.
-
+// uint8 RGB (H, W, 3) to rows of (channel, temporal, row, col) features in [-1, 1], the one frame
+// repeated along the temporal dimension.
 kernel void vision_patchify(
     device const uchar *pixels [[buffer(0)]],
     device bfloat *patches [[buffer(1)]],
@@ -68,7 +56,7 @@ kernel void vision_patchify(
     uint token [[threadgroup_position_in_grid]],
     uint thread_index [[thread_index_in_threadgroup]])
 {
-    uint2 position = vision_patch_position(token, params.grid_width);
+    uint2 position = merge_block_position(token, params.grid_width);
     uint image_width = params.grid_width * kVisionPatch;
     device bfloat *row = patches + ulong(token) * kVisionPatchDim;
     for (uint feature = thread_index; feature < kVisionPatchDim;
@@ -96,7 +84,7 @@ kernel void vision_patchify_radio(
     uint token [[threadgroup_position_in_grid]],
     uint thread_index [[thread_index_in_threadgroup]])
 {
-    uint2 position = vision_patch_position(token, params.grid_width);
+    uint2 position = merge_block_position(token, params.grid_width);
     uint image_width = params.grid_width * kVisionPatch;
     ulong frame_bytes = ulong(params.grid_height) * kVisionPatch * image_width * 3;
     device bfloat *row = patches + ulong(token) * (frames * kRadioPatchDim);
@@ -147,7 +135,7 @@ kernel void vision_prepare_positions(
     uint thread_index [[thread_index_in_threadgroup]])
 {
     device float *out = hidden + ulong(token) * kVisionHidden;
-    uint2 position = vision_patch_position(token, params.grid_width);
+    uint2 position = merge_block_position(token, params.grid_width);
     uint row_taps[2], col_taps[2];
     float row_weights[2], col_weights[2];
     vision_bilinear_taps(position.x, params.grid_height, row_taps, row_weights);
@@ -201,7 +189,7 @@ kernel void vision_prepare_positions_radio(
     uint token [[threadgroup_position_in_grid]],
     uint thread_index [[thread_index_in_threadgroup]])
 {
-    uint2 position = vision_patch_position(token, params.grid_width);
+    uint2 position = merge_block_position(token, params.grid_width);
     uint side = max(params.grid_height, params.grid_width);
     uint row_taps[2], col_taps[2];
     float row_weights[2], col_weights[2];
@@ -481,21 +469,18 @@ kernel void vision_qkv_prepare(
         qkv + ulong(token) * 3 * kVisionHeads * kVisionHeadDim;
     device const float *cos_row = rope_cos + ulong(token) * kVisionHeadDim;
     device const float *sin_row = rope_sin + ulong(token) * kVisionHeadDim;
-    uint key_tile = token / 128, within = token % 128;
-    uint tiles = params.padded_tokens / 128;
 
     for (uint index = thread_index;
          index < uint(kVisionHeads) * kVisionQkDim; index += 256) {
         uint head = index / kVisionQkDim;
         uint dim = index % kVisionQkDim;
-        ulong plane = (ulong(head) * params.padded_tokens + token) *
-            kVisionQkDim + dim;
+        ulong head_row = ulong(head) * params.padded_tokens + token;
+        ulong plane = head_row * kVisionQkDim + dim;
         if (!valid || dim >= kVisionHeadDim) {
             queries[plane] = bfloat(0.0f);
             keys[plane] = bfloat(0.0f);
             if (dim < kVisionHeadDim) {
-                values[(((ulong(head) * tiles + key_tile) * 128) + within) *
-                       kVisionHeadDim + dim] = bfloat(0.0f);
+                values[head_row * kVisionHeadDim + dim] = bfloat(0.0f);
             }
             continue;
         }
@@ -509,8 +494,7 @@ kernel void vision_qkv_prepare(
             sign * float(row[rotated]) * sin_value);
         keys[plane] = bfloat(float(row[kVisionHidden + base]) * cos_value +
             sign * float(row[kVisionHidden + rotated]) * sin_value);
-        values[(((ulong(head) * tiles + key_tile) * 128) + within) *
-               kVisionHeadDim + dim] =
+        values[head_row * kVisionHeadDim + dim] =
             bfloat(float(row[2 * kVisionHidden + base]));
     }
 }

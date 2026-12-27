@@ -202,8 +202,8 @@ void NemotronHTarget::addPrefillLayer(PrefillStep &step, uint32_t index) const {
   std::visit([&](const auto &block) { addBlock(step, block, input, b.hidden[(index & 1) ^ 1]); }, layer.block);
 }
 
-// A MoE block's routed experts (its routing ran in addPrefillLayer), then the
-// draft's captures of the layer's output: a decode step's of every row.
+// A MoE block's routed experts (its routing ran in addPrefillLayer); the
+// shared loop calls it for MoE layers alone.
 void NemotronHTarget::addPrefillExperts(PrefillStep &step, uint32_t index) const {
   const QwenTargetPrefillBuffers &b = step.buffers;
   const metal::MetalBuffer output = b.hidden[(index & 1) ^ 1];
@@ -211,6 +211,13 @@ void NemotronHTarget::addPrefillExperts(PrefillStep &step, uint32_t index) const
     ops::MoE::addRouted(step.graph, step.ffn, block->experts, *step.moe);
     if (block->latentUp.outputSize) addProjection(step, block->latentUp, rows(step).moeLatent, output, b.gdnOutput);
   }
+}
+
+// Every layer's end: the draft's captures of its output, a decode step's of
+// every row.
+void NemotronHTarget::addPrefillLayerEnd(PrefillStep &step, uint32_t index) const {
+  const QwenTargetPrefillBuffers &b = step.buffers;
+  const metal::MetalBuffer output = b.hidden[(index & 1) ^ 1];
   if (step.decode) {
     if (const auto slot = geometry_.captureSlot(index))
       addCapture(step.graph, *slot, output, 0, step.decode->capturedTargetHidden, 0, step.rows);

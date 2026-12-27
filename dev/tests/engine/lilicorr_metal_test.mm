@@ -391,13 +391,10 @@ struct Fixture final {
                zeroed(backend, uint64_t{lanes} * kBlock * sizeof(SplashTreeRow)),
                zeroed(backend, uint64_t{lanes} * kBlock * 2 * sizeof(float)),
                zeroed(backend, uint64_t{lanes} * sizeof(uint32_t)),
-               zeroed(backend, uint64_t{lanes} * kBlock * SPLASH_TREE_CHILDREN),
-               zeroed(backend, uint64_t{lanes} * kBlock * kCandidates * sizeof(float)),
                zeroed(backend, uint64_t{lanes} * kBlock * sizeof(float)),
                zeroed(backend, uint64_t{lanes} * kBlock * sizeof(uint32_t)),
                zeroed(backend, uint64_t{lanes} * kBlock * sizeof(SplashTreeRow)),
-               zeroed(backend, uint64_t{lanes} * sizeof(SplashLaneRows)),
-               zeroed(backend, uint64_t{lanes} * kBlock * sizeof(uint32_t))};
+               zeroed(backend, uint64_t{lanes} * sizeof(SplashLaneRows))};
     // The draft's final hidden rows, whole prefill tiles of them.
     const uint64_t hiddenRows =
         (rows + GGUF_PREFILL_SHARED_ROWS - 1) / GGUF_PREFILL_SHARED_ROWS * GGUF_PREFILL_SHARED_ROWS;
@@ -574,7 +571,7 @@ void selectionDecodePlan(MetalBackend &backend) {
   dw.layout.vocabularySize = kHeadRows;
   const Projection head = af4(kHeadRows, kHidden);
   const ExecutionPlans operators(backend.capabilities(), Int8Activations::On);
-  const splash::model::DFlashDraft draft(dw, backend, operators, head, {}, {.tokens = kHeadRows}, {});
+  const splash::model::DFlashDraft draft(dw, kBlock, backend, operators, head, {}, {.tokens = kHeadRows}, {});
   splash::ops::DraftSelectorBuffers buffers = f.buffers;
   buffers.logits = zeroed(backend, uint64_t{f.trees.size()} * kRows * kHeadRows * sizeof(float));
   CommandGraph graph;

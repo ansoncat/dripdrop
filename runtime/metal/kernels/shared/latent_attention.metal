@@ -39,7 +39,7 @@ struct PagedKeys {
     const SplashKvPage entry = pages[position / SplashKvPageTokens];
     const uint page = splash_kv_page_index(entry);
     return reinterpret_cast<device const bfloat *>(splash_kv_extent(entry, page) + p.kv.offset) +
-           splash_kv_key_index<1, kDim>(page, 0, position % SplashKvPageTokens, 0);
+           ulong(page) * (SplashKvPageTokens * kDim) + splash_kv_key_index<kDim>(position % SplashKvPageTokens, 0);
   }
 };
 

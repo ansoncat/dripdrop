@@ -2,7 +2,6 @@
 
 #include "metal/abi/Sampling.h"
 #include "ops/BufferExtent.hpp"
-#include "ops/KernelCalibration.hpp"
 
 #include <algorithm>
 #include <bitset>
@@ -15,10 +14,7 @@ namespace splash::ops {
 namespace {
 
 constexpr uint32_t kMostShards = SPLASH_DRAFT_SAMPLING_MOST_SHARDS;
-constexpr uint32_t kPositions = SPLASH_DRAFT_PROPOSAL_TOKENS;
-// Each position's group scores its 16 x 16 edge table eight edges per
-// simdgroup task; eight simdgroups balance the seven-group B1 dispatch
-// against the 28 groups of B4 (wider groups speed up B1 and slow down B4).
+// Each position's group scores its 16 x 16 edge table, eight edges per simdgroup task.
 constexpr uint32_t kEdgeThreads = 256;
 
 } // namespace
@@ -53,24 +49,21 @@ DraftSelectorWorkspace DraftSelector::workspace(uint32_t positions) {
   if (!positions)
     throw std::invalid_argument("invalid draft selector workspace position count");
   const uint64_t candidates = uint64_t{positions} * SPLASH_DRAFT_CANDIDATES;
-  // Room for the most shards' partial values, then each position's 16 x 16
-  // edge table.
+  // Room for the most shards' partial values, then each position's 16 x 16 edge table.
   return {candidates * kMostShards * sizeof(uint32_t),
           candidates * (kMostShards + SPLASH_DRAFT_CANDIDATES) * sizeof(float),
           candidates * sizeof(uint32_t), candidates * sizeof(float)};
 }
 
-uint32_t DraftSelector::shards(uint32_t lanes, uint32_t cores, uint32_t threadgroupsPerFourCores) {
+uint32_t DraftSelector::shards(uint32_t lanes, uint32_t cores, uint32_t threadgroupsPerFourCores,
+                               uint32_t positions) {
   if (!lanes || lanes > SPLASH_MAXIMUM_BATCH_WIDTH)
     throw std::invalid_argument("invalid draft selector batch");
   if (!cores)
     throw std::invalid_argument("a draft selector's shards are of a GPU's cores");
-  if (threadgroupsPerFourCores == kNever)
-    return kMostShards;
-  // The rows' share x = resident / rows; the power of two p nearest it in
-  // ratio, p / sqrt(2) <= x < p sqrt(2), doubles while x^2 >= 2 p^2.
+  // The power of two p nearest x = resident / rows in ratio: p / sqrt(2) <= x < p sqrt(2).
   const uint64_t resident = uint64_t{threadgroupsPerFourCores} * cores;
-  const uint64_t rows = uint64_t{4} * kPositions * lanes;
+  const uint64_t rows = uint64_t{4} * positions * lanes;
   uint32_t shards = 2;
   while (shards < kMostShards && resident * resident >= 2 * uint64_t{shards} * shards * rows * rows)
     shards *= 2;
@@ -79,9 +72,10 @@ uint32_t DraftSelector::shards(uint32_t lanes, uint32_t cores, uint32_t threadgr
 
 void DraftSelector::add(metal::CommandGraph &graph, const DraftSelectorBuffers &buffers,
                         const DraftCodebooks &codebooks, const DraftLogits &logits,
-                        std::span<const DraftTreeLane> lanes, uint32_t shards, float softcap) const {
-  const DraftSelectorBatch batch = requireBuffers(buffers, logits, lanes, shards, softcap);
-  const uint64_t proposalRows = uint64_t{batch.params.lanes} * kPositions;
+                        std::span<const DraftTreeLane> lanes, uint32_t shards, float softcap,
+                        uint32_t positions) const {
+  const DraftSelectorBatch batch = requireBuffers(buffers, logits, lanes, shards, softcap, positions);
+  const uint64_t proposalRows = uint64_t{batch.params.lanes} * positions;
   const uint64_t codebook = uint64_t{vocabulary_} * SPLASH_DRAFT_SELECTOR_RANK * 2;
   requireBytes(buffers.selectorHidden, proposalRows * SPLASH_DRAFT_SELECTOR_RANK * 2, "draft selector hidden");
   requireBytes(codebooks.predecessor, codebook, "draft predecessor codebook");
@@ -91,16 +85,16 @@ void DraftSelector::add(metal::CommandGraph &graph, const DraftSelectorBuffers &
             {buffers.partialIds, buffers.partialValues, buffers.candidates,
              buffers.unary, buffers.selectorHidden, codebooks.predecessor,
              codebooks.successor},
-            batch.params, {uint64_t{batch.params.lanes} * kPositions, 1, 1},
+            batch.params, {proposalRows, 1, 1},
             {kEdgeThreads, 1, 1});
   addTree(graph, buffers, batch);
 }
 
 DraftSelectorBatch DraftSelector::requireBuffers(const DraftSelectorBuffers &buffers, const DraftLogits &logits,
                                                  std::span<const DraftTreeLane> lanes, uint32_t shards,
-                                                 float softcap) const {
-
-  if (lanes.empty() || lanes.size() > SPLASH_MAXIMUM_BATCH_WIDTH)
+                                                 float softcap, uint32_t positions) const {
+  if (lanes.empty() || lanes.size() > SPLASH_MAXIMUM_BATCH_WIDTH || !positions ||
+      positions > SPLASH_DRAFT_MOST_PROPOSAL_TOKENS)
     throw std::invalid_argument("invalid draft selector batch");
   if (shards < 2 || shards > kMostShards || (shards & (shards - 1)))
     throw std::invalid_argument("a draft selector's rows take a power of two of shards, 2 to its most");
@@ -119,11 +113,12 @@ DraftSelectorBatch DraftSelector::requireBuffers(const DraftSelectorBuffers &buf
       throw std::invalid_argument("a draft's logits rows hold its tokens' columns");
     if (!r.lanes || (run && r.lanes > runs[run - 1].lanes))
       throw std::invalid_argument("a draft's later logits hold no more lanes");
-    logitFloats = std::max(logitFloats, r.logits + (uint64_t{r.lanes} * kPositions - 1) * r.stride + r.tokens);
+    logitFloats = std::max(logitFloats, r.logits + (uint64_t{r.lanes} * positions - 1) * r.stride + r.tokens);
   }
   DraftSelectorBatch batch{};
   SelectorBatchParams &params = batch.params;
   params.lanes = count;
+  params.positions = positions;
   params.vocabulary = vocabulary_;
   params.shards = shards;
   params.runs = logits.count;
@@ -131,12 +126,11 @@ DraftSelectorBatch DraftSelector::requireBuffers(const DraftSelectorBuffers &buf
   std::bitset<SPLASH_MAXIMUM_BATCH_WIDTH> taken;
   DraftTreeParams &tree = batch.tree;
   tree.lanes = count;
+  tree.positions = positions;
   tree.softcap = softcap;
   std::ranges::copy(stopTokens_.ids, tree.stop_tokens);
   for (uint32_t lane = 0; lane < count; ++lane) {
     const DraftTreeLane &l = lanes[lane];
-    // A tree's rows hold its anchor and every row's path below it, a verify
-    // block's rows.
     if (l.depth >= SPLASH_TARGET_VERIFY_ROWS || l.chain > SPLASH_TREE_CHAIN_TOKENS ||
         l.children > SPLASH_TREE_CHILDREN)
       throw std::invalid_argument("invalid draft tree lane");
@@ -160,9 +154,7 @@ DraftSelectorBatch DraftSelector::requireBuffers(const DraftSelectorBuffers &buf
     tree.noise[lane][0] = static_cast<uint32_t>(l.noise);
     tree.noise[lane][1] = static_cast<uint32_t>(l.noise >> 32);
   }
-  // A lane's proposal positions each take a row of the logits and the selector
-  // hidden rows; its tree takes a verify block's rows.
-  const DraftSelectorWorkspace workspace = DraftSelector::workspace(count * kPositions);
+  const DraftSelectorWorkspace workspace = DraftSelector::workspace(count * positions);
   const uint64_t treeRows = uint64_t{count} * SPLASH_TARGET_VERIFY_ROWS;
   requireBytes(buffers.logits, logitFloats * sizeof(float), "draft logits");
   requireBytes(buffers.partialIds, workspace.partialIdsBytes, "draft selector partial id");
@@ -178,8 +170,6 @@ DraftSelectorBatch DraftSelector::requireBuffers(const DraftSelectorBuffers &buf
   requireBytes(buffers.trees, treeRows * sizeof(TreeRow), "draft tree row");
   requireBytes(buffers.treeScores, treeRows * 2 * sizeof(float), "draft tree score");
   requireBytes(buffers.treeSizes, uint64_t{count} * sizeof(uint32_t), "draft tree size");
-  requireBytes(buffers.treeDraws, treeRows * SPLASH_TREE_CHILDREN, "draft tree draw");
-  requireBytes(buffers.treeNext, treeRows * SPLASH_DRAFT_CANDIDATES * sizeof(float), "draft tree next");
   requireBytes(buffers.treeCaps, treeRows * sizeof(float), "draft tree cap");
   return batch;
 }
@@ -188,18 +178,16 @@ void DraftSelector::addTopCandidates(metal::CommandGraph &graph, const DraftSele
                                      const DraftSelectorBatch &batch) const {
   graph.add("draft_select_top16_sharded",
             {buffers.logits, buffers.partialIds, buffers.partialValues},
-            batch.params, {uint64_t{batch.params.lanes} * kPositions * batch.params.shards, 1, 1});
+            batch.params, {uint64_t{batch.params.lanes} * batch.params.positions * batch.params.shards, 1, 1});
 }
 
 void DraftSelector::addTree(metal::CommandGraph &graph, const DraftSelectorBuffers &buffers,
                             const DraftSelectorBatch &batch) const {
-  // A group's threads take the lattice's rows, one a position and
-  // predecessor, before its first thread grows the tree.
+  // One thread a position and predecessor; the group's first thread then grows the tree.
   graph.add("draft_select_tree",
             {buffers.candidates, buffers.unary, buffers.partialValues, buffers.chainTokens, buffers.chainRates,
-             buffers.treeTokens, buffers.trees, buffers.treeScores, buffers.treeSizes, buffers.treeDraws,
-             buffers.treeNext, buffers.treeCaps},
-            batch.tree, {batch.params.lanes, 1, 1}, {kPositions * SPLASH_DRAFT_CANDIDATES, 1, 1});
+             buffers.treeTokens, buffers.trees, buffers.treeScores, buffers.treeSizes, buffers.treeCaps},
+            batch.tree, {batch.params.lanes, 1, 1}, {batch.params.positions * SPLASH_DRAFT_CANDIDATES, 1, 1});
 }
 
 void DraftSelector::addVerifyRows(metal::CommandGraph &graph, const DraftSelectorBuffers &buffers,
@@ -208,8 +196,6 @@ void DraftSelector::addVerifyRows(metal::CommandGraph &graph, const DraftSelecto
   if (!(floor >= 0.0F && std::isfinite(floor)))
     throw std::invalid_argument("invalid verify rows floor");
   const VerifyRowsParams params{.lanes = step.lanes, .rows = step.rows, .lane_cap = step.laneCap, .floor = floor};
-  // It reads each lane's tree and writes the step's rows, in a thread a row
-  // of the lanes' trees.
   const uint64_t treeRows = uint64_t{step.lanes} * SPLASH_TARGET_VERIFY_ROWS;
   requireBytes(buffers.treeTokens, treeRows * sizeof(uint32_t), "draft tree token");
   requireBytes(buffers.trees, treeRows * sizeof(TreeRow), "draft tree row");
@@ -218,10 +204,9 @@ void DraftSelector::addVerifyRows(metal::CommandGraph &graph, const DraftSelecto
   requireBytes(buffers.inputTokens, uint64_t{step.rows} * sizeof(uint32_t), "verify input token");
   requireBytes(buffers.treeRows, uint64_t{step.rows} * sizeof(TreeRow), "verify tree row");
   requireBytes(buffers.laneRows, uint64_t{step.lanes} * sizeof(LaneRows), "verify lane rows");
-  requireBytes(buffers.verifySources, uint64_t{step.rows} * sizeof(uint32_t), "verify source");
   graph.add("draft_verify_rows",
             {buffers.treeTokens, buffers.trees, buffers.treeScores, buffers.treeSizes, buffers.inputTokens,
-             buffers.treeRows, buffers.laneRows, buffers.verifySources},
+             buffers.treeRows, buffers.laneRows},
             params, {1, 1, 1}, {treeRows, 1, 1});
 }
 

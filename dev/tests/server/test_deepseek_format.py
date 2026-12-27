@@ -26,7 +26,7 @@ from tokenizers import (
 from transformers import PreTrainedTokenizerFast
 
 from dev.tests import server_fixtures as fixtures
-from dev.tests.tool_output import project, put, streamed_text, tool_policy
+from dev.tests.tool_output import Reader, put, read_output, streamed_text, tool_policy
 from server import constraints, tool_schema
 from server import output as model_output
 from server.chat_format import (
@@ -170,12 +170,12 @@ class DsmlReadingTests(unittest.TestCase):
 
     def assert_reads_alike(self, text, *calls):
         policy = tool_policy(SCHEMAS)
-        expected = project(
+        expected = read_output(
             text + "".join(qwen_call(*call) for call in calls), policy, "x"
         )[:2]
         for size in (None, *range(1, 12)):
             with self.subTest(size=size):
-                content, read, events = project(
+                content, read, events = read_output(
                     text + dsml_calls(*calls),
                     policy,
                     "x",
@@ -224,7 +224,7 @@ class DsmlReadingTests(unittest.TestCase):
         )
         for size in (None, 3):
             with self.subTest(size=size):
-                _, calls, _ = project(
+                _, calls, _ = read_output(
                     text, tool_policy(SCHEMAS), size=size, syntax=DEEPSEEK_DSML
                 )
                 self.assertEqual(
@@ -250,7 +250,7 @@ class DsmlReadingTests(unittest.TestCase):
             for mark, value in (("true", "3"), ("false", 3)):
                 for size in (None, 3):
                     with self.subTest(schema=schema, mark=mark, size=size):
-                        _, calls, _ = project(
+                        _, calls, _ = read_output(
                             text(mark),
                             tool_policy(schemas),
                             size=size,
@@ -268,7 +268,7 @@ class DsmlReadingTests(unittest.TestCase):
             f"</{DSML} calls>",
         ):
             with self.subTest(text=text):
-                content, calls, events = project(
+                content, calls, events = read_output(
                     text, tool_policy(SCHEMAS), syntax=DEEPSEEK_DSML
                 )
                 self.assertEqual((content, streamed_text(events)), ("Sure.", "Sure."))
@@ -281,7 +281,7 @@ class DsmlReadingTests(unittest.TestCase):
         closed = text.index("</｜DSML｜ invoke>") + len("</｜DSML｜ invoke>")
         for cut in range(text.index('">\n') + 1, len(text) + 1):
             with self.subTest(cut=cut):
-                _, calls, events = project(
+                _, calls, events = read_output(
                     text[:cut],
                     tool_policy(SCHEMAS),
                     incomplete=cut < len(text),
@@ -299,7 +299,7 @@ class DsmlReadingTests(unittest.TestCase):
             text = dsml_calls((name, {"item": "x"}), ("time", {}))
             for size in (None, 1, 5):
                 with self.subTest(name=name[:8], size=size):
-                    content, calls, events = project(
+                    content, calls, events = read_output(
                         text, tool_policy(SCHEMAS), size=size, syntax=DEEPSEEK_DSML
                     )
                     self.assertEqual(
@@ -312,9 +312,9 @@ class DsmlReadingTests(unittest.TestCase):
 
     def test_without_tools_a_block_is_text(self):
         text = "Here:" + dsml_calls(("weather", {"city": "Paris"}))
-        projector = model_output.StreamingToolCallProjector(None, "x")
-        put(projector, text + "</think>")
-        self.assertEqual(projector.finish(False)[:2], (text, []))
+        reader = Reader(None, "x")
+        put(reader, text + "</think>")
+        self.assertEqual(reader.finish(False)[:2], (text, []))
 
 
 class DsmlGrammarTests(unittest.TestCase):
@@ -468,11 +468,8 @@ class DsmlGrammarTests(unittest.TestCase):
         self.assertTrue(
             self.accepts(self.grammar(self.policy("required", strict=True), True), text)
         )
-        splitter = model_output.ReasoningSplitter(True, True, self.chat_format)
-        parts = splitter.put(text) + splitter.finish()
-        reasoning = "".join(v for kind, v in parts if kind == "reasoning_content")
-        content = "".join(v for kind, v in parts if kind == "content")
-        _, calls, _ = project(content, self.policy(), syntax=DEEPSEEK_DSML)
+        reader = Reader(self.policy(), chat_format=self.chat_format, thinking=True)
+        reasoning, _, calls, _ = reader.read([text])
         self.assertEqual(reasoning, "Check.")
         self.assertEqual(json.loads(calls[0]["function"]["arguments"]), arguments)
 
@@ -552,7 +549,7 @@ class DsmlToolNameTests(unittest.TestCase):
     def test_reading_ends_a_call_s_function_name_at_the_quote(self):
         # Why the quote is refused: reading ends a function's name there.
         text = dsml_calls(("bash", {})).replace('"bash"', '"bash"x"')
-        _, calls, _ = project(text, tool_policy(SCHEMAS), syntax=DEEPSEEK_DSML)
+        _, calls, _ = read_output(text, tool_policy(SCHEMAS), syntax=DEEPSEEK_DSML)
         self.assertEqual([call["function"]["name"] for call in calls], ["bash"])
 
     def test_a_name_holding_the_namespace_separator_twice_is_refused(self):

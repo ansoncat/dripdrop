@@ -81,8 +81,6 @@ void run(metal::MetalBackend &backend, const ops::VisionLayout &layout, bool rad
     vision.encode(graph, kGrid, image, output);
   };
 
-  // A weight `with` puts in place of its buffer, the last block's for each
-  // block's.
   const auto requireWeightExtent = [&](const metal::MetalBuffer &buffer, uint64_t elements, const std::string &name,
                                        const auto &with) {
     requireExtent(backend, buffer, elements * kBf16Bytes, kBf16Bytes, name,
@@ -139,8 +137,7 @@ void run(metal::MetalBackend &backend, const ops::VisionLayout &layout, bool rad
   requireAffineExtent(&VisionWeights::mergerUpProjection, intermediate, merged, "vision merger up projection");
   requireAffineExtent(&VisionWeights::mergerDownProjection, layout.outputHiddenSize, intermediate,
                       "vision merger down projection");
-  // Every encoder's scratch (ops::ScratchArena): a positive multiple of four
-  // patches, and sizes whose pages do not overflow.
+  // A positive multiple of four patches, and sizes whose pages do not overflow.
   for (const uint32_t patches : {0U, 6U})
     test::rejects([&] { const ops::Vision vision(backend, model, patches); },
                   "vision scratch must cover a positive multiple of four patches",
@@ -166,9 +163,7 @@ void run(metal::MetalBackend &backend, const ops::VisionLayout &layout, bool rad
                   encode(graph, model, pixels, view);
                 });
 
-  // Once a start prepared them (ImageEncoder::preparePipelines), an image
-  // creates no pipeline while serving: neither one of the fewest patches nor
-  // one of 64 x 64, whose projections take the other tiles (DenseLinear::add).
+  // Once a start prepared them, no image creates a pipeline: neither one of the fewest patches nor one of 64 x 64.
   ops::ImageEncoder::preparePipelines(backend, model);
   backend.beginServing();
   for (const ops::ImageGrid grid : {kGrid, ops::ImageGrid{64, 64}}) {

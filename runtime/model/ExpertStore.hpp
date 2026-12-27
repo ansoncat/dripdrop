@@ -119,11 +119,7 @@
 
 namespace splash::model {
 
-// The blocks of a target whose routed experts stream (gguf::PlanOptions::
-// streamExperts): each block's experts as its plan left them out of its
-// image, in block order (the target's `layers` layers), what holds the
-// sources their rows name open (the store keeps it), and a check of each
-// source, which throws once it was written since it was opened.
+// Each block's experts out of its image, what keeps their sources open, and checks that throw once one was written.
 struct StreamedBlocks final {
   std::vector<gguf::StreamedExperts> blocks;
   std::shared_ptr<const void> sources;
@@ -131,35 +127,19 @@ struct StreamedBlocks final {
 };
 
 struct ExpertStoreOptions final {
-  // Every byte the store allocates at its cap: its staging and tables
-  // (ExpertStore::fixedBytes), and in the rest the chunks' slots, which hold
-  // at least a block's experts of each size and all of a size of one block.
+  // Every byte planned for the store, staging and tables included.
   uint64_t memoryBytes = 0;
-  // The floor in the same bytes, what the store keeps however short memory
-  // is, from minimumBytes to memoryBytes (all of it for --expert-memory
-  // SIZE, which sets both): each streamed
-  // size's floor is the share of its slots those bytes hold, as memoryBytes'
-  // slots are. Zero for floorShare of each streamed size's slots
-  // (streamedExpertChunkLayout).
-  uint64_t floorBytes = 0;
-  // The share of each streamed size's slots its floor holds where floorBytes
-  // is zero, which the model's plan sets.
-  double floorShare = kExpertFloorShare;
-  // The readers its reads run on: the engine's one pool, which the other
-  // streamed weights and KV reads share.
+  // Beside them, what any request may take back (PoolState::lent).
+  uint64_t lentBytes = 0;
+  // Of the slots memoryBytes hold, those the store keeps however short memory is; at least a block's experts.
+  double floorShare = 1.0;
   std::shared_ptr<SsdReaders> readers;
-  // The most bytes one chunk takes, the floor chunk too: the device's
-  // largest buffer (maxBufferLength) when zero or more. A streamed size whose
-  // slots it holds only in more than MOE_EXPERT_MAX_CHUNKS chunks, and a
-  // size of one block whose experts it does not hold, are refused
-  // (streamedExpertChunkLayout, wholeExpertChunkLayout).
+  // The most bytes of one chunk; zero for the device's maxBufferLength.
   uint64_t bufferBytes = 0;
-  // About the most bytes a streamed size's elastic chunk takes, unless the
-  // size needs larger ones to fit the expert kernels' table
-  // (streamedExpertChunkLayout).
   uint64_t elasticChunkBytes = kExpertElasticChunkBytes;
-  // Retain demand reads for small decode steps as reclaimable system file
-  // pages outside memoryBytes. No speculative reads or prefill populate it.
+  // Beside both, memory planned for weights not loaded yet: in the floor until returnLoan(), and again from release().
+  uint64_t loanBytes = 0;
+  // Keep demand reads of small decode steps as reclaimable system file pages, outside memoryBytes.
   bool fileCache = false;
 };
 
@@ -189,73 +169,45 @@ public:
   ExpertStore(const ExpertStore &) = delete;
   ExpertStore &operator=(const ExpertStore &) = delete;
 
-  // The most rows a decode step routes in one round of loads: a step of more
-  // rows stages its experts in as many rounds of half the staging as they may
-  // take.
+  // The most rows a decode step routes in one round of loads.
   [[nodiscard]] static uint32_t cycleRows() noexcept;
+  // The most loads for a prompt's chunks in one command, whose event steps its queue bounds.
+  [[nodiscard]] uint32_t commandLoads() const noexcept;
 
-  // Block `block`'s routed segments (the format and size of its size's
-  // slots), chunks and slot table, which `weights` reads them through, and,
-  // when its experts stream, the store, which loads them; the store keeps the
-  // block's router, shared-expert gate and selection bias, set before, which
-  // predict its routes.
+  // Points `weights` at the block's slots; its router, shared gate and selection bias, set before, predict routes.
   void bind(uint32_t block, ops::BlockMoeWeights &weights);
   void addLoad(metal::CommandGraph &graph, std::span<const ops::MoeLoadPart> parts, uint32_t block,
                const std::function<void()> &beside = {}) const override;
+  [[nodiscard]] bool whole() const override;
+  // Reads a few absent experts into free slots; false once neither is left, and for good once a read failed, which a
+  // load that routes the expert repeats and reports.
+  [[nodiscard]] bool fillFree();
   [[nodiscard]] ExpertStoreStats stats() const;
-  // The bytes its loads read from the sources, of both phases, as the last
-  // round published them (ExpertStoreStats::Use::readBytes): a command's
-  // reads are what it moved between its submission and its completion.
-  // Any thread; never waits for a load.
+  // Source bytes read by loads, as the last round published them; any thread, never waits for a load.
   [[nodiscard]] uint64_t readBytes() const;
-  // The live chunks and the staging, while no command is in flight;
-  // restore() takes the floor chunks and the staging back in one part under
-  // `admit`, leaves the elastic chunks to growTowardCap(), and reads the
-  // experts of the sizes of one block again.
+  // While no command is in flight; restore() leaves the elastic chunks to growTowardCap().
   [[nodiscard]] bool released() const noexcept override;
   void release() override;
   [[nodiscard]] bool restore(const metal::AllocationAdmission &admit) override;
-  // While memory is short: gives back the last live elastic chunk of the
-  // streamed size with the largest share of its slots above its floor. The
-  // experts it holds move to free slots below it, after as many of the
-  // size's experts as they outnumber those slots are evicted, those its
-  // recycling would recycle first; then no slot table names it, and no
-  // address table from the next command on. Returns the chunk's bytes; zero
-  // when every size is at its floor, while released, while a command is in
-  // flight, and where the store knows a load is unfinished (above). A
-  // reclaim that needs more calls it again. Each chunk it gives back logs a
-  // line: how long it took, the experts moved and evicted, and what the
-  // store holds after.
+  // The last chunk of the size furthest above its floor; zero for none or an unfinished load.
   [[nodiscard]] uint64_t releaseAboveFloor();
-  // While memory is critically short: gives back every elastic chunk above
-  // each size's floor, as releaseAboveFloor() would one at a time, but in
-  // one compaction per size, which moves each expert that stays once rather
-  // than again with each chunk. Returns their bytes, zero where
-  // releaseAboveFloor() gives none; logs a line per size that shrank.
-  [[nodiscard]] uint64_t releaseToFloor();
-  // While memory is ample: takes back the next elastic chunk of the streamed
-  // size with the smallest share of its slots above its floor, under
-  // `admit`, its slots free (nothing is read). Its refusal leaves the chunk
-  // released and is returned; at the cap, while released, while a command is
-  // in flight and after a failed load the store stays as it is. Each chunk
-  // it takes back logs a line.
+  // Ends the loan; false while a command or a load is under way, and throws once the store failed. Its chunks stay
+  // where `admit` grants their bytes anew and one chunk's more.
+  [[nodiscard]] bool returnLoan(const metal::AllocationAdmission &admit);
+  // Takes back the next elastic chunk, its slots free, under `admit`; a refusal leaves it released.
   [[nodiscard]] metal::AllocationResult growTowardCap(const metal::AllocationAdmission &admit);
-  // The bytes a store of these blocks allocates besides its chunks: its
-  // staging, slot tables, jobs and a cycle's load's prediction buffers.
+  // The bytes a store of these blocks allocates besides its chunks.
   [[nodiscard]] static uint64_t fixedBytes(const StreamedBlocks &blocks, ops::MoeShape shape);
-  // The smallest store of these blocks (ExpertStoreOptions::memoryBytes and
-  // floorBytes), which the constructor refuses a byte less than: its fixed
-  // bytes, a block's experts of each streamed size and every expert of a
-  // size of one block.
+  // The least memoryBytes the constructor accepts, and those that hold every expert.
   [[nodiscard]] static uint64_t minimumBytes(const StreamedBlocks &blocks, ops::MoeShape shape);
+  [[nodiscard]] static uint64_t wholeBytes(const StreamedBlocks &blocks, ops::MoeShape shape);
 
 private:
   struct Impl;
   std::shared_ptr<Impl> impl_;
 };
 
-// The slot table of a block whose routed experts are all resident: expert e
-// in slot e. A model's blocks share one, of residentExpertSlotsBytes.
+// The slot table of a block whose experts are all resident: expert e in slot e.
 [[nodiscard]] metal::MetalBuffer residentExpertSlots(metal::MetalBackend &backend, uint32_t experts);
 [[nodiscard]] constexpr uint64_t residentExpertSlotsBytes(uint32_t experts) noexcept {
   return uint64_t{experts} * sizeof(uint32_t);

@@ -47,7 +47,6 @@ struct DSparkTreeBuffers final {
   metal::MetalBuffer trees;
   metal::MetalBuffer treeScores;
   metal::MetalBuffer treeSizes;
-  metal::MetalBuffer treeDraws;
   metal::MetalBuffer treeCaps;
 };
 

@@ -87,9 +87,8 @@ def photo_bytes(width, height, **save):
 
 
 def with_header_size(payload, height, width):
-    """An image whose header gives it height and width, its data unchanged:
-    what Pillow reads when it opens it, without decoding. A JPEG's frame
-    header (SOFn) holds them, a PNG's IHDR with its CRC."""
+    """An image whose header alone gives it height and width: a JPEG's SOFn or a PNG's
+    IHDR with its CRC."""
     if payload.startswith(b"\x89PNG"):
         header = struct.pack(">II", width, height) + payload[24:29]
         crc = struct.pack(">I", zlib.crc32(b"IHDR" + header))
@@ -211,13 +210,9 @@ class NemotronResizeTest(unittest.TestCase):
     def test_prepare_resizes_by_the_family_rule(self):
         prepared = images.prepare(png_bytes(48, 48), images.MAX_PIXELS, "nemotron")
         self.assertEqual((prepared.grid_height, prepared.grid_width), (32, 32))
-        payload = png_bytes(64, 64)
-        qwen = images.ImageCache(images.QWEN_IMAGES.prepare).prepare(
-            payload, images.MAX_PIXELS
-        )
-        nemotron = images.ImageCache(images.NEMOTRON_IMAGES.prepare).prepare(
-            payload, images.MAX_PIXELS
-        )
+        url = "data:image/png;base64," + base64.b64encode(png_bytes(64, 64)).decode()
+        qwen = images.ImageCache(images.QWEN_IMAGES.prepare).prepare(url)
+        nemotron = images.ImageCache(images.NEMOTRON_IMAGES.prepare).prepare(url)
         self.assertEqual((qwen.grid_height, nemotron.grid_height), (16, 32))
 
 
@@ -245,6 +240,20 @@ class PrepareTest(unittest.TestCase):
         self.assertNotEqual(
             (red.digest_lo, red.digest_hi), (blue.digest_lo, blue.digest_hi)
         )
+
+    def test_a_16_bit_gray_png_keeps_its_shades(self):
+        from PIL import Image
+
+        ramp = Image.new("I;16", (256, 256))
+        ramp.putdata([256 * column for column in range(256)] * 256)
+        buffer = io.BytesIO()
+        ramp.save(buffer, "PNG")
+        for prepare in (images.prepare, images.prepare_inkling, images.prepare_muse):
+            with self.subTest(prepare=prepare.__name__):
+                prepared = prepare(buffer.getvalue())
+                width = prepared.content_width or prepared.grid_width * prepared.patch
+                middle = prepared.pixels[3 * (width // 2)]
+                self.assertAlmostEqual(middle, 128, delta=2)
 
     def test_undecodable_payload_is_an_image_error(self):
         with self.assertRaises(images.ImageError):
@@ -306,12 +315,8 @@ class PrepareTest(unittest.TestCase):
                     self.assertEqual(str(refused.exception), images.UNPROCESSABLE)
 
     def test_a_jpeg_past_the_source_limit_decodes_reduced_to_its_own_grid(self):
-        # A 48 MP photo, past MAX_SOURCE_PIXELS: each preparation decodes it
-        # at half its size, the smallest of a half, a quarter or an eighth
-        # still at least the size it is resized to, which is its own sides',
-        # as for any image, so its grid is too. Its pixels are those of the
-        # whole decode resized, within 40 dB (57 here); turned upright by its
-        # tag, its grid turns. A JPEG at the limit decodes whole.
+        # At the smallest of its reduced sizes that is at least the resized one; its
+        # grid stays that of its own sides.
         from PIL import Image, JpegImagePlugin
 
         payload = photo_bytes(8000, 6000)
@@ -367,10 +372,7 @@ class PrepareTest(unittest.TestCase):
                 draft.assert_not_called()
 
     def test_a_source_past_its_format_s_pixel_limit_is_refused_before_decode(self):
-        # A PNG past MAX_SOURCE_PIXELS is refused naming its limit and a
-        # JPEG's. A JPEG past MAX_JPEG_SOURCE_PIXELS is refused by Pillow's
-        # decompression bomb check at 300 MP, in Anthropic's words, and by
-        # its own limit where Pillow checks none. Neither is decoded.
+        # By its own limit, or by Pillow's decompression bomb check at 300 MP.
         from PIL import Image, ImageFile
 
         png = with_header_size(png_bytes(64, 64), 6000, 8000)
@@ -404,9 +406,7 @@ class PrepareTest(unittest.TestCase):
                 load.assert_not_called()
 
     def test_a_jpeg_past_the_source_limit_takes_the_scans_of_one_at_it(self):
-        # Its decoder passes over every block once a scan, at its full size:
-        # a 64 MiP JPEG takes 50 scans, half of one's at MAX_SOURCE_PIXELS,
-        # and is refused past them before it is decoded.
+        # Its decoder passes over every block once a scan.
         from PIL import Image, ImageFile
 
         buffer = io.BytesIO()
@@ -432,10 +432,7 @@ class PrepareTest(unittest.TestCase):
                     self.assertEqual(load.called, decodes)
 
     def test_a_multi_picture_jpeg_past_the_source_limit_decodes_as_its_picture(self):
-        # A phone's Ultra HDR photo is a multi-picture JPEG (MPO), which
-        # Pillow opens as such: its picture, and a gain map after it. Past
-        # MAX_SOURCE_PIXELS it decodes reduced as a JPEG of its picture does,
-        # to the same grid and pixels.
+        # A phone's Ultra HDR photo is an MPO: its picture, and a gain map after it.
         from PIL import Image
 
         with Image.open(io.BytesIO(photo_bytes(8000, 6000))) as decoded:
@@ -471,10 +468,7 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(prepared(stored, malformed), prepared(stored))
 
     def test_a_jpeg_decoded_reduced_to_a_square_turns_by_its_tag(self):
-        # A JPEG past the source limit decodes reduced: 512x511 at half its
-        # size is 256x256, square where its own sides are not. Turned a
-        # quarter by its tag, its grid turns with its sides, as the upright
-        # photo's does; the square decode hid the turn.
+        # 512x511 at half its size is 256x256: a square hides the turn.
         from PIL import Image, JpegImagePlugin
 
         tag = Image.Exif()
@@ -553,6 +547,7 @@ class DataUrlTest(unittest.TestCase):
             "data:image/png,rawbytes",
             "data:image/png;base64,not*base64",
             "data:image/png;base64,abcde",
+            "data:image/png;base64,abé=",
             None,
         ):
             with self.subTest(url=invalid):
@@ -747,16 +742,13 @@ class ImageCacheTest(unittest.TestCase):
             mock.patch.object(images.ImageCache, "BUDGET_BYTES", 2 * 256 * 256 * 3)
         )
         cache = images.ImageCache()
-        first = cache.prepare(png_bytes(64, 64), images.MAX_PIXELS)
-        self.assertIs(cache.prepare(png_bytes(64, 64), images.MAX_PIXELS), first)
+        first = cache.prepare(png_data_url())
+        self.assertIs(cache.prepare(png_data_url()), first)
         self.assertEqual(cache.stats()["entries"], 1)
-        cache.prepare(png_bytes(64, 64, (0, 200, 0)), images.MAX_PIXELS)
-        cache.prepare(png_bytes(64, 64, (0, 0, 200)), images.MAX_PIXELS)
+        cache.prepare(png_data_url((0, 200, 0)))
+        cache.prepare(png_data_url((0, 0, 200)))
         self.assertEqual(cache.stats()["entries"], 2)
         self.assertLessEqual(cache.stats()["bytes"], cache.BUDGET_BYTES)
-        # A different serving cap is a different preparation.
-        cache.prepare(png_bytes(64, 64), 65_536)
-        self.assertEqual(cache.stats()["entries"], 2)
 
     def test_the_cache_describes_images_after_their_pixels_go(self):
         self.enterContext(
@@ -766,23 +758,22 @@ class ImageCacheTest(unittest.TestCase):
         cache = images.ImageCache()
         prepare = mock.Mock(wraps=images.prepare)
         cache._prepare = prepare
-        payloads = [png_bytes(64, 64, (0, 0, blue)) for blue in (100, 150, 200)]
-        first = cache.describe(payloads[0], images.MAX_PIXELS)
+        urls = [png_data_url((0, 0, blue)) for blue in (100, 150, 200)]
+        first = cache.describe(urls[0])
         self.assertEqual(first.pixels, b"")
-        cache.prepare(payloads[1], images.MAX_PIXELS)
+        cache.prepare(urls[1])
         # The first's pixels went for the second's; its description stays,
         # and describing it decodes nothing.
         self.assertEqual(cache.stats()["entries"], 1)
         self.assertEqual(prepare.call_count, 2)
-        self.assertEqual(cache.describe(payloads[0], images.MAX_PIXELS), first)
-        self.assertEqual(prepare.call_count, 2)
-        self.assertEqual(
-            replace(cache.prepare(payloads[0], images.MAX_PIXELS), pixels=b""), first
-        )
+        with mock.patch.object(images, "decode_data_url") as decode:
+            self.assertEqual(cache.describe(urls[0]), first)
+        decode.assert_not_called()
+        self.assertEqual(replace(cache.prepare(urls[0]), pixels=b""), first)
         self.assertEqual(prepare.call_count, 3)
         # The least recently described goes past the descriptions' count.
-        cache.describe(payloads[2], images.MAX_PIXELS)
-        cache.describe(payloads[1], images.MAX_PIXELS)
+        cache.describe(urls[2])
+        cache.describe(urls[1])
         self.assertEqual(prepare.call_count, 5)
 
 
@@ -814,10 +805,8 @@ def image_message(url=None):
 
 class ImageRequestTest(HarnessTestCase):
     def test_an_image_that_cannot_fit_names_the_image_options(self):
-        # The vision scratch of a large image and its prompt's KV beside it
-        # do not fit what a lone request may take: the client is told to
-        # compact or send a smaller image, and of --max-memory and
-        # --max-image-pixels, never of --max-context, which changes neither.
+        # --max-memory and --max-image-pixels, never --max-context, which changes
+        # neither.
         native = (
             "the request's images need 551 MiB of vision scratch and image "
             "buffers, beside which the memory a lone request may take holds the "
@@ -1293,12 +1282,8 @@ class ImageRequestTest(HarnessTestCase):
         return decoded
 
     def test_a_request_carries_no_pixels_and_gives_those_the_engine_asks_for(self):
-        # A turn carries its images' spans and none of their pixels, however
-        # many screenshots its conversation holds: 1.8.0 sent every image's
-        # pixels with every turn and refused a Claude Code session past about
-        # 57 of them (#1089). The engine asks for the pixels of the images
-        # its start encodes, which the request gives from the image cache,
-        # and an image the cache describes is not decoded to describe it.
+        # The engine asks for the pixels of the images it encodes; one the cache
+        # describes is not decoded again.
         runtime = FakeRuntime(Plan([[4]]), Plan([[4]]))
         harness, first, second = self.screenshot_turns(runtime)
         status, _, payload = harness.request(
@@ -1348,9 +1333,7 @@ class ImageRequestTest(HarnessTestCase):
         self.assertEqual(len(decoded), 1)
 
     def test_a_request_s_images_count_against_the_body_budget_while_it_lives(self):
-        # The data URLs a request holds for the pixels the engine asks for,
-        # at its start or at a resume after its output began, count against
-        # the request body budget while it lives, and no longer.
+        # The data URLs it holds for the pixels the engine asks for, also at a resume.
         runtime = FakeRuntime()
         harness, _, second = self.screenshot_turns(runtime)
         budget = harness.server.request_bodies
@@ -1388,9 +1371,7 @@ class ImageRequestTest(HarnessTestCase):
         self.assertEqual(budget.stats()["active"], 0)
 
     def test_a_messages_turn_holds_its_data_urls_not_its_messages(self):
-        # What gives a Messages turn's pixels holds its images' data URLs,
-        # which it decodes; not the turn's messages, whose image blocks hold
-        # every image's base64 again.
+        # The messages hold every image's base64 again.
         runtime = FakeRuntime()
         harness, first, second = self.screenshot_turns(runtime)
 
@@ -1769,15 +1750,8 @@ class ImageRequestTest(HarnessTestCase):
         self.assertEqual(described.call_count, 1)
 
     def test_an_image_request_leaves_no_charge_once_it_ends(self):
-        # Qwen4's template rejects the medium effort, and none with thinking
-        # off, which Splash then renders as high and as thinking off: a
-        # Messages request without thinking renders so too. Jinja keeps the
-        # frames of each error it raises in reference cycles, which hold the
-        # request's: with the cycle collector off, as it is between its runs,
-        # none of them may hold the request's images' sources, which the
-        # request body budget charges while its job lives. Nor may a
-        # template's refusal, or a generation whose effort, set in
-        # chat_template_kwargs, the template rejected for the first time.
+        # Jinja keeps the frames of each error it raises in reference cycles: with the
+        # collector off, none may hold the sources.
         enabled = gc.isenabled()
         gc.disable()
         if enabled:
@@ -1836,17 +1810,14 @@ class ImageRequestTest(HarnessTestCase):
             with self.subTest(path=path, ask=ask):
                 status, _, payload = harness.request("POST", path, body)
                 self.assertEqual(status, expected, payload)
-                # This fixture archives its requests and calls, which hold
-                # what gives their pixels; the real transport drops it at
-                # their end.
+                # This fixture archives its requests and calls, which hold the pixels'
+                # providers; the real transport drops them.
                 harness.backend.runtime.requests.clear()
                 harness.backend.runtime.calls.clear()
                 self._wait_for_http_active(harness.server.request_bodies, 0)
 
     def test_an_image_that_cannot_be_decoded_is_refused_in_anthropic_s_words(self):
-        # Half of a PNG, as a file cut short on its way: each tower's
-        # preparation refuses it in the words Claude Code acts on, and a
-        # Messages request that holds it gets them in a 400.
+        # Half of a PNG, in a 400 whose words Claude Code acts on.
         payload = png_bytes(64, 64)
         cut = payload[: len(payload) // 2]
         for prepare in (images.prepare, images.prepare_inkling):
@@ -1961,10 +1932,7 @@ class ImageRequestTest(HarnessTestCase):
         )
 
     def test_a_messages_request_past_an_image_limit_names_its_oldest(self):
-        # 1,025 images, the oldest in a tool result as Claude Code's Read
-        # sends one: the refusal names that block, which Claude Code then
-        # replaces with a note. 1,024 are taken. Their pixels travel
-        # separately as the engine asks for them.
+        # Claude Code replaces the block a refusal names with a note.
         runtime = FakeRuntime(Plan([[4]]), Plan([[4]]))
         harness = self.harness(
             runtime, tokenizer=ImagePadTokenizer(), max_context=131072
@@ -2044,10 +2012,7 @@ class ImageRequestTest(HarnessTestCase):
         )
 
     def test_chat_and_responses_past_an_image_limit_name_their_oldest(self):
-        # As Messages does: one image past the limit, the oldest in a tool
-        # result, is named in the refusal, as OpenAI's API names a field, so
-        # that a client can take it out and go on. As many as the limit are
-        # taken.
+        # As OpenAI's API names a field.
         limit = native_wire.MAX_IMAGE_SPANS
         runtime = FakeRuntime(Plan([[4]]), Plan([[4]]))
         harness = self.harness(
