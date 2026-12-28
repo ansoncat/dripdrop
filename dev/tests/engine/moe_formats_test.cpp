@@ -42,6 +42,7 @@ ops::BlockMoeWeights block(uint32_t gateUp, uint32_t down, uint32_t router = ops
   weights.router.formatId = router;
   weights.gate = weights.up = {experts(gateUp), experts(gateUp)};
   weights.down = {experts(down), experts(down)};
+  weights.gate.routed.outputSize = 1;  // a gated block's (an ungated one's gate has no rows, moeInt8GateUp)
   return weights;
 }
 
@@ -83,12 +84,14 @@ void otherRules() {
   ops::BlockMoeWeights sharedQ80 = shared, sharedQ6K = shared;
   sharedQ80.up.shared.formatId = sharedQ80.down.shared.formatId = GGUF_FMT_Q80;
   sharedQ6K.up.shared.formatId = GGUF_FMT_Q6K;
+  ops::BlockMoeWeights ungated = block(GGUF_FMT_Q80, GGUF_FMT_AF4G64);  // Nemotron-H's: its down stays bf16 (moeInt8Down)
+  ungated.gate = {};
   const std::vector<std::pair<std::vector<ops::BlockMoeWeights>, uint32_t>> cases{
       {{block(GGUF_FMT_AF4G64, GGUF_FMT_AF5G64), shared}, whole},
       {{block(GGUF_FMT_AF4G64, GGUF_FMT_AF4G64), block(oqh, oqh)}, gateUp},
       {{block(GGUF_FMT_Q4K, GGUF_FMT_Q5K)}, gateUp}, {{block(GGUF_FMT_IQ3XXS, GGUF_FMT_Q6K)}, gateUp},
       {{sharedQ80}, gateUp}, {{sharedQ6K}, 0}, {{block(GGUF_FMT_Q6K, GGUF_FMT_Q4K)}, 0},
-      {{block(oqh, oqh), block(unset, unset)}, 0}, {{}, 0}};
+      {{block(oqh, oqh), block(unset, unset)}, 0}, {{}, 0}, {{ungated}, gateUp}};
   for (const auto &[blocks, routes] : cases)
     require(ops::moeInt8Routes(pointers(blocks)) == routes, "the int8 passes take other experts than their formats'");
   const std::vector<ops::BlockMoeWeights> routed{block(oqh, oqh, GGUF_FMT_BF16), block(oqh, oqh, GGUF_FMT_BF16),

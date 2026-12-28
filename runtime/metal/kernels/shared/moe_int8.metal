@@ -92,7 +92,9 @@ kernel void moe_expert_int8_gate_up(device const char *codes [[buffer(0)]], devi
   });
   threadgroup_barrier(mem_flags::mem_threadgroup);
   const auto value = [&](uint row, uint i) {
-    return bfloat(Activation::value(float(parked[1][row][i]), float(parked[0][row][i])));
+    // An ungated block's parked[0] is never written: its value reads the up alone.
+    if constexpr (Gated) return bfloat(Activation::value(float(parked[1][row][i]), float(parked[0][row][i])));
+    else return bfloat(Activation::value(float(parked[1][row][i]), 0.0f));
   };
   const ulong first = ulong(tile.first_row) * p.output_size + group.x * GGUF_PREFILL_INT8_GROUP;
   if (!params.coded) {

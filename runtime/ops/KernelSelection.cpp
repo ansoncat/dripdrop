@@ -470,7 +470,8 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
     config.matrixTile = true;
     // The fork's: an ungated block's int8 up pass (moe_expert_int8_up_s0), SPLASH_MOE_RELU2_INT8=0 to keep it bf16.
     static const bool relu2Int8 = on("SPLASH_MOE_RELU2_INT8");
-    config.int8Passes = shape.int8Routes && (swiglu || (ungated && relu2Int8)) &&
+    // The int8 gate/up's activation takes no clamp (moe_int8.metal): a clamped SwiGLU keeps the bf16 passes.
+    config.int8Passes = shape.int8Routes && ((swiglu && shape.swigluLimit == 0.0f) || (ungated && relu2Int8)) &&
                         int8PrefillPaths(calibration, int8Activations, step) &&
                         rows > kMaximumDecodeTileRows && routes >= uint64_t{shape.int8Routes} * shape.experts;
     const uint32_t downColumns = shape.hiddenSize / GGUF_TILE_COLUMNS;

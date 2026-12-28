@@ -789,8 +789,9 @@ void chainedMoeSteps() {
 // (MoeConfig::matrixTile), which it reads in place, a prefill chunk on a decode
 // step's plan of its rows. Not on Apple9, nor in a target of oQh experts, whose
 // passes rotate each expert's rows (of the one routing such experts have, a
-// softmax router with one shared slice: ops/MoE.cpp, validate), nor in
-// DeepSeek-V4.1's clamped SwiGLU blocks. Nemotron-H's ungated ReLU² blocks run
+// softmax router with one shared slice: ops/MoE.cpp, validate). DeepSeek-V4.1's
+// clamped SwiGLU blocks run it too (the fork's, SPLASH_MOE_CLAMP_MATRIX=0 not
+// set). Nemotron-H's ungated ReLU² blocks run
 // it on a prefill chunk of more than a decode tile's rows alone, and not where
 // any block's experts are grid lookups (MoeShape::anyGridLookupExperts).
 void matrixMoeSteps() {
@@ -804,7 +805,7 @@ void matrixMoeSteps() {
           if (oqh && (shape.router != MoeRouter::Softmax || shape.sharedSlices != 1)) continue;
           shape.trellisExperts = oqh;
           shape.anyGridLookupExperts = grid;
-          const bool swiglu = shape.activation == MoeActivation::SwiGlu && shape.swigluLimit == 0.0f,
+          const bool swiglu = shape.activation == MoeActivation::SwiGlu,
                      relu2 = shape.activation == MoeActivation::ReluSquared && !grid;
           for (uint32_t rows = 1; rows <= SPLASH_PREFILL_TOKEN_BUDGET; rows += rows < 128 ? 1 : 64) {
             const MoePlan decode = plans.moe(shape, QuantizedSegment::kFloat32, rows, StepKind::Decode),
