@@ -70,6 +70,8 @@ struct RuntimeCacheIdentity {
   // The fork's: DeepSeek-V4.1's experts on the matrix tile, and Nemotron-H's experts' up kept bf16 under auto
   // activations (nameMoeSwitches): each moves the logits.
   bool moeClampMatrix = false, moeRelu2Bf16Up = false;
+  // The fork's: INT8 attention queries under bf16 activations (ops::attentionQ8q).
+  bool attentionQ8q = false;
 };
 
 // The fork's: sets the MoE switches of `identity`, whose activations are set, that move `target`'s logits. Nemotron-H's

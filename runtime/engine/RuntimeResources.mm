@@ -595,6 +595,7 @@ std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
   // The fork's: left out at their defaults too.
   if (identity.moeClampMatrix) canonical << "moe clamp matrix\n";
   if (identity.moeRelu2Bf16Up) canonical << "moe relu2 bf16 up\n";
+  if (identity.attentionQ8q) canonical << "attention q8q\n";
   // 128 bits name it.
   return model::weightDigest(canonical.str()).substr(0, CacheDirectory::kNamespaceDigits);
 }
@@ -1073,6 +1074,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     cacheIdentity.deepseek41Ced =
         std::holds_alternative<model::DeepSeek41Layout>(loaded.descriptor.target) && model::deepseek41CedRequested();
     nameMoeSwitches(cacheIdentity, loaded.descriptor.target, ops::moeSwitches());
+    // It plans the attention as Int8Activations::On, which `auto` already is: bf16 and every-step activations change.
+    cacheIdentity.attentionQ8q = cacheIdentity.activations != ops::Int8Activations::On && ops::attentionQ8q();
   } catch (const std::exception &error) {
     throw RuntimeResourcesError(RuntimeResourceStage::ModelLoading, error.what(), memoryPlan.breakdown().describe());
   }

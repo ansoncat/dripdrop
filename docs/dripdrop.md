@@ -486,8 +486,7 @@ Every model:
   activations, attention's queries run INT8 over INT8 KV pages, the
   projections and experts staying BF16. Lightning's cold prefill logits
   against BF16 queries: mean KL 0.0089, p99 0.21; a 32K-token prefill took
-  1.8–2.8% less time. **The cache doesn't name it**: keep one setting to a
-  cache directory.
+  1.8–2.8% less time. Cache kept apart.
 
 `DEEPSEEK41_*` variables are read only by `dev/tools/deepseek41_forward.mm`, a
 development tool, not by the server.

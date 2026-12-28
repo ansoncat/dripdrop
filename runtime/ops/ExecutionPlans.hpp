@@ -29,6 +29,10 @@ struct DecodeRowKernels final {
 };
 
 // Immutable; owned by the runtime and borrowed by models.
+// The fork's SPLASH_ATTENTION_Q8Q=1, read once from the server's environment (ExecutionPlans::attention): the attention
+// planned as Int8Activations::On, INT8 queries over INT8 pages, whatever the projections' activations. The persistent cache names it (persistentCacheNamespace).
+[[nodiscard]] bool attentionQ8q() noexcept;
+
 class ExecutionPlans final {
 public:
   explicit ExecutionPlans(const DeviceCapabilities &device, Int8Activations int8Activations);

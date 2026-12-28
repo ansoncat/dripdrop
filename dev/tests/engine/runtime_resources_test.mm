@@ -541,6 +541,11 @@ void testPersistentCacheNamespace() {
                 persistentCacheNamespace(up, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout) &&
                 persistentCacheNamespace(up, model.stateLayout) != persistentCacheNamespace(clamp, model.stateLayout),
             "a MoE switch that moves the logits shared the default's cache namespace");
+    RuntimeCacheIdentity q8q = bf16;
+    q8q.attentionQ8q = true;
+    require(persistentCacheNamespace(q8q, model.stateLayout) != persistentCacheNamespace(bf16, model.stateLayout) &&
+                persistentCacheNamespace(q8q, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout),
+            "INT8 attention queries under bf16 activations shared a cache namespace");
     // Which switches name which targets: Nemotron-H's int8 up is off under BF16 activations or either ReLU² switch off.
     const auto named = [&](const model::TargetLayout &target, ops::Int8Activations activations, ops::MoeSwitches switches) {
       RuntimeCacheIdentity identity = automatic;

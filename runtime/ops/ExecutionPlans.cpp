@@ -155,15 +155,18 @@ AttentionPlan ExecutionPlans::attention(std::span<const kv::ChunkedPrefillParams
   // SPLASH_ATTENTION_Q8Q=1 (experiment, off by default): the attention's INT8
   // queries over INT8 pages (q8q) under bf16 activations, the projections and
   // experts left bf16. Lightning's cold prefill logits against bf16 queries:
-  // KL mean 0.0089, p99 0.21 (32K prefill 1.8-2.8% less time). The cache
-  // identity does not name it: a persisted prefix computed one way is reused
-  // the other, so keep one setting to a cache directory.
+  // KL mean 0.0089, p99 0.21 (32K prefill 1.8-2.8% less time).
+  return PagedAttention::plan(sequences, queryHeads, layout, calibration().attention,
+                              attentionQ8q() ? Int8Activations::On : linear_.int8Activations(), capacity, step,
+                              variant);
+}
+
+bool attentionQ8q() noexcept {
   static const bool q8q = [] {
     const char *v = std::getenv("SPLASH_ATTENTION_Q8Q");
     return v && std::string_view(v) == "1";
   }();
-  return PagedAttention::plan(sequences, queryHeads, layout, calibration().attention,
-                              q8q ? Int8Activations::On : linear_.int8Activations(), capacity, step, variant);
+  return q8q;
 }
 
 // For each lane and KV head. Fixed, as the attention model that picks other splits does not cover the draft's ring.
