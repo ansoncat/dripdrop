@@ -451,13 +451,17 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
   MoeConfig config;
   config.router = selectFloatPlan(calibration, rows, shape.experts, routerFormat, shape.hiddenSize);
   // The matrix tile's kernels are SwiGLU's, clamped too (DeepSeek-V4.1's swigluLimit, which MoeGateUpWeights
-  // carry; the fork's, SPLASH_MOE_CLAMP_MATRIX=0 to keep it on the passes below: 9% of its gate/up, 12-28), and the
-  // fork's ungated block's (Nemotron-H's ReLU², moe_expert_gguf_matrix_up_s0, SPLASH_MOE_RELU2_MATRIX=0 likewise).
+  // carry; the fork's, with SPLASH_MOE_CLAMP_MATRIX=1 only: 9% of its gate/up but no gain in prefill or decode,
+  // which wait on streamed experts, and its grid-lookup sums change the logits, mean KL 0.012, 12-28), and the
+  // fork's ungated block's (Nemotron-H's ReLU², moe_expert_gguf_matrix_up_s0; SPLASH_MOE_RELU2_MATRIX=0 keeps its passes below).
   const auto on = [](const char *name) {
     const char *v = std::getenv(name);
     return !(v && std::string_view(v) == "0");
   };
-  static const bool relu2Matrix = on("SPLASH_MOE_RELU2_MATRIX"), clampMatrix = on("SPLASH_MOE_CLAMP_MATRIX");
+  static const bool relu2Matrix = on("SPLASH_MOE_RELU2_MATRIX"), clampMatrix = [] {
+    const char *v = std::getenv("SPLASH_MOE_CLAMP_MATRIX");
+    return v && std::string_view(v) == "1";
+  }();
   // Of a prefill chunk's rows alone: a decode step's ungated passes, its 5-8 lanes' 80-128 rows too, stay the
   // staged ones. Of blocks of no expert read by grid entry (Lightning's Q8_0), whose sums the matrix tile adds
   // in the staged passes' order: Bolt's IQ2_XXS and Super's IQ3_XXS ups keep the staged passes, and their outputs.
