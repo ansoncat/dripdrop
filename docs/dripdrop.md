@@ -13,6 +13,7 @@ build's `./splash`; a release installs the same as `dripdrop`.
 - [Qwen3.8-Flash-Next control vector](#qwen38-flash-next-control-vector)
 - [Streamed-expert read-ahead](#streamed-expert-read-ahead)
 - [Nemotron 3.5 measurements](#nemotron-35-measurements)
+- [Switches](#switches)
 - [Test hardware and process](#test-hardware-and-process)
 - [Branches and upstream releases](#branches-and-upstream-releases)
 
@@ -431,6 +432,65 @@ against the default `0.7`:
 Neither difference is significant (McNemar p 0.89 and 0.45). On Video-MME,
 a third of the answers ran out of their 16,384 tokens while thinking and count
 as wrong, and only videos up to 256 MiB were used.
+
+## Switches
+
+The fork's settings beside upstream's, read once from the server's
+environment at startup (environment variables) or given to `splash serve`
+(options). "Logits" says whether a setting changes the numbers the model
+computes; where it does and the persistent prefix cache keeps it apart, a cache
+written under one setting isn't read under the other.
+
+Options:
+
+- `--control-vector PATH`, `--control-vector-layers FIRST-LAST`: Flash-Next's
+  control vector ([above](#qwen38-flash-next-control-vector)). Changes the
+  logits; a request with `"control_vector": false` gets the model's own.
+- `--host-reserve SIZE`: host memory that caches and streamed experts leave the
+  Mac's other apps ([server.md](server.md)). Doesn't change the logits.
+
+Nemotron-H (Bolt, Super, Lightning, Cascade-3):
+
+- `SPLASH_MOE_RELU2_MATRIX=0`: ReLU² experts keep the earlier prefill passes
+  instead of the matrix tile. Same logits under BF16 activations; under `auto`
+  it also turns off the int8 up below, and its cache is kept apart.
+- `SPLASH_MOE_RELU2_INT8=0`: under `auto`, the experts' up projection stays on
+  BF16 activations. Changes the logits; cache kept apart.
+- `SPLASH_DSPARK_MARKOV_Q8=1` (off by default): Lightning's DSpark draft's
+  Markov projection as Q8_0. The target's logits don't change; with
+  `--verify-rows auto` which proposals are accepted can.
+- `SPLASH_NEMOTRON_TREE=0` or `=1`: verifies drafts as a tree. On by default
+  with all experts resident, off when they stream. The target still verifies
+  every accepted token.
+  `SPLASH_NEMOTRON_TREE_MAX_ROWS=N` caps its rows (8 by default with the tree
+  on).
+- `SPLASH_MAMBA2_PREFILL=slices`: the Mamba-2 prefill's earlier 16-row slices
+  instead of one run between state captures; their end states match. For
+  comparing the two.
+- `SPLASH_MAMBA2_SCAN_ROWS=8`, `16`, `32` or `64` (the default): state rows per
+  threadgroup of the Mamba-2 prefill scan. For tuning; the tests cover only
+  the default.
+
+DeepSeek-V4.1-Flash:
+
+- `SPLASH_DS41_CED=1` (off by default): CED prefill
+  ([above](#deepseek-v41-flash)). Changes the logits; cache kept apart.
+  `SPLASH_DS41_CED_LOG=1` logs the chunks and layers it skips.
+- `SPLASH_MOE_CLAMP_MATRIX=1` (off by default): clamped SwiGLU experts on the
+  matrix tile ([above](#deepseek-v41-flash)). Changes the logits; cache kept
+  apart.
+
+Every model:
+
+- `SPLASH_ATTENTION_Q8Q=1` (an experiment, off by default): under BF16
+  activations, attention's queries run INT8 over INT8 KV pages, the
+  projections and experts staying BF16. Lightning's cold prefill logits
+  against BF16 queries: mean KL 0.0089, p99 0.21; a 32K-token prefill took
+  1.8–2.8% less time. **The cache doesn't name it**: keep one setting to a
+  cache directory.
+
+`DEEPSEEK41_*` variables are read only by `dev/tools/deepseek41_forward.mm`, a
+development tool, not by the server.
 
 ## Test hardware and process
 
