@@ -285,9 +285,12 @@ uint64_t arenaBytesOf(const model::ModelMemoryPlan &runtime) noexcept {
 model::ModelMemoryPlan plannedRuntime(const RuntimeResourcesConfig &config, const ModelFiles &files,
                                       const ops::ExecutionPlans &operators, uint32_t requestedContextTokens,
                                       uint32_t lanes, model::StreamedParts parts) {
-  return model::plannedRuntimeMemory(config.model, files.geometry, operators, config.kvFormat, config.stateFormat,
-                                     parts, lanes,
-                                     model::ModelMemoryPlan::plannedWithShardedSelection(requestedContextTokens));
+  model::ModelMemoryPlan plan =
+      model::plannedRuntimeMemory(config.model, files.geometry, operators, config.kvFormat, config.stateFormat, parts,
+                                  lanes, model::ModelMemoryPlan::plannedWithShardedSelection(requestedContextTokens));
+  // The fork's: the draft's selector scratch, as the loaded model's plan holds it (model::plannedRuntimeMemory).
+  plan.sharedDecodePlannedAllocatedBytes += files.selectorBytes[lanes];
+  return plan;
 }
 
 // The stores were sized beside the arenas planned from the files; the loaded model's must be the same.
@@ -725,8 +728,7 @@ StreamedMemoryInputs streamedMemoryInputs(const RuntimeResourcesConfig &config, 
       model::StreamedParts parts{.experts = experts && weights.expertBytes,
                                  .tableRowBytes = table ? weights.tableRowBytes : 0};
       const auto arenas = [&] {
-        return arenaBytesOf(plannedRuntime(config, files, operators, requestedContextTokens, lanes, parts)) +
-               files.selectorBytes[lanes];
+        return arenaBytesOf(plannedRuntime(config, files, operators, requestedContextTokens, lanes, parts));
       };
       inputs.arenaBytes[experts][table] = arenas();
       parts.kv = capabilities.sparseKv && kvLayout.spillable();

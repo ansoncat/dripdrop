@@ -43,8 +43,16 @@ inline MoeInt8Rows moe_int8_rows(device const char *codes, device const float2 *
   return x;
 }
 
-// Threadgroup (x, y): columns 64 x to 64 x + 63 of tile y, the gate in simdgroups 0 and 1 and the up in 2 and 3. Both
-// are rounded to bf16 as the bf16 passes round them.
+// The fork's: an ungated block's (Nemotron-H's) up alone, ReLU² as moe_expert_gguf_up stores it.
+struct MoeInt8Relu2 {
+  static float value(float up, float) {
+    const float x = max(up, 0.0f);
+    return x * x;
+  }
+};
+
+// Threadgroup (x, y): columns 64 x to 64 x + 63 of tile y, the gate in simdgroups 0 and 1 and the up in 2 and 3 (an
+// ungated block's up alone, in 0 and 1). Both are rounded to bf16 as the bf16 passes round them.
 template <uint Shared, class Activation>
 kernel void moe_expert_int8_gate_up(device const char *codes [[buffer(0)]], device const float2 *scales [[buffer(1)]],
                                     device const MoeTileDescriptor *tiles [[buffer(2)]],
@@ -65,7 +73,10 @@ kernel void moe_expert_int8_gate_up(device const char *codes [[buffer(0)]], devi
   const uint t = moe_first_tile(tile_count, p.tiles) + group.y;
   if (t >= moe_end_tile(tile_count, p.tiles)) return;
   const MoeTileDescriptor tile = tiles[t];
-  const ushort up = simd_group / GGUF_PREFILL_INT8_SIMDGROUPS, half_tile = simd_group % GGUF_PREFILL_INT8_SIMDGROUPS;
+  constexpr bool Gated = !is_same<Activation, MoeInt8Relu2>::value;
+  constexpr uint Halves = Gated ? 2 : 1;
+  const ushort up = Gated ? simd_group / GGUF_PREFILL_INT8_SIMDGROUPS : 1,
+               half_tile = simd_group % GGUF_PREFILL_INT8_SIMDGROUPS;
   const MoeGgufSegment s =
       moe_gate_up_segment<Shared>(up, tile.expert, p, slots, chunks, gsw0, gsw1, gsmeta, usw0, usw1, usmeta);
   const float scale = moe_expert_scale(expert_scales, tile.expert, p.experts, up);
@@ -85,7 +96,7 @@ kernel void moe_expert_int8_gate_up(device const char *codes [[buffer(0)]], devi
   };
   const ulong first = ulong(tile.first_row) * p.output_size + group.x * GGUF_PREFILL_INT8_GROUP;
   if (!params.coded) {
-    for (uint i = simd_group * 32 + lane; i < tile.rows * GGUF_PREFILL_INT8_GROUP; i += 2 * GGUF_PREFILL_INT8_THREADS)
+    for (uint i = simd_group * 32 + lane; i < tile.rows * GGUF_PREFILL_INT8_GROUP; i += Halves * GGUF_PREFILL_INT8_THREADS)
       reinterpret_cast<device bfloat *>(output)[first + ulong(i / GGUF_PREFILL_INT8_GROUP) * p.output_size +
                                                 i % GGUF_PREFILL_INT8_GROUP] =
           value(i / GGUF_PREFILL_INT8_GROUP, i % GGUF_PREFILL_INT8_GROUP);
@@ -93,7 +104,7 @@ kernel void moe_expert_int8_gate_up(device const char *codes [[buffer(0)]], devi
   }
   const uint routes = p.input_rows * p.routes_per_row;
   device uint2 *output_scales = reinterpret_cast<device uint2 *>(output + ulong(routes) * p.output_size);
-  for (uint pair = simd_group; 2 * pair < tile.rows; pair += 2 * GGUF_PREFILL_INT8_SIMDGROUPS) {
+  for (uint pair = simd_group; 2 * pair < tile.rows; pair += Halves * GGUF_PREFILL_INT8_SIMDGROUPS) {
     const uint row = 2 * pair + lane / 16;
     Int8Rows::write([&](uint i) { return value(row, i); }, row < tile.rows,
                     reinterpret_cast<device uint *>(output + first + ulong(row) * p.output_size),
@@ -143,6 +154,8 @@ template [[host_name("moe_expert_int8_gate_up_s2")]] kernel MoeExpertInt8GateUpK
     moe_expert_int8_gate_up<2, MoeSiluGate>;
 template [[host_name("moe_expert_int8_gate_up_s0_softcap4_25")]] kernel MoeExpertInt8GateUpKernel
     moe_expert_int8_gate_up<0, SoftcappedSwiglu<4, 25>>;
+template [[host_name("moe_expert_int8_up_s0")]] kernel MoeExpertInt8GateUpKernel
+    moe_expert_int8_gate_up<0, MoeInt8Relu2>;
 template [[host_name("moe_expert_int8_down")]] kernel MoeExpertInt8DownKernel moe_expert_int8_down<1>;
 template [[host_name("moe_expert_int8_down_s2")]] kernel MoeExpertInt8DownKernel moe_expert_int8_down<2>;
 template [[host_name("moe_expert_int8_down_s0")]] kernel MoeExpertInt8DownKernel moe_expert_int8_down<0>;

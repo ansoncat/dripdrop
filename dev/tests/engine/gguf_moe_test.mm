@@ -1089,14 +1089,14 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
     upPasses += pass.ends_with("_up") && !pass.ends_with("_gate_up");
     reluPasses += dispatch.pipelineName == "relu_squared";
     downPasses += pass.ends_with("_down") || chainedGrid;
-    int8 |= pass == "moe_expert_int8_gate_up";
+    int8 |= pass == "moe_expert_int8_gate_up" || pass == "moe_expert_int8_up";
     coded8 |= pass == "moe_expert_int8_down";
   }
   if (kGated)
     require(gateUpPasses == 1 && !upPasses && !reluPasses && downPasses == 1 && (int8 || !coded8),
             label + ": gate and up do not run in one pass before down");
   else
-    require(!int8 && !coded8 && !gateUpPasses && upPasses == 1 && !reluPasses && downPasses == 1,
+    require(!coded8 && !gateUpPasses && upPasses == 1 && !reluPasses && downPasses == 1,
             label + ": the ungated experts do not run fused up then down");
   // An int8 intermediate holds codes, with each group's scale beside the scale times the sum of its codes.
   const uint32_t routes = rows * kRoutes;
@@ -1207,7 +1207,13 @@ MoeRun runPlan(MetalBackend &backend, const Model &m, Buffers &b, const MoePlan 
           // bf16(relu(bf16(u))^2), monotonic in u: inside the values of the
           // up interval's ends.
           const Dot u = scaled(gu.up[n], m.scale(1, expert));
-          const double eu = projectionBound(u, true);
+          // An int8 up adds its activations' rounding (moe_expert_int8_up_s0).
+          const double eu =
+              int8 ? projectionBound(u, false) +
+                         m.scale(1, expert) *
+                             int8ActivationError(
+                                 x, (isShared ? m.shared[1] : m.routed[1]).row(place * kIntermediate + n), kHidden)
+                   : projectionBound(u, true);
           const auto relu2 = [](double v) { return v > 0 ? v * v : 0.0; };
           const double lo = relu2(bf16(u.value - eu)), hi = relu2(bf16(u.value + eu));
           const double slack = std::ldexp(hi, -8) + 1e-7;
@@ -1466,15 +1472,15 @@ int int8Experts(MetalBackend &backend) {
   Buffers b = randomRows(backend, kMaximumRows, rng);
   // Routed gate and up, routed down, shared; the blocks of 256 inputs need whole ones.
   std::vector<std::array<const char *, 3>> sets{{"af4g64", "af5g64", "af5g64"}, {"af3g64", "af4g64", "af4g64"},
-                                                {"iq4nl", "af5g64", "q80"}};
+                                                {"iq4nl", "af5g64", "q80"}, {"q80", "q80", "q80"}};
   if (kHidden % 256 == 0 && kIntermediate % 256 == 0)
     sets.insert(sets.end(), {{"q4k", "q5k", "q80"}, {"iq3xxs", "iq4xs", "iq2xxs"}, {"q5k", "q6k", "iq4xs"}});
   for (const auto &[gateUp, down, shared] : sets) {
     const Fmt g = fmtNamed(gateUp), d = fmtNamed(down), s = fmtNamed(shared);
     const Model m = makeModel(backend, kShape, {g, g, d, s, s, s}, rng);
     std::map<std::pair<uint32_t, uint32_t>, GateUp> products;
-    // Ungated experts have no gate to run in int8 (selectMoe keeps them staged).
-    const bool takes = kGated && splash::ops::moeInt8GateUp(m.weights),
+    // Ungated experts run their up alone in int8 (moe_expert_int8_up_s0), their down staged.
+    const bool takes = splash::ops::moeInt8GateUp(m.weights),
                takesDown = kGated && splash::ops::moeInt8Down(m.weights);
     const std::string name = std::string(gateUp) + "/" + down + "/" + shared;
     for (const bool on : {true, false}) {
@@ -1494,7 +1500,7 @@ int int8Experts(MetalBackend &backend) {
           return std::ranges::any_of(graph.dispatches(),
                                      [&](const ComputeDispatch &x) { return x.pipelineName.starts_with(pass); });
         };
-        if (runs("moe_expert_int8_gate_up") != (on && takes) ||
+        if (runs(kGated ? "moe_expert_int8_gate_up" : "moe_expert_int8_up") != (on && takes) ||
             runs("moe_expert_int8_down") != (on && takesDown)) {
           printf("  %s: other passes than its formats' take int8 rows FAIL\n", label.c_str());
           ++failures;

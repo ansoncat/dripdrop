@@ -191,7 +191,7 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
   const MoeGgufExpertParams downParams{intermediate, hidden, shape.experts, down.routed.formatId,
                                        down.shared.formatId, floorSlots, chunkSlots, range, 0.0f};
   const std::array<uint32_t, 2> downFormats = passFormats<2>({down.routed.formatId, down.shared.formatId});
-  // The int8 passes run SwiGLU alone (selectMoe), never an ungated block's.
+  // An ungated block's int8 pass is its up alone (selectMoe).
   const Int8Runs int8 = int8Runs(plan, weights);
   if (shape.activation == MoeActivation::SwiGlu) {
     // One pair table where gate and up share their formats, one each otherwise.
@@ -245,6 +245,26 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
     }
     graph.specialize({{MOE_CONSTANT_FORMAT0, gateUpFormats[0]}, {MOE_CONSTANT_FORMAT1, gateUpFormats[1]},
                       {MOE_CONSTANT_FORMAT2, gateUpFormats[2]}, {MOE_CONSTANT_FORMAT3, gateUpFormats[3]}});
+    graph.addresses(weights.chunks.planes());
+  } else if (int8.gateUp) {
+    // The fork's: the int8 up of an ungated block, ReLU² fused into its store, its gate formats the up's.
+    if (range != MOE_TILES_LOADED)
+      addGgufPrefillInt8Quantize(graph, buffers.input, scratch.inputCodes, scratch.inputScales, hidden, plan.rows(),
+                                 plan.rows(), LinearInput::Int8ByRow);
+    const MoeGgufGateUpParams upParams{hidden, intermediate, shape.experts, up.routed.formatId, up.shared.formatId,
+                                       up.routed.formatId, up.shared.formatId, floorSlots, chunkSlots, range,
+                                       plan.rows(), shape.routesPerToken(), 0.0f};
+    graph.add("moe_expert_int8_up" + slices,
+              {scratch.inputCodes, scratch.inputScales, scratch.tileDescriptors, scratch.tileCount,
+               up.shared.plane0, up.shared.plane1Slot(), up.shared.meta,
+               up.shared.plane0, up.shared.plane1Slot(), up.shared.meta,
+               scratch.expertIntermediate, slots, weights.expertScales, scratch.groupedRoutes},
+              MoeInt8GateUpParams{upParams, int8.down}, {group.gate_up_columns, tiles, 1}, gateUpGrid,
+              {GGUF_PREFILL_INT8_THREADS, 1, 1});
+    const std::array<uint32_t, 4> upFormats =
+        passFormats<4>({up.routed.formatId, up.shared.formatId, up.routed.formatId, up.shared.formatId});
+    graph.specialize({{MOE_CONSTANT_FORMAT0, upFormats[0]}, {MOE_CONSTANT_FORMAT1, upFormats[1]},
+                      {MOE_CONSTANT_FORMAT2, upFormats[2]}, {MOE_CONSTANT_FORMAT3, upFormats[3]}});
     graph.addresses(weights.chunks.planes());
   } else {
     // The fork's: up alone, projection 1, with ReLU^2 fused into its store into expertIntermediate (on the matrix

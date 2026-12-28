@@ -450,13 +450,14 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
   const uint64_t routes = uint64_t{rows} * shape.expertsPerToken;
   MoeConfig config;
   config.router = selectFloatPlan(calibration, rows, shape.experts, routerFormat, shape.hiddenSize);
-  // The matrix tile's kernels are the plain SwiGLU's and the fork's ungated block's (Nemotron-H's ReLU²,
-  // moe_expert_gguf_matrix_up_s0, SPLASH_MOE_RELU2_MATRIX=0 to keep it on the passes below); a clamped SwiGLU
-  // (DeepSeek-V4.1's swigluLimit) keeps the passes below, whose kernels compile it.
-  static const bool relu2Matrix = [] {
-    const char *v = std::getenv("SPLASH_MOE_RELU2_MATRIX");
+  // The matrix tile's kernels are SwiGLU's, clamped too (DeepSeek-V4.1's swigluLimit, which MoeGateUpWeights
+  // carry; the fork's, SPLASH_MOE_CLAMP_MATRIX=0 to keep it on the passes below: 9% of its gate/up, 12-28), and the
+  // fork's ungated block's (Nemotron-H's ReLU², moe_expert_gguf_matrix_up_s0, SPLASH_MOE_RELU2_MATRIX=0 likewise).
+  const auto on = [](const char *name) {
+    const char *v = std::getenv(name);
     return !(v && std::string_view(v) == "0");
-  }();
+  };
+  static const bool relu2Matrix = on("SPLASH_MOE_RELU2_MATRIX"), clampMatrix = on("SPLASH_MOE_CLAMP_MATRIX");
   // Of a prefill chunk's rows alone: a decode step's ungated passes, its 5-8 lanes' 80-128 rows too, stay the
   // staged ones. Of blocks of no expert read by grid entry (Lightning's Q8_0), whose sums the matrix tile adds
   // in the staged passes' order: Bolt's IQ2_XXS and Super's IQ3_XXS ups keep the staged passes, and their outputs.
@@ -464,13 +465,16 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
                        !shape.anyGridLookupExperts && step == StepKind::Prefill && rows > kMaximumDecodeTileRows;
   const bool swiglu = shape.activation == MoeActivation::SwiGlu;
   if (calibration.matmulLanes == MatmulLanes::Quads && !shape.trellisExperts &&
-      ((swiglu && shape.swigluLimit == 0.0f) || ungated)) {
+      ((swiglu && (shape.swigluLimit == 0.0f || clampMatrix)) || ungated)) {
     config.expertTile = MoeExpertTile::M32;
     config.matrixTile = true;
-    config.int8Passes = shape.int8Routes && swiglu && int8PrefillPaths(calibration, int8Activations, step) &&
+    // The fork's: an ungated block's int8 up pass (moe_expert_int8_up_s0), SPLASH_MOE_RELU2_INT8=0 to keep it bf16.
+    static const bool relu2Int8 = on("SPLASH_MOE_RELU2_INT8");
+    config.int8Passes = shape.int8Routes && (swiglu || (ungated && relu2Int8)) &&
+                        int8PrefillPaths(calibration, int8Activations, step) &&
                         rows > kMaximumDecodeTileRows && routes >= uint64_t{shape.int8Routes} * shape.experts;
     const uint32_t downColumns = shape.hiddenSize / GGUF_TILE_COLUMNS;
-    // The int8 and the chained kernels run SwiGLU's gate/up pass alone (an ungated block's up pass is apart).
+    // The chained kernels run SwiGLU's gate/up pass alone (an ungated block's up pass is apart).
     config.chainedPasses = !config.int8Passes && swiglu &&
                            rows <= (shape.gridLookupExperts ? calibration.moe.gridChainedRows
                                                             : calibration.moe.matrixChainedRows) &&

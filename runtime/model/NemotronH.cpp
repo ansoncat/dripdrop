@@ -77,6 +77,9 @@ NemotronHLayerWeights readLayer(WeightFile &file, const NemotronHLayout &layout,
     m.shape = layout.moeBlockShape();
     m.shape.experts = count;
     m.shape.expertIntermediateSize = NemotronHLayout::layerExpertWidth(layout, index);
+    // The fork's: the block's int8 up pass, where its format takes int8 rows (moe_expert_int8_up_s0).
+    const ops::BlockMoeWeights *const self = &m.experts;
+    m.shape.int8Routes = ops::moeInt8Routes({&self, 1});
     if (!m.shape.valid()) throw WeightStoreError("Nemotron-H MoE block has no compiled shape");
     layer.block = std::move(m);
     break;
@@ -170,6 +173,7 @@ QwenTargetGeometry qwenTargetGeometry(const NemotronHWeights &weights, std::span
         },
         layer.block);
   geometry.moeRouterFormat = ops::moeRouterFormat(moeBlocks);
+  geometry.moeInt8Routes = ops::moeInt8Routes(moeBlocks);
   geometry.prefillProjections = geometry.decodeProjections;
   geometry.include(weights.logitsProjection);
   // The draft's head over its subset of the vocabulary (QwenTargetGeometry::finish).

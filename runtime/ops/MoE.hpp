@@ -265,11 +265,14 @@ struct BlockMoeWeights final {
          (!p.shared.outputSize || quant_moe_int8_format(p.shared.formatId));
 }
 [[nodiscard]] inline bool moeInt8GateUp(const BlockMoeWeights &block) noexcept {
-  return moeInt8Projection(block.gate) && moeInt8Projection(block.up);
+  // The fork's: an ungated block (Nemotron-H's ReLU², no gate) by its up alone.
+  const bool ungated = !block.gate.routed.outputSize && !block.gate.routed.inputSize;
+  return (ungated || moeInt8Projection(block.gate)) && moeInt8Projection(block.up);
 }
 [[nodiscard]] inline bool moeInt8Down(const BlockMoeWeights &block) noexcept {
   const BlockExpertProjection &p = block.down;
-  return moeInt8GateUp(block) && quant_moe_int8_down_format(p.routed.formatId) &&
+  // The fork's: an ungated block's down stays bf16, its ReLU² products' range too wide for a group's int8 step.
+  return moeInt8GateUp(block) && block.gate.routed.outputSize && quant_moe_int8_down_format(p.routed.formatId) &&
          (!p.shared.outputSize || quant_moe_int8_down_format(p.shared.formatId));
 }
 // One chunk of all `slots` experts, slot e expert e.
