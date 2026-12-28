@@ -10,6 +10,7 @@
 #include "engine/MemoryGovernor.hpp"
 #include "engine/KvPageTier.hpp"
 #include "ops/PageStorage.hpp"
+#include "ops/MoE.hpp"
 #include "model/KvBlockCache.hpp"
 #include "model/ExpertStoreStats.hpp"
 #include "model/KvHistoryStream.hpp"
@@ -66,10 +67,15 @@ struct RuntimeCacheIdentity {
   // DeepSeek-V4.1's CED prefill (model::deepseek41CedRequested), which
   // computes other pages and states than a full prefill.
   bool deepseek41Ced = false;
-  // The fork's: DeepSeek-V4.1's experts on the matrix tile (MoeSwitches::clampMatrix), and Nemotron-H's experts'
-  // up kept bf16 under auto activations (!MoeSwitches::relu2Int8): each moves the logits.
+  // The fork's: DeepSeek-V4.1's experts on the matrix tile, and Nemotron-H's experts' up kept bf16 under auto
+  // activations (nameMoeSwitches): each moves the logits.
   bool moeClampMatrix = false, moeRelu2Bf16Up = false;
 };
+
+// The fork's: sets the MoE switches of `identity`, whose activations are set, that move `target`'s logits. Nemotron-H's
+// int8 up runs on the matrix tile only, so either ReLU² switch off keeps it bf16.
+void nameMoeSwitches(RuntimeCacheIdentity &identity, const model::TargetLayout &target,
+                     const ops::MoeSwitches &switches);
 
 [[nodiscard]] RuntimeCacheIdentity makeRuntimeCacheIdentity(std::string_view combinedManifestSha256,
                                                             std::string_view targetManifestSha256,

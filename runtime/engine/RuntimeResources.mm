@@ -545,6 +545,14 @@ RuntimeCacheIdentity makeRuntimeCacheIdentity(std::string_view combinedManifestS
   return result;
 }
 
+void nameMoeSwitches(RuntimeCacheIdentity &identity, const model::TargetLayout &target,
+                     const ops::MoeSwitches &switches) {
+  identity.moeClampMatrix = std::holds_alternative<model::DeepSeek41Layout>(target) && switches.clampMatrix;
+  identity.moeRelu2Bf16Up = std::holds_alternative<model::NemotronHLayout>(target) &&
+                            identity.activations != ops::Int8Activations::Off &&
+                            !(switches.relu2Matrix && switches.relu2Int8);
+}
+
 std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
                                      const model::CompositeStateLayout &states) {
   const kv::Layout &kv = identity.kvLayout;
@@ -1064,11 +1072,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     cacheIdentity.activations = operators.linear().int8Activations();
     cacheIdentity.deepseek41Ced =
         std::holds_alternative<model::DeepSeek41Layout>(loaded.descriptor.target) && model::deepseek41CedRequested();
-    cacheIdentity.moeClampMatrix =
-        std::holds_alternative<model::DeepSeek41Layout>(loaded.descriptor.target) && ops::moeSwitches().clampMatrix;
-    cacheIdentity.moeRelu2Bf16Up = std::holds_alternative<model::NemotronHLayout>(loaded.descriptor.target) &&
-                                   cacheIdentity.activations != ops::Int8Activations::Off &&
-                                   !ops::moeSwitches().relu2Int8;
+    nameMoeSwitches(cacheIdentity, loaded.descriptor.target, ops::moeSwitches());
   } catch (const std::exception &error) {
     throw RuntimeResourcesError(RuntimeResourceStage::ModelLoading, error.what(), memoryPlan.breakdown().describe());
   }

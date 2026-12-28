@@ -541,6 +541,26 @@ void testPersistentCacheNamespace() {
                 persistentCacheNamespace(up, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout) &&
                 persistentCacheNamespace(up, model.stateLayout) != persistentCacheNamespace(clamp, model.stateLayout),
             "a MoE switch that moves the logits shared the default's cache namespace");
+    // Which switches name which targets: Nemotron-H's int8 up is off under BF16 activations or either ReLU² switch off.
+    const auto named = [&](const model::TargetLayout &target, ops::Int8Activations activations, ops::MoeSwitches switches) {
+      RuntimeCacheIdentity identity = automatic;
+      identity.activations = activations;
+      nameMoeSwitches(identity, target, switches);
+      return std::pair{identity.moeClampMatrix, identity.moeRelu2Bf16Up};
+    };
+    const model::TargetLayout nemotron = model::NemotronHLayout{}, deepseek = model::DeepSeek41Layout{},
+                              qwen = model::Qwen3_8Layout{};
+    const auto on = automatic.activations, off = ops::Int8Activations::Off;
+    using P = std::pair<bool, bool>;
+    require(named(nemotron, on, {}) == P{false, false} &&
+                named(nemotron, on, {.relu2Int8 = false}) == P{false, true} &&
+                named(nemotron, on, {.relu2Matrix = false}) == P{false, true} &&
+                named(nemotron, off, {.relu2Int8 = false}) == P{false, false} &&
+                named(nemotron, on, {.clampMatrix = true}) == P{false, false} &&
+                named(deepseek, on, {.clampMatrix = true}) == P{true, false} &&
+                named(deepseek, on, {.relu2Int8 = false}) == P{false, false} &&
+                named(qwen, on, {.relu2Matrix = false, .relu2Int8 = false, .clampMatrix = true}) == P{false, false},
+            "the MoE switches named the wrong targets' cache namespaces");
   }
   // Format 3's name was 0b4ff9eaa3b883eed2a98ac9a4fc5b93: 1.9.1 wrote copies computed from misread experts under it.
   require(name == "615aee96cea4ae32683cf4f7085586e4" &&

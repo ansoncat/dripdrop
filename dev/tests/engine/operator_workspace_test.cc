@@ -295,6 +295,11 @@ void moe() {
             "an int8 MoE plan holds gathered codes, or too few of its intermediate's");
     rejects([&] { (void)MoE::plan(shape, 64, {.expertTile = MoeExpertTile::M32, .int8Passes = true}); },
             "invalid MoE int8 passes", "int8 passes without the matrix tile were planned");
+    rejects([&] {
+      MoeShape clamped = shape;
+      clamped.swigluLimit = 10.0f;
+      (void)MoE::plan(clamped, 2048, {.expertTile = MoeExpertTile::M32, .int8Passes = true, .matrixTile = true});
+    }, "invalid MoE int8 passes", "int8 passes for a clamped SwiGLU were planned");
     rejects([&] { (void)MoE::plan(shape, 64, {.expertTile = MoeExpertTile::M8, .matrixTile = true}); },
             "invalid MoE matrix tile", "8-row tiles on the matrix tile were planned");
     rejects([&] {

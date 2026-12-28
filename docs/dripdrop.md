@@ -196,15 +196,19 @@ activations, int8 KV, greedy):
   It needs a draft whose `markov_rank` is a multiple of 32, as NVIDIA's is.
 
 With `--activations auto`, those prefill chunks also run the experts' up
-projection on int8 rows once enough routes reach each expert; the down
+projection on int8 rows when the chunk has enough routes per expert on
+average; the down
 projection stays BF16, as do all experts under BF16 activations. In one session
 (Q8_0 weights, int8 KV, each prefill run twice), a 32K-token prefill took
-2.7–3.2% less time than `auto` without it; of a 5.3K-token one, Lightning's
-took 1.9% less and Cascade-3's showed no clear gain. Against BF16 activations,
+2.7–3.2% less time than `auto` without it. At 5.3K tokens, Lightning took
+1.9% less time and Cascade-3 showed no clear gain. Against BF16 activations,
 mean KL at 96 positions was 0.008 without the int8 up and 0.016 with it for
 Lightning, and 0.018 and 0.015 for Cascade-3. `SPLASH_MOE_RELU2_INT8=0` in the
-server's environment keeps the up on BF16 activations; the persistent prefix
-cache written with one setting isn't read with the other.
+server's environment keeps the up on BF16 activations, as does
+`SPLASH_MOE_RELU2_MATRIX=0`; under `auto`, each keeps a persistent prefix cache
+apart from the default one. A cache written under `auto` by a build before
+this one computed the up on BF16 activations and is read as the default's:
+clear it, or give `--cache-dir` a new directory.
 
 ## DeepSeek-V4.1-Flash
 
@@ -227,7 +231,7 @@ with these changes:
   4.7K-token prompt by 9%, but the whole prefill didn't get faster in that
   run, and two short decode prompts gave mixed results. It moves the logits: at
   96 positions on six prompts, mean KL 0.012 and p99 0.078 against the default
-  path, whose logits repeat bit for bit, with the same top token at 94. Its
+  path, which matched bit for bit in two runs, with the same top token at 94. Its
   persistent prefix cache is kept apart from the default one.
 
 ```bash
