@@ -207,9 +207,7 @@ mean KL at 96 positions was 0.008 without the int8 up and 0.016 with it for
 Lightning, and 0.018 and 0.015 for Cascade-3. `SPLASH_MOE_RELU2_INT8=0` in the
 server's environment keeps the up on BF16 activations, as does
 `SPLASH_MOE_RELU2_MATRIX=0`; under `auto`, each keeps a persistent prefix cache
-apart from the default one. A cache written under `auto` by a build before
-this one computed the up on BF16 activations and is read as the default's:
-clear it, or give `--cache-dir` a new directory.
+apart from the default one.
 
 ## DeepSeek-V4.1-Flash
 
@@ -232,7 +230,8 @@ with these changes:
   4.7K-token prompt by 9%, but the whole prefill didn't get faster in that
   run, and two short decode prompts gave mixed results. It moves the logits: at
   96 positions on six prompts, mean KL 0.012 and p99 0.078 against the default
-  path, which matched bit for bit in two runs, with the same top token at 94. Its
+  path, which matched bit for bit in two runs. The top token matched at 94 of 96
+  positions. Its
   persistent prefix cache is kept apart from the default one.
 
 ```bash
@@ -435,19 +434,23 @@ as wrong, and only videos up to 256 MiB were used.
 
 ## Switches
 
-The fork's settings beside upstream's, read once from the server's
-environment at startup (environment variables) or given to `splash serve`
-(options). "Logits" says whether a setting changes the numbers the model
-computes; where it does and the persistent prefix cache keeps it apart, a cache
-written under one setting isn't read under the other.
+The fork's settings in addition to upstream's. Set environment variables before
+starting the server; pass options to `splash serve`. "Logits" says whether a
+setting changes the numbers the model computes; where it does and the
+persistent prefix cache keeps it apart, a cache written under one setting isn't
+read under the other.
 
 Options:
 
 - `--control-vector PATH`, `--control-vector-layers FIRST-LAST`: Flash-Next's
   control vector ([above](#qwen38-flash-next-control-vector)). Changes the
   logits; a request with `"control_vector": false` gets the model's own.
-- `--host-reserve SIZE`: host memory that caches and streamed experts leave the
-  Mac's other apps ([server.md](server.md)). Doesn't change the logits.
+  Prefixes are keyed separately.
+- `--host-reserve SIZE`: spare host memory that caches and streamed experts
+  leave for the Mac's other apps before they grow ([server.md](server.md)).
+  Changes memory headroom, not model precision.
+- `--video-fps`, `--video-max-frames`, `--video-pruning`: Nemotron 3.5's video
+  input ([above](#nemotron-35)).
 
 Nemotron-H (Bolt, Super, Lightning, Cascade-3):
 
@@ -457,36 +460,42 @@ Nemotron-H (Bolt, Super, Lightning, Cascade-3):
 - `SPLASH_MOE_RELU2_INT8=0`: under `auto`, the experts' up projection stays on
   BF16 activations. Changes the logits; cache kept apart.
 - `SPLASH_DSPARK_MARKOV_Q8=1` (off by default): Lightning's DSpark draft's
-  Markov projection as Q8_0. The target's logits don't change; with
-  `--verify-rows auto` which proposals are accepted can.
+  Markov projection as Q8_0. This quantizes only the draft projection: the
+  target still verifies its proposals, and with `--verify-rows auto` it can
+  change which rows the target scores. The draft's `markov_rank` must be a
+  multiple of 32.
 - `SPLASH_NEMOTRON_TREE=0` or `=1`: verifies drafts as a tree. On by default
-  with all experts resident, off when they stream. The target still verifies
-  every accepted token.
-  `SPLASH_NEMOTRON_TREE_MAX_ROWS=N` caps its rows (8 by default with the tree
-  on).
-- `SPLASH_MAMBA2_PREFILL=slices`: the Mamba-2 prefill's earlier 16-row slices
-  instead of one run between state captures; their end states match. For
-  comparing the two.
+  with all experts resident, off when they stream; a Markov draft still
+  proposes one chain. The target still verifies every accepted token.
+  `SPLASH_NEMOTRON_TREE_MAX_ROWS=N` caps the verified rows, with the tree on
+  (8 by default) or off (16).
+- `SPLASH_MAMBA2_PREFILL=slices`: the Mamba-2 prefill's earlier slices of up
+  to 16 rows instead of one run between state captures; their end states
+  match. For comparing the two.
 - `SPLASH_MAMBA2_SCAN_ROWS=8`, `16`, `32` or `64` (the default): state rows per
-  threadgroup of the Mamba-2 prefill scan. For tuning; the tests cover only
-  the default.
+  threadgroup of the Mamba-2 prefill scan, for tuning. The kernel tests compare
+  all four widths bit for bit; other values are refused at the first prefill.
 
 DeepSeek-V4.1-Flash:
 
 - `SPLASH_DS41_CED=1` (off by default): CED prefill
   ([above](#deepseek-v41-flash)). Changes the logits; cache kept apart.
-  `SPLASH_DS41_CED_LOG=1` logs the chunks and layers it skips.
+  `SPLASH_DS41_CED_LOG=1` logs the chunks and layers it skips, when CED is
+  active.
 - `SPLASH_MOE_CLAMP_MATRIX=1` (off by default): clamped SwiGLU experts on the
   matrix tile ([above](#deepseek-v41-flash)). Changes the logits; cache kept
   apart.
 
-Every model:
+Paged attention (models other than DeepSeek-V4.1-Flash and Inkling 2):
 
-- `SPLASH_ATTENTION_Q8Q=1` (an experiment, off by default): under BF16
-  activations, attention's queries run INT8 over INT8 KV pages, the
-  projections and experts staying BF16. Lightning's cold prefill logits
-  against BF16 queries: mean KL 0.0089, p99 0.21; a 32K-token prefill took
-  1.8–2.8% less time. Cache kept apart.
+- `SPLASH_ATTENTION_Q8Q=1` (an experiment, off by default): with int8 KV, lets
+  eligible paged attention run int8 queries where the model doesn't otherwise:
+  under BF16 activations, and under `auto` for models whose `auto` quantizes
+  every step's activations, such as Muse Glimmer. Projection and expert
+  precision don't change. On Lightning (Q8_0 weights, BF16 activations, int8
+  KV), cold prefill logits against BF16 queries: mean KL 0.0089, p99 0.21,
+  past our KL threshold; a 32K-token prefill took 1.8–2.8% less time. Its
+  cache is kept apart wherever `auto` doesn't already run int8 queries.
 
 `DEEPSEEK41_*` variables are read only by `dev/tools/deepseek41_forward.mm`, a
 development tool, not by the server.
