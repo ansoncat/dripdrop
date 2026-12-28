@@ -304,6 +304,9 @@ MoePlan::MoePlan(MoeShape shape, uint32_t rows, MoeConfig config)
     : shape_(shape), rows_(rows), config_(config) {
   if (config.int8Passes && !config.matrixTile)
     throw std::invalid_argument("invalid MoE int8 passes: a plan without the matrix tile");
+  // The fork's: the int8 gate/up's activation takes no clamp (moe_int8.metal).
+  if (config.int8Passes && shape.swigluLimit > 0.0f)
+    throw std::invalid_argument("invalid MoE int8 passes: a clamped SwiGLU");
   if (config.expertTile == MoeExpertTile::M16 && shape.sharedSlices != 1)
     throw std::invalid_argument("invalid MoE expert tiles: 16-row passes run one shared slice alone");
   if (config.chainedPasses &&

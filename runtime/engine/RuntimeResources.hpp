@@ -66,6 +66,9 @@ struct RuntimeCacheIdentity {
   // DeepSeek-V4.1's CED prefill (model::deepseek41CedRequested), which
   // computes other pages and states than a full prefill.
   bool deepseek41Ced = false;
+  // The fork's: DeepSeek-V4.1's experts on the matrix tile (MoeSwitches::clampMatrix), and Nemotron-H's experts'
+  // up kept bf16 under auto activations (!MoeSwitches::relu2Int8): each moves the logits.
+  bool moeClampMatrix = false, moeRelu2Bf16Up = false;
 };
 
 [[nodiscard]] RuntimeCacheIdentity makeRuntimeCacheIdentity(std::string_view combinedManifestSha256,

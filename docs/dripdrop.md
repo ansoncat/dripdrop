@@ -196,14 +196,15 @@ activations, int8 KV, greedy):
   It needs a draft whose `markov_rank` is a multiple of 32, as NVIDIA's is.
 
 With `--activations auto`, those prefill chunks also run the experts' up
-projection on int8 rows; the down projection stays BF16, as do all experts with
-BF16 activations, which our own entries use. In one session (Q8_0 weights,
-int8 KV, each prefill run twice), a 32K-token prefill took 2.7–3.2% less time
-than `auto` without it; of a 5.3K-token one, Lightning's took 1.9% less and
-Cascade-3's no less. `auto` already moves the logits away from BF16 activations'
-(mean KL at 96 positions: Lightning 0.008, Cascade-3 0.018), and the int8 up
-moves them by about as much again (0.016 and 0.015). `SPLASH_MOE_RELU2_INT8=0`
-keeps the BF16 up.
+projection on int8 rows once enough routes reach each expert; the down
+projection stays BF16, as do all experts under BF16 activations. In one session
+(Q8_0 weights, int8 KV, each prefill run twice), a 32K-token prefill took
+2.7–3.2% less time than `auto` without it; of a 5.3K-token one, Lightning's
+took 1.9% less and Cascade-3's showed no clear gain. Against BF16 activations,
+mean KL at 96 positions was 0.008 without the int8 up and 0.016 with it for
+Lightning, and 0.018 and 0.015 for Cascade-3. `SPLASH_MOE_RELU2_INT8=0` in the
+server's environment keeps the up on BF16 activations; the persistent prefix
+cache written with one setting isn't read with the other.
 
 ## DeepSeek-V4.1-Flash
 
@@ -220,13 +221,14 @@ with these changes:
   It computes other pages and states than a full prefill, so its persistent
   prefix cache is kept apart from the default one.
 - A local DSpark GGUF can be passed as `--draft-model` beside `--model-dir`.
-- `SPLASH_MOE_CLAMP_MATRIX=1` (opt-in) runs the experts' clamped SwiGLU on the
-  matrix tile. On `1214` `UD-IQ1_S` (auto activations, a 46 GB budget), it cut
-  the gate and up projections' GPU time on a 4.7K-token prompt by 9%, but
-  prefill and decode, which wait on streamed experts, took no less time. Its
-  grid lookup sums run in another order: at 96 positions on six prompts, mean
-  KL 0.012 and p99 0.078 against the default path, whose logits repeat bit for
-  bit, with the same top token at 94.
+- `SPLASH_MOE_CLAMP_MATRIX=1` in the server's environment (opt-in) runs the
+  experts' clamped SwiGLU on the matrix tile. On `1214` `UD-IQ1_S` (auto
+  activations, BF16 KV), it cut the gate and up projections' GPU time on a
+  4.7K-token prompt by 9%, but the whole prefill didn't get faster in that
+  run, and two short decode prompts gave mixed results. It moves the logits: at
+  96 positions on six prompts, mean KL 0.012 and p99 0.078 against the default
+  path, whose logits repeat bit for bit, with the same top token at 94. Its
+  persistent prefix cache is kept apart from the default one.
 
 ```bash
 ./splash serve --model unsloth/DeepSeek-V4.1-Flash-1017-GGUF:UD-IQ1_S \

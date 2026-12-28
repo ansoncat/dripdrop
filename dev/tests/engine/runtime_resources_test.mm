@@ -533,6 +533,14 @@ void testPersistentCacheNamespace() {
     ced.deepseek41Ced = true;
     require(persistentCacheNamespace(ced, model.stateLayout) != persistentCacheNamespace(bf16, model.stateLayout),
             "DeepSeek-V4.1's CED prefill shared a full prefill's cache namespace");
+    // The fork's MoE switches that move the logits: each a namespace of its own.
+    RuntimeCacheIdentity clamp = automatic, up = automatic;
+    clamp.moeClampMatrix = true;
+    up.moeRelu2Bf16Up = true;
+    require(persistentCacheNamespace(clamp, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout) &&
+                persistentCacheNamespace(up, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout) &&
+                persistentCacheNamespace(up, model.stateLayout) != persistentCacheNamespace(clamp, model.stateLayout),
+            "a MoE switch that moves the logits shared the default's cache namespace");
   }
   // Format 3's name was 0b4ff9eaa3b883eed2a98ac9a4fc5b93: 1.9.1 wrote copies computed from misread experts under it.
   require(name == "615aee96cea4ae32683cf4f7085586e4" &&

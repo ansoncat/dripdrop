@@ -445,23 +445,29 @@ bool moeGridLookupExperts(std::span<const BlockMoeWeights *const> blocks) noexce
 }
 
 // Staged experts take 8-row tiles while an expert averages at most one row; int8 passes need enough routes to pay.
+const MoeSwitches &moeSwitches() noexcept {
+  static const MoeSwitches switches = [] {
+    const auto is = [](const char *name, std::string_view value) {
+      const char *v = std::getenv(name);
+      return v && std::string_view(v) == value;
+    };
+    return MoeSwitches{.relu2Matrix = !is("SPLASH_MOE_RELU2_MATRIX", "0"),
+                       .relu2Int8 = !is("SPLASH_MOE_RELU2_INT8", "0"),
+                       .clampMatrix = is("SPLASH_MOE_CLAMP_MATRIX", "1")};
+  }();
+  return switches;
+}
+
 MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Activations, StepKind step,
                     const MoeShape &shape, uint32_t routerFormat, uint32_t rows) noexcept {
   const uint64_t routes = uint64_t{rows} * shape.expertsPerToken;
   MoeConfig config;
   config.router = selectFloatPlan(calibration, rows, shape.experts, routerFormat, shape.hiddenSize);
   // The matrix tile's kernels are SwiGLU's, clamped too (DeepSeek-V4.1's swigluLimit, which MoeGateUpWeights
-  // carry; the fork's, with SPLASH_MOE_CLAMP_MATRIX=1 only: 9% of its gate/up but no gain in prefill or decode,
-  // which wait on streamed experts, and its grid-lookup sums change the logits, mean KL 0.012, 12-28), and the
+  // carry; the fork's, with SPLASH_MOE_CLAMP_MATRIX=1 only: 9% of its gate/up's GPU time but no faster
+  // prefill or decode in the runs measured, and the logits moved, mean KL 0.012, 12-28), and the
   // fork's ungated block's (Nemotron-H's ReLU², moe_expert_gguf_matrix_up_s0; SPLASH_MOE_RELU2_MATRIX=0 keeps its passes below).
-  const auto on = [](const char *name) {
-    const char *v = std::getenv(name);
-    return !(v && std::string_view(v) == "0");
-  };
-  static const bool relu2Matrix = on("SPLASH_MOE_RELU2_MATRIX"), clampMatrix = [] {
-    const char *v = std::getenv("SPLASH_MOE_CLAMP_MATRIX");
-    return v && std::string_view(v) == "1";
-  }();
+  const auto [relu2Matrix, relu2Int8, clampMatrix] = moeSwitches();
   // Of a prefill chunk's rows alone: a decode step's ungated passes, its 5-8 lanes' 80-128 rows too, stay the
   // staged ones. Of blocks of no expert read by grid entry (Lightning's Q8_0), whose sums the matrix tile adds
   // in the staged passes' order: Bolt's IQ2_XXS and Super's IQ3_XXS ups keep the staged passes, and their outputs.
@@ -473,7 +479,6 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
     config.expertTile = MoeExpertTile::M32;
     config.matrixTile = true;
     // The fork's: an ungated block's int8 up pass (moe_expert_int8_up_s0), SPLASH_MOE_RELU2_INT8=0 to keep it bf16.
-    static const bool relu2Int8 = on("SPLASH_MOE_RELU2_INT8");
     // The int8 gate/up's activation takes no clamp (moe_int8.metal): a clamped SwiGLU keeps the bf16 passes.
     config.int8Passes = shape.int8Routes && ((swiglu && shape.swigluLimit == 0.0f) || (ungated && relu2Int8)) &&
                         int8PrefillPaths(calibration, int8Activations, step) &&

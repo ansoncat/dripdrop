@@ -584,6 +584,9 @@ std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
   if (identity.activations == ops::Int8Activations::Off) canonical << "activations bf16\n";
   // Without CED the line is left out, so the caches written before it stay valid.
   if (identity.deepseek41Ced) canonical << "deepseek41 ced\n";
+  // The fork's: left out at their defaults too.
+  if (identity.moeClampMatrix) canonical << "moe clamp matrix\n";
+  if (identity.moeRelu2Bf16Up) canonical << "moe relu2 bf16 up\n";
   // 128 bits name it.
   return model::weightDigest(canonical.str()).substr(0, CacheDirectory::kNamespaceDigits);
 }
@@ -1061,6 +1064,11 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     cacheIdentity.activations = operators.linear().int8Activations();
     cacheIdentity.deepseek41Ced =
         std::holds_alternative<model::DeepSeek41Layout>(loaded.descriptor.target) && model::deepseek41CedRequested();
+    cacheIdentity.moeClampMatrix =
+        std::holds_alternative<model::DeepSeek41Layout>(loaded.descriptor.target) && ops::moeSwitches().clampMatrix;
+    cacheIdentity.moeRelu2Bf16Up = std::holds_alternative<model::NemotronHLayout>(loaded.descriptor.target) &&
+                                   cacheIdentity.activations != ops::Int8Activations::Off &&
+                                   !ops::moeSwitches().relu2Int8;
   } catch (const std::exception &error) {
     throw RuntimeResourcesError(RuntimeResourceStage::ModelLoading, error.what(), memoryPlan.breakdown().describe());
   }
