@@ -2889,6 +2889,16 @@ struct Runtime::Impl {
     // chain, beside which a lookup chain grows none (chooseDSparkChain).
     proposals.alone = !drafts();
     if (dsparkModel) chooseDSparkChain(entry, proposals, depth);
+    // Nemotron-H verifies a lookup chain only as the lane's whole tree (encodeDraftBatchGraph). One that still needs
+    // the draft is dropped here, before the step's rows are chosen, so that they are the draft's alone.
+    else if (geometry.target.singleBlockLayers() && proposals.chain()) {
+      if (LookupAcceptance::needsDraft(proposals.chances, depth + 1)) {
+        entry.lookupChain.clear();
+        proposals = {};
+      } else {
+        proposals.alone = true;
+      }
+    }
     return proposals;
   }
 
