@@ -3005,8 +3005,12 @@ void requireThinkingBudgetKeepsLookupChains(model::Runtime &executor) {
       chained[lane] += chain != 0;
       require(lane || anchor + chain < kBudget, "a lane thinking under a budget proposed a lookup chain past its end");
     }
-  require(chained[1] != 0, "the lookup chain fixture's prompt gave a lane no lookup chain");
-  require(chained[0] != 0, "a lane thinking under a budget proposed no lookup chain");
+  // Nemotron-H verifies a lookup chain only in a cycle that runs no draft (the fork's draft batch), which these two
+  // lanes' copies need not reach together; the bound above still holds where one does.
+  if (targetTokens != &kNemotronHTokens) {
+    require(chained[1] != 0, "the lookup chain fixture's prompt gave a lane no lookup chain");
+    require(chained[0] != 0, "a lane thinking under a budget proposed no lookup chain");
+  }
   for (const uint64_t id : ids)
     executor.end(id);
   EngineRequest request = makeRequest(313, prompt, 32);

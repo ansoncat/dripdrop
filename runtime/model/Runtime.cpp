@@ -2712,11 +2712,12 @@ struct Runtime::Impl {
       // Beside a forced chain the draft's rows would be dead.
       // Resident Nemotron-H defaults to branching trees (capped at <=8 rows);
       // streamed experts default to chains. SPLASH_NEMOTRON_TREE=0/1 overrides.
-      // Host lookup chain stays off on Nemotron-H until validated separately.
+      // On Nemotron-H a host lookup chain is verified only in a cycle that runs no draft, the chain then the lane's
+      // whole tree. Beside a draft it stays off until validated separately: it would branch.
       const bool singleBlock = geometry.target.singleBlockLayers();
       const bool chains = singleBlock && !nemotronTree;
       tree.children = proposals[lane].forced ? 0 : chains ? 1 : SPLASH_TREE_CHILDREN;
-      tree.chain = singleBlock && !proposals[lane].forced ? 0 : proposals[lane].chain();
+      tree.chain = singleBlock && drafted && !proposals[lane].forced ? 0 : proposals[lane].chain();
       entry.lookupChain.resize(std::min<size_t>(entry.lookupChain.size(), tree.chain));
       // A sampled lane's rows weigh their children in its target's noise, and its acceptance is learned apart.
       const ops::SamplingPolicy policy = samplingPolicy(entry);
@@ -2946,10 +2947,6 @@ struct Runtime::Impl {
   // Proposes the tokens that followed the latest earlier occurrence of the lane's last tokens. The host's chances
   // cannot know whether the draft agrees; the selector reads the rate of each agreement.
   LaneProposals proposeLookup(Request &entry, uint32_t lane, uint32_t depth) {
-    // Nemotron-H's selector keeps host lookup chains off (see the draft batch), so a copy's chances must not skip
-    // its neural draft either: they would leave a cycle that verifies its anchor alone.
-    if (geometry.target.singleBlockLayers())
-      return {};
     const LookupIndex &index = entry.lookup;
     if (index.tokens().size() != entry.tokens.size() + 1 || index.tokens().back() != *entry.pendingToken)
       throw std::logic_error("a lookup index does not hold its request's tokens");
@@ -2974,8 +2971,6 @@ struct Runtime::Impl {
 
   // The chances of the copy the lane goes on with once it retained `rows` rows.
   std::vector<float> nextCopyChances(const Request &entry, uint32_t rows) const {
-    if (geometry.target.singleBlockLayers())
-      return {}; // as in proposeLookup
     const std::span<const uint32_t> copy = entry.lookup.proposals(rows + kDecodeRows - 1);
     return copyChances(entry, copy.subspan(std::min<size_t>(rows, copy.size())), entry.lookup.match().length + rows);
   }
