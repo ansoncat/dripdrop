@@ -15,7 +15,7 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
     Super 常駐 expert 時的自動 context 從 205K 降到 197K token。
 - **NVIDIA Nemotron 3.5 Lightning 與 Nemotron-Labs Cascade-3**（30B-A3B）：只支援文字，草稿要自己下載。Lightning 用 NVIDIA 的 NVFP4 DSpark 草稿（安裝時轉成 BF16），Cascade-3 用社群的 DFlash2 草稿（leventct 或 latencylabs）（[說明](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)）。
 - **DeepSeek-V4.1-Flash** 與 DSpark 草稿：來自上游未合併的
-  [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.9.1 並修正（[下面](#deepseek-v41-flash)）。
+  [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.9.2 並修正（[下面](#deepseek-v41-flash)）。
 - **Qwen3.8-Flash-Next control vector**（[下面](#flash-next-control-vector)），不打算送上游。
 
 另外改了一項上游行為：串流 expert 照 1.8.2 的方式預讀，不是 decode 時一次只讀一個（[說明](docs/dripdrop.md#streamed-expert-read-ahead)）。Nemotron 3.5 各模型與 DeepSeek-V4.1 最多同時 8 個請求；上游的模型最多 64 個。
@@ -24,19 +24,21 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 
 以下是維護者在一台 M5 Pro（20 核 GPU、64 GB）上量的，不是上游的數字。
 
-decode 速度（tok/s；四次的中位數，greedy、關思考、快取命中 0 token），最後一欄是最長 prompt 的首 token 時間；Bolt、Super、DeepSeek 是 1.8.2-dripdrop.1，Lightning 與 Cascade-3 是 1.9.1-dripdrop.4：
+decode 速度（tok/s；四次的中位數，greedy、關思考、快取命中 0 token），最後一欄是最長 prompt 的首 token 時間；DeepSeek 是 1.8.2-dripdrop.1，其他是 1.9.2-dripdrop.1：
 
 | 模型 | 權重；activation；KV | 程式 | 英文 | 中文 | 2K 程式 | 5K 筆記 | 33K 文件 | 33K TTFT |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bolt，常駐 | NVIDIA 24 GB GGUF；bf16；int8 | 123 | 74 | 60 | 114 | 73 | 69 | 30.5 秒 |
-| Super VL，expert 串流、256K context | `UD-IQ3_XXS`；bf16；int8 | 47 | 35 | 31 | 42 | 31 | 32 | 46.3 秒 |
+| Bolt，常駐 | NVIDIA 24 GB GGUF；bf16；int8 | 147 | 89 | 71 | 160 | 84 | 76 | 29.0 秒 |
+| Super VL，expert 串流、256K context⁴ | `UD-IQ3_XXS`；bf16；int8 | 55 | 39 | 33 | 46 | 34 | 36 | 42.8 秒 |
 | DeepSeek-V4.1-Flash-1214＋DSpark，串流、CED 關¹ | `UD-IQ1_S`；auto（prefill 超過 64 列用 int8）；bf16 | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 秒 |
-| Lightning＋NVIDIA DSpark，常駐³ | ggml-org `Q8_0`；bf16；int8 | 113 | 75 | 63 | 95 | 59 | 67 | 11.9 秒 |
-| Cascade-3＋latencylabs DFlash2，常駐³ | bartowski `Q8_0`；bf16；int8 | 91 | 65 | 55 | 86 | 51 | 53 | 11.9 秒 |
+| Lightning＋NVIDIA DSpark，常駐³ | ggml-org `Q8_0`；bf16；int8 | 119 | 82 | 68 | 106 | 69 | 75 | 10.6 秒 |
+| Cascade-3＋latencylabs DFlash2，常駐³ | bartowski `Q8_0`；bf16；int8 | 95 | 67 | 58 | 94 | 61 | 58 | 11.2 秒 |
 
-¹ 用 DeepSeek 的 tokenizer，5K 與 33K 兩題約是 4.7K 與 28K token。另一次程式題對照中，Bolt 的 decode 是 115–120 tok/s，llama.cpp b11681（含 DFlash 草稿、Mamba 權重改用 Q8_0）是 45–46，約 2.5–2.6 倍（[Nemotron 實測](docs/dripdrop.md#nemotron-35-measurements)）。前三列沿用 1.8.2-dripdrop.1，沒有在 1.9.1-dripdrop.1 上重新量測；這版另做的對照見 [release notes](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.1)。
+¹ 用 DeepSeek 的 tokenizer，5K 與 33K 兩題約是 4.7K 與 28K token。另一次程式題對照中，Bolt 的 decode 是 115–120 tok/s，llama.cpp b11681（含 DFlash 草稿、Mamba 權重改用 Q8_0）是 45–46，約 2.5–2.6 倍（[Nemotron 實測](docs/dripdrop.md#nemotron-35-measurements)）。
 
-³ 用表中寫的草稿，要自己下載並以 `--draft-model` 指定（[Lightning 與 Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)）。同一場次稍後，開 `SPLASH_DSPARK_MARKOV_Q8=1` 的 Lightning 依表中題目順序是 113、79、66、97、64、70 tok/s（每題四次的中位數，兩臂各兩次）；每題都帶自己的 nonce，草稿被接受的 token 數會跟著變。
+³ 用表中寫的草稿，要自己下載並以 `--draft-model` 指定（[Lightning 與 Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)）。Lightning 開 `SPLASH_DSPARK_MARKOV_Q8=1`。每題都帶自己的 nonce，草稿被接受的 token 數會跟著變。
+
+⁴ 加 `--max-memory 46G`。
 
 維護者自己的評測組，是先前在 1.8.0-dripdrop.1 上跑的；Qwen 兩列跑在上游 Splash 1.8.0，當參考。開思考；LiveCodeBench 與 BFCL 用 temperature 1.0、top-p 0.95，effort 要求 high；ShellBench 與 agentic coding 經 Claude Code 跑，每題上限 900 秒。題數少，差幾題的分數請審慎解讀。
 
@@ -87,12 +89,12 @@ decode 速度（tok/s；四次的中位數，greedy、關思考、快取命中 0
 
 ## 安裝預先編譯版
 
-[1.9.1-dripdrop.4](https://github.com/ansoncat/dripdrop/releases/tag/1.9.1-dripdrop.4)：
+[1.9.2-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.9.2-dripdrop.1)：
 Apple silicon、macOS 26.4 以上，沒有簽章。裝成 `dripdrop` 指令（在 `~/.local`），不會蓋掉
 Homebrew 的 `splash` 或先前裝的 `splash-nemotron`。
 
 ```bash
-curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.1-dripdrop.4/install.sh | sh
+curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.2-dripdrop.1/install.sh | sh
 dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 ```
 

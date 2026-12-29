@@ -209,11 +209,38 @@ server's environment keeps the up on BF16 activations, as does
 `SPLASH_MOE_RELU2_MATRIX=0`; under `auto`, each keeps a persistent prefix cache
 apart from the default one.
 
+Smaller files, measured against the Q8_0 files above on 1.9.1-dripdrop.4 (BF16
+activations, int8 KV; the reference is Q8_0, not BF16, which doesn't fit in our
+46 GB limit). Despite their names, neither file's experts are 4-bit: the
+experts' rows, 2,688 and 1,856 values wide, aren't multiples of 256, so the
+K-quant formats can't hold them.
+
+- Lightning, `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF`
+  `UD-Q4_K_XL` (experts Q5_1, Q5_0 and Q8_0, the rest Q8_0): mean KL 0.0071,
+  p99 0.077, top-1 99.0% at 96 positions (six sequences, cold prefill);
+  decode 1.09–1.24×
+  on the six prompts, with NVIDIA's DSpark draft and
+  `SPLASH_DSPARK_MARKOV_Q8=1` on both sides; time to first token at 33K
+  tokens 11.65 against 11.86 s.
+- Cascade-3, `ansoncat/Nemotron-Labs-Cascade-3-30B-A3B-QAT-GGUF`, a GGUF of
+  `cyankiwi/Nemotron-Labs-Cascade-3-30B-A3B-QAT` (experts Q4_1 and Q5_1 taken
+  from its int4 and int5 codes without requantizing, the rest Q8_0 from its
+  BF16; cyankiwi's license): mean KL 0.022, p99 0.38, top-1 95.8%; decode
+  1.12–1.30× with latencylabs' DFlash2 draft; time to first token at 33K
+  tokens 11.81 against 11.91 s. The QAT model's training also changed its
+  other weights, so this KL measures how far it is from the original, not
+  quantization error alone. `mradermacher`'s `i1-Q4_K_M` (experts Q5_0 and
+  Q8_0) had a higher mean KL, 0.037, but a higher top-1, 96.9%.
+
+Neither file meets the threshold we use to call a change lossless (mean KL at
+most 0.005, p99 at most 0.05), and neither was evaluated on tasks. Speed is
+the median of four runs per prompt, two in each of two starts, in one session.
+
 ## DeepSeek-V4.1-Flash
 
 DeepSeek-V4.1-Flash and its DSpark block drafter come from
 [incoai/splash#619](https://github.com/incoai/splash/pull/619) by Thomas
-Zenkel, which isn't merged upstream. DripDrop ports it from 1.7.0 to 1.9.1,
+Zenkel, which isn't merged upstream. DripDrop ports it from 1.7.0 to 1.9.2,
 with these changes:
 
 - DSpark drafts again on 1.7.8. Without the fix, the port decoded with no
@@ -283,7 +310,7 @@ limits it to those layers; direction N applies after layer N, as in llama.cpp.
 
 ## Streamed-expert read-ahead
 
-During decode, upstream 1.9.1 reads ahead only the first predicted expert of
+During decode, upstream 1.9.1 and 1.9.2 read ahead only the first predicted expert of
 the next streamed MoE block that isn't in memory, so its guesses don't compete
 with reads the step needs. DripDrop queues every predicted expert of that block
 that isn't in memory, as 1.8.2 did; free staging space and the next demand
@@ -516,8 +543,8 @@ Before a build moves from `dev` to `main`, it goes through these checks:
    DeepSeek-V4.1 are run on real weights:
    - Greedy outputs from Bolt, Super and Flash-Next are compared with the
      previous build word for word. Where they differ, the divergences and the
-     checks that followed are recorded: for 1.9.1, teacher-forced KL on
-     sampled positions for Bolt, Super and DeepSeek-V4.1, and the old build's
+     checks that followed are recorded: for 1.9.2, teacher-forced KL on
+     sampled positions for Bolt and Super, and the old build's
      logit gap wherever the top choice flipped (no flip with a gap of 0.5 or
      more). DeepSeek-V4.1 is also checked for draft activity.
    - Speed is measured in the same session, alternating builds (old, new,
