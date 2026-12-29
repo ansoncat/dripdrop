@@ -79,10 +79,10 @@ decode 速度（tok/s；四次的中位數，greedy、關思考、快取命中 0
 
 候選版本從 `dev` 進入 `main` 前，須完成以下檢查：
 
-1. `make test-engine`（CPU 與 Metal）與 Python 測試全部通過。
+1. `make test-engine`（CPU 與 Metal）與 Python 測試全部通過；有例外時寫在該版的 release notes。
 2. 由三個 AI coding agent 審查，並修正已確認的問題。
 3. 以實際權重執行 Bolt、Super（expert 串流）、Flash-Next＋control vector 與 DeepSeek-V4.1：
-   - 逐字比對 Bolt、Super 與 Flash-Next 的 greedy 輸出與前一版。有差異時記錄分歧與後續檢查：1.9.1 這次對 Bolt、Super 與 DeepSeek-V4.1 抽樣量教師強制 KL，並看首選翻轉處舊版的 logit 差距（不能有差距 0.5 以上的翻轉）。DeepSeek-V4.1 另確認有起草。
+   - 逐字比對 Bolt、Super 與 Flash-Next 的 greedy 輸出與前一版。有差異時記錄分歧與後續檢查：1.9.2 這次對 Bolt 與 Super 抽樣量教師強制 KL，並看首選翻轉處舊版的 logit 差距（不能有差距 0.5 以上的翻轉）。DeepSeek-V4.1 另確認有起草。
    - 在同一場次內交替測試新舊版本的速度（舊、新、新、舊），關閉 prefix cache，並確認測試期間 Mac 沒有進入睡眠。
 
 發布 release 前，會將壓縮檔安裝到空目錄，再以空的家目錄（`HOME`）離線啟動套件內的 server，確認能正常運作。

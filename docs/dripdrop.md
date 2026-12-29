@@ -211,9 +211,10 @@ apart from the default one.
 
 Smaller files, measured against the Q8_0 files above on 1.9.1-dripdrop.4 (BF16
 activations, int8 KV; the reference is Q8_0, not BF16, which doesn't fit in our
-46 GB limit). Despite their names, neither file's experts are 4-bit: the
-experts' rows, 2,688 and 1,856 values wide, aren't multiples of 256, so the
-K-quant formats can't hold them.
+46 GB limit). The experts' rows, 2,688 and 1,856 values wide, aren't
+multiples of 256, so the K-quant formats can't hold them: unsloth's
+`UD-Q4_K_XL` stores its experts in 5-bit and 8-bit formats, and the Cascade-3
+QAT file uses 32-value blocks of 4-bit and 5-bit.
 
 - Lightning, `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF`
   `UD-Q4_K_XL` (experts Q5_1, Q5_0 and Q8_0, the rest Q8_0): mean KL 0.0071,
@@ -221,13 +222,13 @@ K-quant formats can't hold them.
   decode 1.09–1.24×
   on the six prompts, with NVIDIA's DSpark draft and
   `SPLASH_DSPARK_MARKOV_Q8=1` on both sides; time to first token at 33K
-  tokens 11.65 against 11.86 s.
+  tokens 11.86 s against the Q8_0 file's 11.65 s.
 - Cascade-3, `ansoncat/Nemotron-Labs-Cascade-3-30B-A3B-QAT-GGUF`, a GGUF of
   `cyankiwi/Nemotron-Labs-Cascade-3-30B-A3B-QAT` (experts Q4_1 and Q5_1 taken
-  from its int4 and int5 codes without requantizing, the rest Q8_0 from its
-  BF16; cyankiwi's license): mean KL 0.022, p99 0.38, top-1 95.8%; decode
+  from its int4 and int5 codes without requantizing, the other projections
+  Q8_0 from its BF16; cyankiwi's license): mean KL 0.022, p99 0.38, top-1 95.8%; decode
   1.12–1.30× with latencylabs' DFlash2 draft; time to first token at 33K
-  tokens 11.81 against 11.91 s. The QAT model's training also changed its
+  tokens 11.91 s against the Q8_0 file's 11.81 s. The QAT model's training also changed its
   other weights, so this KL measures how far it is from the original, not
   quantization error alone. `mradermacher`'s `i1-Q4_K_M` (experts Q5_0 and
   Q8_0) had a higher mean KL, 0.037, but a higher top-1, 96.9%.
@@ -537,7 +538,8 @@ with other memory configurations. Expert streaming has been tested on this Mac w
 
 Before a build moves from `dev` to `main`, it goes through these checks:
 
-1. `make test-engine` (CPU and Metal) and the Python test suite pass.
+1. `make test-engine` (CPU and Metal) and the Python test suite pass; a
+   release's notes list any exception.
 2. Three AI coding agents review the change, and confirmed issues are fixed.
 3. Bolt, Super with streamed experts, Flash-Next with its control vector, and
    DeepSeek-V4.1 are run on real weights:
