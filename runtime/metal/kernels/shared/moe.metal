@@ -229,21 +229,26 @@ MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sqrtsoftplus_s1, SPLASH_
 #undef MOE_ROUTE_SELECT_ENTRY
 #undef MOE_ROUTE_SELECT_BODY
 
-kernel void moe_route_select_f32_sigmoid_biased_s0(device const float *scores [[buffer(0)]],
-                                                   device const float *bias [[buffer(1)]],
-                                                   device uint *selected [[buffer(2)]],
-                                                   device float *routing_weights [[buffer(3)]],
-                                                   constant MoeBiasedRouteParams &p [[buffer(4)]],
-                                                   uint group [[threadgroup_position_in_grid]],
-                                                   uint thread_index [[thread_index_in_threadgroup]],
-                                                   uint simd_lane [[thread_index_in_simdgroup]],
-                                                   uint simd_group [[simdgroup_index_in_threadgroup]]) {
-  threadgroup float row_scores[SPLASH_MOE_EXPERT_SLOTS];
-  threadgroup float ordered[SPLASH_MOE_EXPERT_SLOTS];
-  moe_route_selection<SPLASH_MOE_EXPERT_SLOTS, MoeRouter::SigmoidNormalized, 0, false>(
-      scores, bias, nullptr, nullptr, selected, routing_weights, p, group, thread_index, simd_lane, simd_group,
-      row_scores, ordered, nullptr);
-}
+#define MOE_ROUTE_SELECT_BIASED_ENTRY(Name, Slots)                             \
+  kernel void Name(                                                            \
+      device const float *scores [[buffer(0)]],                                \
+      device const float *bias [[buffer(1)]],                                  \
+      device uint *selected [[buffer(2)]],                                     \
+      device float *routing_weights [[buffer(3)]],                             \
+      constant MoeBiasedRouteParams &p [[buffer(4)]],                          \
+      uint group [[threadgroup_position_in_grid]],                             \
+      uint thread_index [[thread_index_in_threadgroup]],                       \
+      uint simd_lane [[thread_index_in_simdgroup]],                            \
+      uint simd_group [[simdgroup_index_in_threadgroup]]) {                    \
+    threadgroup float row_scores[Slots];                                       \
+    threadgroup float ordered[Slots];                                          \
+    moe_route_selection<Slots, MoeRouter::SigmoidNormalized, 0, false>(        \
+        scores, bias, nullptr, nullptr, selected, routing_weights, p, group,   \
+        thread_index, simd_lane, simd_group, row_scores, ordered, nullptr);    \
+  }
+MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_sigmoid_biased_s0, SPLASH_MOE_EXPERT_SLOTS)
+MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sigmoid_biased_s0, SPLASH_MOE_WIDE_EXPERT_SLOTS)
+#undef MOE_ROUTE_SELECT_BIASED_ENTRY
 
 // The biased sigmoid router (ops::MoeRouter::SigmoidBiased, Nemotron-H's):
 // expert e's probability is sigmoid(score e), the top_k experts are the

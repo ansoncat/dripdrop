@@ -87,7 +87,7 @@ DSparkWeights loadDSparkWeights(metal::MetalBackend &backend, WeightImages &imag
                                 const std::filesystem::path &path, const DSparkLayout &layout) {
   const DeepSeek41Layout &layers = layout.layers;
   // Every expert loads with its layer: no expert or table store.
-  const GgufTargetPlan plan{layers.layers, 0, [&](const GgufFile &file, gguf::PlanOptions) {
+  const GgufTargetPlan plan{layers.layers, [&](const GgufFile &file, gguf::PlanOptions) {
                               return gguf::planDSparkImages(file, layers, layout.targetLayerCount, layout.markovRank);
                             }};
   GgufTargetLoader loader(backend, images, {path}, plan, {}, {}, gguf::Float16Weights::Published, "draft/");

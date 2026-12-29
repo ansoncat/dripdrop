@@ -4,6 +4,7 @@
 #include "model/Flint.hpp"
 #include "model/Inkling2Loop.hpp"
 #include "model/MuseGlimmer.hpp"
+#include "model/NemoChonk.hpp"
 #include "model/NemotronH.hpp"
 #include "model/Qwen3_6Moe.hpp"
 #include "model/Qwen3_8.hpp"
@@ -78,6 +79,15 @@ namespace splash::test {
                             {.longestBlock = SPLASH_DRAFT_LONG_QUERY_ROWS}, target.rmsEpsilon);
 }
 
+// Its config's ids 5, 21, 39, 57 and 72 name sublayers.
+[[nodiscard]] inline model::DFlashDraftLayout nemoChonkDraft() {
+  constexpr model::NemoChonkLayout target;
+  constexpr std::array<uint32_t, 5> targetLayers{3, 12, 22, 32, 40};
+  return model::draftLayout(target.hiddenSize, target.vocabularySize, 5, 6144, 10'000.0F, targetLayers,
+                            {.query = 16, .kv = 2, .causal = true, .longestBlock = SPLASH_DRAFT_LONG_QUERY_ROWS},
+                            SPLASH_RMS_EPSILON);
+}
+
 [[nodiscard]] inline model::DFlashDraftLayout nemotronBoltDraft() {
   constexpr model::NemotronHLayout target;
   constexpr std::array<uint32_t, 6> targetLayers{1, 18, 35, 51, 68, 85};
@@ -90,8 +100,6 @@ namespace splash::test {
   return draft;
 }
 
-// Nemotron 3.5 Super's LiLiCorr draft as the installer converts it: no
-// sinks, its 8192 window narrowed to the ring's (install/dflash_gguf.py).
 [[nodiscard]] inline model::DFlashDraftLayout nemotronSuperDraft() {
   constexpr std::array<uint32_t, 5> targetLayers{1, 22, 43, 64, 85};
   model::DFlashDraftLayout draft = model::draftLayout(model::kNemotronSuperLayout.hiddenSize,
@@ -103,9 +111,6 @@ namespace splash::test {
   return draft;
 }
 
-// leventct's DFlash2 draft of Nemotron-Labs Cascade-3
-// (nemotron-labs-cascade-3/draft/config.json): 32 query heads over 2 KV
-// heads, causal, its target's norms (1e-5).
 [[nodiscard]] inline model::DFlashDraftLayout nemotronCascade3Draft() {
   constexpr std::array<uint32_t, 5> targetLayers{20, 27, 34, 43, 49};
   return model::draftLayout(model::kNemotronCascade3Layout.hiddenSize,
@@ -113,10 +118,6 @@ namespace splash::test {
                             {.query = 32, .kv = 2, .causal = true}, model::kNemotronCascade3Layout.draftEpsilon());
 }
 
-// latencylabs' DFlash2 draft of Nemotron-Labs Cascade-3
-// (nemotron-labs-cascade-3/latencylabs-draft-config.json): 32 query heads
-// over 2 KV heads seeing the whole block, its own norms (1e-6), and its
-// 4,096-token window and full last layer narrowed to the ring.
 [[nodiscard]] inline model::DFlashDraftLayout nemotronCascade3LatencyDraft() {
   constexpr std::array<uint32_t, 6> targetLayers{1, 5, 19, 29, 41, 51};
   return model::draftLayout(model::kNemotronCascade3Layout.hiddenSize,
@@ -124,11 +125,6 @@ namespace splash::test {
                             {.query = 32, .kv = 2, .causal = false}, 1e-6);
 }
 
-// NVIDIA's Qwen3 DSpark draft of Nemotron 3.5 Lightning
-// (nemotron-3.5-lightning/dspark-draft-config.json, its BF16 config without
-// the NVFP4 quantization_config): 32 query heads over 2 KV heads, causal in
-// its block and over a 1,024-token window with sinks, its own norms (1e-6),
-// no convolutions, and a rank-512 Markov head over mask token 990.
 [[nodiscard]] inline model::DFlashDraftLayout nemotronLightningDSparkDraft() {
   constexpr std::array<uint32_t, 6> targetLayers{1, 5, 19, 29, 41, 51};
   model::DFlashDraftLayout draft = model::draftLayout(
@@ -142,8 +138,6 @@ namespace splash::test {
   draft.maskToken = 990;
   return draft;
 }
-
-// The vision tower of Qwen3.8-27B, projecting into its hidden width.
 [[nodiscard]] constexpr ops::VisionLayout qwen3_8Vision() {
   return {.outputHiddenSize = model::Qwen3_8Layout{}.hiddenSize};
 }

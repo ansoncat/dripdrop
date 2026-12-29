@@ -158,6 +158,12 @@ def split_model_id(value: str) -> tuple[str, str | None]:
         raise ModelError(str(error)) from None
 
 
+def suggested() -> list[list[str]]:
+    """The rows of suggested-models.tsv, each a list of its fields."""
+    lines = Path(__file__).with_name("suggested-models.tsv").read_text().splitlines()
+    return [line.split("\t") for line in lines if line and not line.startswith("#")]
+
+
 def parse_draft_model(value: str) -> str:
     # NO_DRAFT installs the target without a draft. A local draft directory,
     # or a DSpark draft's GGUF, is recorded as an absolute path, so the

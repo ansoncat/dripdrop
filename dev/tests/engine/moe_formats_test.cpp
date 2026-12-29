@@ -31,6 +31,7 @@ namespace {
 ops::QuantizedSegment experts(uint32_t format) {
   ops::QuantizedSegment segment;
   segment.formatId = format;
+  segment.outputSize = 1;
   if (format != ops::QuantizedSegment::kFloat32)
     segment.layout = format == GGUF_FMT_COUNT ? ops::QuantizedSegment::Layout::Trellis
                                               : ops::QuantizedSegment::Layout::Planes;
@@ -84,16 +85,39 @@ void otherRules() {
   ops::BlockMoeWeights sharedQ80 = shared, sharedQ6K = shared;
   sharedQ80.up.shared.formatId = sharedQ80.down.shared.formatId = GGUF_FMT_Q80;
   sharedQ6K.up.shared.formatId = GGUF_FMT_Q6K;
-  ops::BlockMoeWeights ungated = block(GGUF_FMT_Q80, GGUF_FMT_AF4G64);  // Nemotron-H's: its down stays bf16 (moeInt8Down)
-  ungated.gate = {};
+  ops::BlockMoeWeights relu2 = block(GGUF_FMT_Q80, GGUF_FMT_AF4G64);  // Nemotron-H's: its down stays bf16 (moeInt8Down)
+  relu2.gate = {};
   const std::vector<std::pair<std::vector<ops::BlockMoeWeights>, uint32_t>> cases{
       {{block(GGUF_FMT_AF4G64, GGUF_FMT_AF5G64), shared}, whole},
       {{block(GGUF_FMT_AF4G64, GGUF_FMT_AF4G64), block(oqh, oqh)}, gateUp},
       {{block(GGUF_FMT_Q4K, GGUF_FMT_Q5K)}, gateUp}, {{block(GGUF_FMT_IQ3XXS, GGUF_FMT_Q6K)}, gateUp},
       {{sharedQ80}, gateUp}, {{sharedQ6K}, 0}, {{block(GGUF_FMT_Q6K, GGUF_FMT_Q4K)}, 0},
-      {{block(oqh, oqh), block(unset, unset)}, 0}, {{}, 0}, {{ungated}, gateUp}};
+      {{block(oqh, oqh), block(unset, unset)}, 0}, {{}, 0}};
   for (const auto &[blocks, routes] : cases)
     require(ops::moeInt8Routes(pointers(blocks)) == routes, "the int8 passes take other experts than their formats'");
+  require(ops::moeInt8Routes(pointers({relu2}), ops::ExpertActivation::ReluSquared) == gateUp,
+          "Nemotron-H's ungated ReLU^2 int8 up did not route");
+  // Ungated blocks, whose passes take int8 rows each by its own format.
+  const auto ungated = [](uint32_t up, uint32_t down) {
+    ops::BlockMoeWeights weights = block(up, down);
+    weights.gate = {};
+    return weights;
+  };
+  const ops::BlockMoeWeights both = ungated(GGUF_FMT_IQ1S, GGUF_FMT_IQ1M),
+                             down = ungated(GGUF_FMT_IQ2XS, GGUF_FMT_IQ3XXS),
+                             up = ungated(GGUF_FMT_IQ3S, GGUF_FMT_IQ2S),
+                             neither = ungated(GGUF_FMT_IQ2S, GGUF_FMT_MXFP4);
+  require(ops::moeInt8GateUp(both) && ops::moeInt8Down(both) && !ops::moeInt8GateUp(down) && ops::moeInt8Down(down) &&
+              ops::moeInt8GateUp(up) && !ops::moeInt8Down(up) && !ops::moeInt8GateUp(neither) &&
+              !ops::moeInt8Down(neither),
+          "ungated experts take int8 rows by other formats than theirs");
+  for (const ops::BlockMoeWeights &one : {both, down, up})
+    require(ops::moeInt8Routes(pointers({neither, one})) == ops::kInt8UngatedRoutesPerExpert,
+            "a pass of ungated experts that takes int8 rows does not run");
+  require(!ops::moeInt8Routes(pointers({neither})) && ops::moeCodedIntermediate(pointers({both, down})) &&
+              !ops::moeCodedIntermediate(pointers({both, up})) && !ops::moeCodedIntermediate(pointers({shared})) &&
+              !ops::moeCodedIntermediate({}),
+          "the intermediate is coded for other down passes than those on int8 rows");
   const std::vector<ops::BlockMoeWeights> routed{block(oqh, oqh, GGUF_FMT_BF16), block(oqh, oqh, GGUF_FMT_BF16),
                                                  block(unset, unset)};
   require(ops::moeRouterFormat(pointers(routed)) == GGUF_FMT_BF16 &&

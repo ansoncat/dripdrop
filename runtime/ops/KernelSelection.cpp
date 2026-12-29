@@ -120,15 +120,22 @@ LinearConfig bf16Projection(const KernelCalibration &calibration, StepKind step,
              : config;
 }
 
-bool int8PrefillHolds(const KernelCalibration &calibration, LinearMatrix m, const SegmentFormats &formats) noexcept {
-  return std::min(m.outputSize, m.inputSize) >= kPrefillInt8Side &&
-         formats.prefillInt8Inputs >= calibration.projection.prefillInt8Inputs;
+bool int8PrefillHolds(const KernelCalibration &calibration, LinearWorkload w, const SegmentFormats &formats) noexcept {
+  return std::min(w.matrix.outputSize, w.matrix.inputSize) >= kPrefillInt8Side &&
+         std::max(formats.prefillInt8Inputs, w.rows > kWholeProjectionRows ? formats.segmentInt8Inputs : 0) >=
+             calibration.projection.prefillInt8Inputs;
 }
 bool int8PrefillTakes(const KernelCalibration &calibration, LinearWorkload w, const SegmentFormats &formats) noexcept {
   const uint32_t rowTiles = (w.rows + GGUF_PREFILL_INT8_ROWS - 1) / GGUF_PREFILL_INT8_ROWS;
-  return int8PrefillHolds(calibration, w.matrix, formats) &&
+  return int8PrefillHolds(calibration, w, formats) &&
          (!formats.prefillLookups || uint64_t{w.matrix.outputSize / 32} * rowTiles >=
                                          uint64_t{kPrefillLookupTiles} * calibration.cores);
+}
+
+// The inputs one scale covers, 0 where the tile does not take the segment.
+uint32_t int8PrefillInputs(const QuantizedSegment &s) noexcept {
+  const bool partStage = s.inputSize % GGUF_PREFILL_INT8_STAGE_INPUTS != 0;
+  return partStage && quant_prefill_int8_stage_format(s.kernelFormat()) ? 0 : quant_prefill_int8_inputs(s.kernelFormat());
 }
 
 // Past the column tile's rows: a decode step's plans, whatever lanes share it, and a chunk's of up to one tile's rows.
@@ -148,6 +155,10 @@ LinearConfig decodeInt8Config(const KernelCalibration &calibration, LinearWorklo
 }
 
 } // namespace
+
+bool int8PrefillTakes(const KernelCalibration &calibration, const QuantizedSegment &segment) noexcept {
+  return !segment.isFloat() && int8PrefillInputs(segment) >= calibration.projection.prefillInt8Inputs;
+}
 
 bool int8PrefillPaths(const KernelCalibration &calibration, Int8Activations int8Activations,
                       StepKind step) noexcept {
@@ -195,11 +206,10 @@ SegmentFormats segmentFormats(std::span<const Projection *const> projections) no
       formats.registerTakes &= quant_register_tensor(format, s.inputSize);
       formats.registerTiles = std::max(formats.registerTiles, registerTiles(format));
       formats.decodeInt8Takes &= quant_decode_int8_format(format);
-      const bool lookups = quant_prefill_int8_stage_format(s.kernelFormat()),
-                 wholeStages = s.inputSize % GGUF_PREFILL_INT8_STAGE_INPUTS == 0;
-      formats.prefillInt8Inputs = std::min(
-          formats.prefillInt8Inputs, lookups && !wholeStages ? 0 : quant_prefill_int8_inputs(s.kernelFormat()));
-      formats.prefillLookups |= lookups;
+      const uint32_t inputs = int8PrefillInputs(s);
+      formats.prefillInt8Inputs = std::min(formats.prefillInt8Inputs, inputs);
+      if (p->int8BySegment) formats.segmentInt8Inputs = std::max(formats.segmentInt8Inputs, inputs);
+      formats.prefillLookups |= quant_prefill_int8_stage_format(s.kernelFormat());
       formats.matrixInt8Takes &= quant_prefill_int8_plane_format(s.kernelFormat());
       formats.int8Teams &= quant_prefill_int8_team_format(s.kernelFormat());
       formats.split |= s.codes == QuantizedSegment::Codes::Split || s.codes == QuantizedSegment::Codes::Leading;
@@ -239,7 +249,7 @@ UnitFormats unitFormats(const ProjectionShape &shape) noexcept {
 static bool int8AtAnyRows(const KernelCalibration &calibration, Int8Activations int8Activations, LinearWorkload w,
                           const SegmentFormats &formats) noexcept {
   return int8Activations == Int8Activations::EveryStep && formats.matrixInt8Takes &&
-         int8PrefillHolds(calibration, w.matrix, formats);
+         int8PrefillHolds(calibration, w, formats);
 }
 static LinearConfig int8PrefillConfig(const KernelCalibration &calibration, LinearWorkload w,
                                       const SegmentFormats &formats) noexcept {
@@ -295,7 +305,7 @@ std::vector<LinearConfig> decodeConfigurations(const KernelCalibration &calibrat
                        .splits = matrixSplits(calibration.projection.matrixSplits, w, kLeastWeightBits16, cores,
                                               calibration.memoryBytesPerSecond)},
                       {.tile = LinearTile::GgufPrefill}};
-  if (int8Activations == Int8Activations::EveryStep && int8PrefillHolds(calibration, w.matrix, unit.segments))
+  if (int8Activations == Int8Activations::EveryStep && int8PrefillHolds(calibration, w, unit.segments))
     configurations.push_back(int8StepTile(calibration, w, unit.segments));
   if (int8Activations != Int8Activations::Off && runsDecodeInt8(calibration, step, w, unit))
     for (const bool onePass : {false, true}) configurations.push_back(decodeInt8Config(calibration, w, onePass));
@@ -429,19 +439,41 @@ uint32_t moeRouterFormat(std::span<const BlockMoeWeights *const> blocks) noexcep
   return *router && router < routers.end() - 1 ? uint32_t(router - routers.begin()) : QuantizedSegment::kFloat32;
 }
 
-uint32_t moeInt8Routes(std::span<const BlockMoeWeights *const> blocks) noexcept {
-  if (std::ranges::none_of(blocks, [](const BlockMoeWeights *block) { return moeInt8GateUp(*block); })) return 0;
+uint32_t moeInt8Routes(std::span<const BlockMoeWeights *const> blocks, ExpertActivation activation) noexcept {
+  if (activation == ExpertActivation::ReluSquared) {
+    return std::ranges::any_of(blocks, [](const BlockMoeWeights *block) {
+             return !block->gate.routed.outputSize && moeInt8GateUp(*block, ExpertActivation::ReluSquared);
+           })
+               ? kInt8GateUpRoutesPerExpert
+               : 0;
+  }
+  const auto any = [&](bool gated) {
+    return std::ranges::any_of(blocks, [&](const BlockMoeWeights *block) {
+      return bool(block->gate.routed.outputSize) == gated && (moeInt8GateUp(*block) || moeInt8Down(*block));
+    });
+  };
+  if (any(false)) return kInt8UngatedRoutesPerExpert;
+  if (!any(true)) return 0;
   return std::ranges::all_of(blocks, [](const BlockMoeWeights *block) { return moeInt8Down(*block); })
              ? kInt8PassRoutesPerExpert
              : kInt8GateUpRoutesPerExpert;
 }
 
+bool moeCodedIntermediate(std::span<const BlockMoeWeights *const> blocks, ExpertActivation activation) noexcept {
+  return !blocks.empty() &&
+         std::ranges::all_of(blocks, [activation](const BlockMoeWeights *block) {
+           return !block->gate.routed.outputSize && moeInt8Down(*block, activation);
+         });
+}
+
 bool moeGridLookupExperts(std::span<const BlockMoeWeights *const> blocks) noexcept {
-  size_t lookups = 0;
+  size_t lookups = 0, tensors = 0;
   for (const BlockMoeWeights *block : blocks)
-    for (const BlockExpertProjection *projection : {&block->gate, &block->up, &block->down})
+    for (const BlockExpertProjection *projection : {&block->gate, &block->up, &block->down}) {
       lookups += gridLookup(projection->routed.formatId);
-  return 2 * lookups > 3 * blocks.size();
+      tensors += !projection->routed.isFloat();
+    }
+  return 2 * lookups > tensors;
 }
 
 // Staged experts take 8-row tiles while an expert averages at most one row; int8 passes need enough routes to pay.
@@ -462,38 +494,37 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
                     const MoeShape &shape, uint32_t routerFormat, uint32_t rows) noexcept {
   const uint64_t routes = uint64_t{rows} * shape.expertsPerToken;
   MoeConfig config;
-  config.router = selectFloatPlan(calibration, rows, shape.experts, routerFormat, shape.hiddenSize);
-  // The matrix tile's kernels are SwiGLU's, clamped too (DeepSeek-V4.1's swigluLimit, which MoeGateUpWeights
-  // carry; the fork's, with SPLASH_MOE_CLAMP_MATRIX=1 only: 9% of its gate/up's GPU time but no faster
-  // prefill or decode in the runs measured, and the logits moved, mean KL 0.012, 12-28), and the
-  // fork's ungated block's (Nemotron-H's ReLU², moe_expert_gguf_matrix_up_s0; SPLASH_MOE_RELU2_MATRIX=0 keeps its passes below).
+  config.router = selectFloatPlan(calibration, rows, shape.experts, routerFormat, shape.routerInputs());
+  // The fork's switches: DeepSeek-V4.1's clamped SwiGLU on the matrix tile (SPLASH_MOE_CLAMP_MATRIX=1 only),
+  // and Nemotron-H's ungated ReLU^2 on the matrix tile (SPLASH_MOE_RELU2_MATRIX=0 keeps staged) / int8 up
+  // (SPLASH_MOE_RELU2_INT8=0 keeps bf16). ClampedSquare (Mistral 5 Nano, 1.9.3) always uses the matrix tile.
   const auto [relu2Matrix, relu2Int8, clampMatrix] = moeSwitches();
-  // Of a prefill chunk's rows alone: a decode step's ungated passes, its 5-8 lanes' 80-128 rows too, stay the
-  // staged ones. Of blocks of no expert read by grid entry (Lightning's Q8_0), whose sums the matrix tile adds
-  // in the staged passes' order: Bolt's IQ2_XXS and Super's IQ3_XXS ups keep the staged passes, and their outputs.
-  const bool ungated = shape.activation == MoeActivation::ReluSquared && shape.sharedSlices == 0 && relu2Matrix &&
-                       !shape.anyGridLookupExperts && step == StepKind::Prefill && rows > kMaximumDecodeTileRows;
-  const bool swiglu = shape.activation == MoeActivation::SwiGlu;
+  const bool relu2 = shape.activation == ExpertActivation::ReluSquared;
+  const bool relu2OnMatrix = relu2 && shape.sharedSlices == 0 && relu2Matrix && !shape.anyGridLookupExperts &&
+                             step == StepKind::Prefill && rows > kMaximumDecodeTileRows;
+  const bool clampedSquare = shape.activation == ExpertActivation::ClampedSquare;
   if (calibration.matmulLanes == MatmulLanes::Quads && !shape.trellisExperts &&
-      ((swiglu && (shape.swigluLimit == 0.0f || clampMatrix)) || ungated)) {
+      ((shape.gated() && (shape.swigluLimit == 0.0f || clampMatrix)) || relu2OnMatrix || clampedSquare)) {
     config.expertTile = MoeExpertTile::M32;
     config.matrixTile = true;
-    // The fork's: an ungated block's int8 up pass (moe_expert_int8_up_s0), SPLASH_MOE_RELU2_INT8=0 to keep it bf16.
-    // The int8 gate/up's activation takes no clamp (moe_int8.metal): a clamped SwiGLU keeps the bf16 passes.
-    config.int8Passes = shape.int8Routes && ((swiglu && shape.swigluLimit == 0.0f) || (ungated && relu2Int8)) &&
-                        int8PrefillPaths(calibration, int8Activations, step) &&
-                        rows > kMaximumDecodeTileRows && routes >= uint64_t{shape.int8Routes} * shape.experts;
+    config.int8Passes = shape.int8Routes && int8PrefillPaths(calibration, int8Activations, step) &&
+                        rows > kMaximumDecodeTileRows && routes >= uint64_t{shape.int8Routes} * shape.experts &&
+                        ((shape.gated() && shape.swigluLimit == 0.0f) || (relu2OnMatrix && relu2Int8) ||
+                         (clampedSquare && shape.wholeInt8Blocks()));
+    config.partedDown = clampedSquare && rows >= calibration.moe.partedDownFromRows && rows <= MOE_PARTED_DOWN_ROWS &&
+                        shape.expertIntermediateSize % (MOE_DOWN_PARTS * 256) == 0;
     const uint32_t downColumns = shape.hiddenSize / GGUF_TILE_COLUMNS;
-    // The chained kernels run SwiGLU's gate/up pass alone (an ungated block's up pass is apart).
-    config.chainedPasses = !config.int8Passes && swiglu &&
+    config.chainedPasses = !config.int8Passes && shape.gated() &&
                            rows <= (shape.gridLookupExperts ? calibration.moe.gridChainedRows
                                                             : calibration.moe.matrixChainedRows) &&
                            downColumns <= MOE_CHAINED_MAX_DOWN_COLUMNS;
-    // A down threadgroup's walk of K is short against its start, so on a busy grid each runs several column tiles.
+    // A down threadgroup's walk of K is short against its start, so on a busy grid each runs several column tiles. The
+    // int8 pass without a gate and the parted pass have no such form.
     const uint64_t downThreadgroups =
         uint64_t{rows} * shape.routesPerToken() / uint32_t(MoeExpertTile::M32) * downColumns;
     // Of rows of whole threadgroups' column tiles alone (Lightning's 2688 are 42).
-    if (!config.chainedPasses && shape.expertIntermediateSize <= calibration.moe.wideDownInputs &&
+    if (!config.chainedPasses && !config.partedDown && (!clampedSquare || !config.int8Passes) &&
+        shape.expertIntermediateSize <= calibration.moe.wideDownInputs &&
         downColumns % kMoeDownColumnTiles == 0 &&
         downThreadgroups >= uint64_t{calibration.moe.wideDownFromThreadgroups} * calibration.cores)
       config.downColumnTiles = kMoeDownColumnTiles;
@@ -501,7 +532,7 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
   }
   config.expertTile = routes <= shape.experts ? MoeExpertTile::M8 : MoeExpertTile::M32;
   // Beyond 32 rows on 8-row tiles separate passes are faster. Only SwiGLU's gate/up pass chains (ops/MoE.cpp).
-  config.chainedPasses = step == StepKind::Decode && rows <= kMaximumDecodeTileRows && swiglu &&
+  config.chainedPasses = step == StepKind::Decode && shape.gated() && rows <= kMaximumDecodeTileRows &&
                          (config.expertTile == MoeExpertTile::M32 || rows <= uint32_t(MoeExpertTile::M32)) &&
                          shape.hiddenSize / GGUF_TILE_COLUMNS <= MOE_CHAINED_MAX_DOWN_COLUMNS;
   // Trellis passes gather every step, unchained, on tiles of whole 16-row fragments.

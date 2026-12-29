@@ -24,14 +24,17 @@ constexpr uint64_t kTableShareTokens = 128 * 1024;
 
 // The stores of a streamed table of rows of `rowBytes`: its smallest, and
 // the share an automatic row cache takes at most.
-void sizeTableStores(StreamableWeights &weights, uint64_t rowBytes, const SparseRowStoreOptions &rows) {
+void sizeTableStores(StreamableWeights &weights, uint64_t rowBytes, const SparseRowStoreOptions &rows,
+                     bool streamsTokenTable = false) {
   const uint64_t working = SparseRowStore::workingBytes(rowBytes, rows.prefetchRows, rows.stageRows);
   // The cache holds every row read ahead until its stage.
   weights.tableMinimumBytes = working + SparseRowStore::cacheBytesFor(rows.prefetchRows, rowBytes);
-  // A stage takes a prefill chunk's ids (SparseRowStoreOptions::stageRows).
+  // A stage takes a prefill chunk's ids (SparseRowStoreOptions::stageRows), of which a text repeats most tokens.
   weights.tableShareBytes =
-      working + SparseRowStore::cacheBytesFor(kTableShareTokens / ExecutionLimits::prefillTokenBudget * rows.stageRows,
-                                              rowBytes);
+      streamsTokenTable
+          ? weights.tableMinimumBytes
+          : working + SparseRowStore::cacheBytesFor(
+                          kTableShareTokens / ExecutionLimits::prefillTokenBudget * rows.stageRows, rowBytes);
 }
 
 uint64_t loadedBytes(std::span<const gguf::Image> images) {
@@ -44,9 +47,10 @@ uint64_t loadedBytes(std::span<const gguf::Image> images) {
 // What a target's weights take with every part `streams` lets stream, and what each such part adds where it loads.
 template <class Layout, class Plan>
 StreamableWeights targetWeights(const Layout &layout, const Plan &plan, gguf::PlanOptions streams,
-                                uint32_t layerImages, uint32_t firstMoeLayer) {
+                                uint32_t layerImages) {
   streams.streamExperts = streams.streamExperts && layout.ffnKind == QwenFfnKind::SparseMoe;
-  StreamableWeights result;
+  StreamableWeights result{.tableName = layout.streamsTokenTable ? "token table" : "PLE table",
+                           .tableLoads = layout.streamsTokenTable};
   std::vector<gguf::Image> streamed;
   try {
     streamed = plan(streams);
@@ -64,15 +68,14 @@ StreamableWeights targetWeights(const Layout &layout, const Plan &plan, gguf::Pl
       result.tableBytes =
           loadedBytes(plan({.streamExperts = streams.streamExperts, .weights = streams.weights})) - result.loadedBytes;
       result.tableRowBytes = image.streamedRows->rowBytes;
-      sizeTableStores(result, image.streamedRows->rowBytes, streamedTableRows(layout));
+      sizeTableStores(result, image.streamedRows->rowBytes, streamedTableRows(layout), layout.streamsTokenTable);
     }
   if (streams.streamExperts) {
     result.expertBytes =
         loadedBytes(plan({.streamTable = result.tableBytes != 0, .weights = streams.weights})) - result.loadedBytes +
         residentExpertSlotsBytes(layout.experts);
     StreamedBlocks blocks;
-    blocks.blocks = gguf::streamedExperts(
-        std::span(streamed).subspan(firstMoeLayer, layerImages - firstMoeLayer));
+    blocks.blocks = gguf::streamedExperts(std::span(streamed).first(layerImages));
     result.expertMinimumBytes = ExpertStore::minimumBytes(blocks, layout.moeBlockShape());
     result.expertWholeStoreBytes = ExpertStore::wholeBytes(blocks, layout.moeBlockShape());
   }
@@ -126,7 +129,7 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
           StreamableWeights weights = targetWeights(
               layout,
               [&](gguf::PlanOptions options) { return plan.images(target.file(), readingValues(options)); },
-              streams, plan.layerImages, plan.firstMoeLayer);
+              streams, plan.layerImages);
           if constexpr (std::is_same_v<std::decay_t<decltype(layout)>, DeepSeek41Layout>)
             addEngramTables(weights, target.file(), layout, streams.streamTable);
           return weights;
@@ -136,7 +139,7 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
         return targetWeights(
             layout,
             [&](gguf::PlanOptions options) { return plan.images(checkpoint, readingValues(options)).images; },
-            streams, plan.layerImages, plan.firstMoeLayer);
+            streams, plan.layerImages);
       },
       descriptor.target);
   if (descriptor.draft.dflash()) result.draftBytes = draftImageBytes(root / "draft", descriptor.draft);

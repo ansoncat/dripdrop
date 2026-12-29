@@ -14,7 +14,7 @@ from jinja2 import Environment, TemplateError, TemplateSyntaxError, meta, nodes
 from jinja2.ext import Extension
 from jinja2.lexer import Token
 
-from .chat_format import REASONING_EFFORTS, THINK_END
+from .chat_format import REASONING_EFFORTS, THINK_END, known_effort
 from .lru import LRUCache, memoized
 from .tokenization import load_tokenizer
 
@@ -152,12 +152,15 @@ def _least_effort(tokenizer, source):
 
 
 def render_chat_template(
-    tokenizer, messages, options, aliases=REASONING_EFFORT_ALIASES
+    tokenizer, messages, options, efforts=(), aliases=REASONING_EFFORT_ALIASES
 ):
     """Render as requests and the startup probe do, returning the prompt and
-    the alias rendered in place of the effort, if any. A rejected effort renders its alias in
-    `aliases` (the probe renders without aliases too, to find the efforts a template renders itself)."""
+    the alias rendered in place of the effort, if any: the one of the model's own
+    `efforts` (ChatFormat), or where it states none, what the template takes."""
     effort = options.get("reasoning_effort")
+    if (own := known_effort(effort, efforts)) != effort:
+        options = {**options, "reasoning_effort": own}
+        return render_chat_template(tokenizer, messages, options)[0], own
     # chat_template_kwargs may set the effort to any JSON value.
     aliased = isinstance(effort, str) and effort in aliases
     off = effort == "none" and options.get("enable_thinking") is False
@@ -238,7 +241,7 @@ class ChatTemplate:
 
 
 # Where a request's effort decides nothing, so that a client offers none.
-NO_REASONING = {"thinks": None, "efforts": [], "default": None}
+NO_REASONING = {"thinks": None, "efforts": [], "default": None, "off": False}
 
 
 def tokenizer_reasoning(directory, chat_format):
@@ -259,7 +262,10 @@ def tokenizer_reasoning(directory, chat_format):
             directory = Path(scratch)
         tokenizer = load_tokenizer(directory)
     templates = ChatTemplates(
-        tokenizer, opens_own_message=chat_format.opens_own_message
+        tokenizer,
+        override=chat_format.template,
+        opens_own_message=chat_format.opens_own_message,
+        efforts=chat_format.efforts,
     )
     return dict(templates.select(None).reasoning)
 
@@ -267,9 +273,11 @@ def tokenizer_reasoning(directory, chat_format):
 class ChatTemplates:
     """The tokenizer's templates, or a custom one in place of them all."""
 
-    def __init__(self, tokenizer, *, override=None, opens_own_message=False):
+    def __init__(
+        self, tokenizer, *, override=None, opens_own_message=False, efforts=()
+    ):
         """override is a custom template's source; a model that opens_own_message
-        has an empty generation prompt."""
+        has an empty generation prompt; efforts are the model's own (ChatFormat)."""
         if override is not None:
             named = {None: override}
         else:
@@ -281,11 +289,13 @@ class ChatTemplates:
                 )
             if not all(isinstance(source, str) and source for source in named.values()):
                 raise ChatTemplateError("the tokenizer defines no chat template")
-        render, encode = _renderer(tokenizer), _encoder(tokenizer)
+        render, encode = _renderer(tokenizer, efforts), _encoder(tokenizer)
         prepared = {}
         for source in named.values():
             if source not in prepared:
-                prepared[source] = _prepare(render, encode, source, opens_own_message)
+                prepared[source] = _prepare(
+                    render, encode, source, opens_own_message, efforts
+                )
         self.templates = {name: prepared[source] for name, source in named.items()}
         if override is not None:
             _require_generation_prompt(render, self.templates[None])
@@ -358,14 +368,10 @@ def _generation_description(prompts):
     return f"generation prompt {counts[0]} {'token' if counts[0] == 1 else 'tokens'}"
 
 
-def _renderer(tokenizer):
+def _renderer(tokenizer, efforts=()):
     def render(source, messages, options, aliases=REASONING_EFFORT_ALIASES):
-        return render_chat_template(
-            tokenizer,
-            messages,
-            {**options, "chat_template": source, "tokenize": False},
-            aliases,
-        )[0]
+        options = {**options, "chat_template": source, "tokenize": False}
+        return render_chat_template(tokenizer, messages, options, efforts, aliases)[0]
 
     return render
 
@@ -400,7 +406,7 @@ def _require_generation_prompt(render, template):
     raise ChatTemplateError(f"the custom chat template serves no request: {reason}")
 
 
-def _prepare(render, encode, source, opens_own_message):
+def _prepare(render, encode, source, opens_own_message, efforts):
     original = _original(render, source)
     later_system = UNSUPPORTED
     if original == RENDERS:
@@ -429,7 +435,7 @@ def _prepare(render, encode, source, opens_own_message):
         original,
         _generation_prompts(render, encode, source, opens_own_message),
         probe,
-        *_reasoning(render, source),
+        *_reasoning(render, source, efforts),
         _thinking_end(render, source),
         _template_reads(source, "reasoning_effort"),
         _declaring(render, source),
@@ -649,11 +655,10 @@ def _effort_options(effort):
     )
 
 
-def _reasoning(render, source):
+def _reasoning(render, source, efforts):
     """Whether a request without an effort thinks, the efforts that render
-    differently and the default among them, and the one each effort renders as.
-    An alias that renders alike stands in for an effort unless the template renders the effort itself
-    and not the alias: xhigh and max are each other's aliases, and a template renders one for the other."""
+    differently and the default among them, whether none is a level or switch of
+    the template's own, and the one each effort renders as."""
 
     def rendered(effort, aliases=REASONING_EFFORT_ALIASES):
         options = _effort_options(effort)
@@ -684,19 +689,29 @@ def _reasoning(render, source):
         for group in groups.values():
             name = next(
                 (
-                    e
-                    for e in group
-                    if REASONING_EFFORT_ALIASES.get(e) not in group
-                    or (itself(e) and not itself(REASONING_EFFORT_ALIASES[e]))
+                    effort
+                    for effort in group
+                    if (
+                        effort in efforts
+                        if efforts
+                        else REASONING_EFFORT_ALIASES.get(effort) not in group
+                        or (itself(effort) and not itself(REASONING_EFFORT_ALIASES[effort]))
+                    )
                 ),
                 group[0],
             )
             names |= dict.fromkeys(group, name)
-    default = rendered(None)
+    efforts = list(dict.fromkeys(names.values()))
+    default, none = rendered(None), rendered("none")
+    # Where the template has no none, it is served as the least effort.
+    least = names.get(groups.get(none, [None])[0])
+    if least is not None:
+        names["none"] = least
     return {
-        "thinks": default != rendered("none"),
-        "efforts": list(dict.fromkeys(names.values())),
+        "thinks": default != none or least is not None,
+        "efforts": efforts,
         "default": names.get(groups.get(default, [None])[0]),
+        "off": least is None,
     }, names
 
 

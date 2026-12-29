@@ -182,30 +182,10 @@ struct ModelRequest final {
   uint32_t restoredTokens = 0;
 };
 
-// One image in the prompt: the run of placeholder tokens it occupies (one per
-// merged 2x2 patch group, row-major over the merged grid), the patch grid of
-// the image's prepared pixels, in patches of the model's tower's side
-// (ModelCapabilities::imagePatchPixels), the image's own pixels at its top
-// left, before the padding to that grid (zero: the whole grid), and a 128-bit
-// digest of that content. Placeholder token ids are identical for every
-// image, so cache identity keys on the digest as well as the tokens. A span
-// holds one frame, an image, or two, a video's temporal group (a RADIO
-// tubelet), whose tower embeds each patch across both and pools its grid
-// (ops::ImageGrid; RADIO's pool is 1): its pixels are then both frames back
-// to back, each the grid's, its tokens those of the pooled grid, and its
-// digest that of both frames.
-//
-// A pruned video (textTokens > 0) is one span over all its tubelets, from its
-// first tubelet's rows to its last's, of the same grid. Its first textTokens
-// prompt tokens are the text between the tubelets in order (each tubelet's
-// close, the next one's label and open); the rest are placeholders for the
-// tokens*-textTokens tubelet rows EVS keeps. Its pixels are the tubelets'
-// pixels, then a u32 per tubelet: how many of those text tokens precede its
-// rows. The engine lays the kept rows and the text out as the processor
-// would have (ops::VideoPruning).
-// A pruned video's text cuts, digested: the request carries them and its
-// pixels repeat them (prunedVideoCutsError). Its text's token ids digest so
-// too (the model's image cache key).
+// An image, or a video's group of two frames, as the run of tokens it fills: a placeholder per merged patch group, and
+// for a tower with row breaks the text token between two rows of them.
+// Cache identity needs the digest, because every image has the same placeholder ids.
+// A pruned video (fork's RADIO, textTokens > 0) is one span over all its tubelets; its text cuts digest:
 inline constexpr uint64_t kVideoCutsDigestSeed = 0x452821e638d01377ULL;
 [[nodiscard]] inline uint64_t videoCutsDigestStep(uint64_t digest, uint32_t cut) noexcept {
   return (digest ^ cut) * 0x100000001b3ULL + (digest >> 29);
@@ -278,18 +258,36 @@ struct ImageSpan final {
   bool operator==(const ImageSpan &) const = default;
 };
 
-// The first rule a request's image spans break, or none: each covers a valid
-// grid within the patch limit with one token per merged patch group (a
-// pruned video: its text, then between one tubelet's rows and all of them),
-// holds one frame or, where the model's tower pools a video's groups by
-// `videoPool` (0 for a tower of images alone), two pooled by it, the runs
-// are sorted, disjoint and inside the prompt, and the pixels are the
-// grids' own of the images the request carries, in patches of
-// `patchPixels` a side. A pruned video's text cuts come with its pixels
-// (prunedVideoCutsError).
+// Rows of an image's embeddings that stand side by side in the prompt from token `token` on.
+struct ImageRun final {
+  uint64_t token = 0;
+  uint32_t row = 0;
+  uint32_t rows = 0;
+  bool operator==(const ImageRun &) const = default;
+};
+
+// The image's runs in prompt tokens [begin, end): one, or with `rowBreaks` one a row of its merged tokens.
+[[nodiscard]] inline std::vector<ImageRun> imageRuns(const ImageSpan &span, bool rowBreaks, uint64_t begin,
+                                                     uint64_t end) {
+  const uint32_t line = rowBreaks ? span.grid().mergedWidth() : span.tokens;
+  std::vector<ImageRun> runs;
+  end = std::min<uint64_t>(end, span.end());
+  for (uint64_t token = std::max<uint64_t>(begin, span.offset); token < end;) {
+    const auto local = static_cast<uint32_t>(token - span.offset);
+    const uint32_t column = local % (line + rowBreaks);
+    const auto rows = static_cast<uint32_t>(std::min<uint64_t>(line - column, end - token));
+    if (rows)
+      runs.push_back({token, local / (line + rowBreaks) * line + column, rows});
+    token += rows + rowBreaks;
+  }
+  return runs;
+}
+
+// The first rule the spans break, or none. `videoPool` is 0 for a tower that takes no video; `rowBreaks` is its
+// layout's.
 [[nodiscard]] inline std::optional<std::string_view>
 imageSpansValidationError(std::span<const ImageSpan> spans, size_t promptTokens,
-                          uint32_t patchPixels, uint32_t videoPool) noexcept {
+                          uint32_t patchPixels, uint32_t videoPool, bool rowBreaks) noexcept {
   uint64_t previousEnd = 0;
   for (const ImageSpan &span : spans) {
     const ops::ImageGrid grid = span.grid();
@@ -299,7 +297,7 @@ imageSpansValidationError(std::span<const ImageSpan> spans, size_t promptTokens,
       return "an image span of one frame is not pooled";
     if (!grid.valid() || grid.patches() > ops::kMaximumImagePatches)
       return "image grid must span whole merged tokens a side and stay within the patch limit";
-    if (!span.pruned() && (span.tubelets != 1 || span.tokens != grid.mergedTokens()))
+    if (!span.pruned() && (span.tubelets != 1 || span.tokens != grid.promptTokens(rowBreaks)))
       return "image span tokens must equal the merged grid size";
     if (uint64_t{span.contentHeight} > uint64_t{span.gridHeight} * patchPixels ||
         uint64_t{span.contentWidth} > uint64_t{span.gridWidth} * patchPixels)
@@ -426,7 +424,11 @@ struct BatchPlan final {
   model::PrefillLead lead{};
   // The most a decode cycle may take by its predicted cost; infinite while no prefill of its priority waits.
   double cycleBoundMilliseconds = std::numeric_limits<double>::infinity();
+  // A prefill's image unit (Model::encodeImages) in the plan's place: it runs none of its rows, which are planned anew.
+  bool images = false;
 
+  // Whether a prefill's rows commit as it ends.
+  [[nodiscard]] bool commitsRows() const noexcept { return !images && pass + 1 == passes; }
   [[nodiscard]] bool empty() const noexcept { return items.empty(); }
   [[nodiscard]] uint32_t width() const noexcept {
     return static_cast<uint32_t>(items.size());
@@ -532,8 +534,7 @@ struct ModelMaskRequest final {
 class ModelBatchTicket {
 public:
   virtual ~ModelBatchTicket() = default;
-  // Engine thread, at each of its wakes: submits a command that waited for its image encodes, asks for masks and lets a
-  // held selection go once they came.
+  // Engine thread, at each of its wakes: asks for masks and lets a held selection go once they came.
   virtual void advance() {}
   [[nodiscard]] virtual std::vector<ModelMaskRequest> takeMaskRequests() {
     return {};
@@ -578,6 +579,8 @@ struct ModelCapabilities final {
   uint32_t imagePatchPixels = ops::kImagePatchPixels;
   // The pool of a video's two frames; 0 for a tower that takes no video.
   uint32_t videoPool = 0;
+  // Whether a text token stands between two rows of an image's.
+  bool imageRowBreaks = false;
 };
 
 // A disk copy of one block's page. Reads may come from any thread.
@@ -914,6 +917,25 @@ public:
   [[nodiscard]] virtual std::unique_ptr<ModelBatchTicket>
   submit(const BatchPlan &plan, std::span<const ModelBatchItem> items,
          std::function<void()> completion) = 0;
+  // Whether the prefill item's rows reach an image that is not encoded.
+  [[nodiscard]] virtual bool awaitsImages(const BatchItem &item) const {
+    static_cast<void>(item);
+    return false;
+  }
+  // Whether an image of the request's is encoded in part, which encoding another one would undo.
+  [[nodiscard]] virtual bool encodesImage(uint64_t requestId) const {
+    static_cast<void>(requestId);
+    return false;
+  }
+  // Encodes the next part, of about `milliseconds`, of the images whose rows the prefill items reach. Null where none is
+  // left, as submit() needs.
+  [[nodiscard]] virtual std::unique_ptr<ModelBatchTicket>
+  encodeImages(std::span<const BatchItem> items, double milliseconds, std::function<void()> completion) {
+    static_cast<void>(items);
+    static_cast<void>(milliseconds);
+    static_cast<void>(completion);
+    return nullptr;
+  }
   // Buffers for the state at `tokens`. Null when the governor refuses; the caller may then free memory and retry.
   [[nodiscard]] virtual std::shared_ptr<StateReservation>
   reserveState(uint64_t requestId, uint32_t tokens, metal::AllocationFailure &refusal) = 0;

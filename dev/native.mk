@@ -74,6 +74,7 @@ $(METAL_TEST_ENV) $T/gguf-moe-nemotron $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/gguf-moe-nemotron-e512 $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/gguf-moe-biased $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/gguf-moe-deepseek $T/production-and-test.metallib
+$(METAL_TEST_ENV) $T/gguf-moe-ungated $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/expert-store $(LIB)
 $(METAL_TEST_ENV) $T/kv-block-cache $(LIB)
 $(METAL_TEST_ENV) $T/kv-history-stream $(LIB)
@@ -84,6 +85,9 @@ $T/inkling2-target $(LIB) dev/tests/fixtures/inkling2-target bitwise
 $(METAL_TEST_ENV) $T/nemotron-h-target $(LIB)
 $(METAL_TEST_ENV) $T/muse-glimmer-target $(LIB) dev/tests/fixtures/muse-glimmer-target
 $T/muse-glimmer-target $(LIB) dev/tests/fixtures/muse-glimmer-target bitwise
+$(METAL_TEST_ENV) $T/nemochonk-target $(LIB) dev/tests/fixtures/nemochonk-target
+$T/nemochonk-target $(LIB) dev/tests/fixtures/nemochonk-target bitwise
+$(METAL_TEST_ENV) $T/stream-mix $(LIB)
 $(METAL_TEST_ENV) $T/convolution-mix-kernels $T/production-and-test.metallib
 $T/convolution-mix-kernels $T/production-and-test.metallib bitwise
 $(METAL_TEST_ENV) $T/deepseek41-kernels $(LIB)
@@ -93,6 +97,7 @@ $(METAL_TEST_ENV) $T/attention-variants $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/attention-variants-kv2 $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/relative-attention $(LIB)
 $T/relative-attention $(LIB)
+$(METAL_TEST_ENV) $T/token-attention $(LIB)
 $(METAL_TEST_ENV) $T/kernel-selection --library $(LIB) dev/tests/engine/kernel_selection_golden.txt
 $(METAL_TEST_ENV) $T/rope-tables $(LIB)
 $(METAL_TEST_ENV) $T/normalization $(LIB)
@@ -108,6 +113,7 @@ $(METAL_TEST_ENV) $T/q8-page-storage $T/metal-backend.metallib
 $(METAL_TEST_ENV) $T/q8-flash-attention $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/q8-chunked-prefill $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/gdn-metal $(LIB)
+$(METAL_TEST_ENV) $T/delta-product $(LIB)
 $(METAL_TEST_ENV) $T/state-codec-metal $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/dflash-batch-control $(LIB)
 $(METAL_TEST_ENV) $T/draft-attention $(LIB)
@@ -126,6 +132,7 @@ $(METAL_TEST_ENV) $T/dense-linear $(LIB)
 $T/dense-linear $(LIB) unjudged
 $(METAL_TEST_ENV) $T/inkling-vision-metal $(LIB)
 $(METAL_TEST_ENV) $T/muse-glimmer-vision-metal $(LIB)
+$(METAL_TEST_ENV) $T/pixtral-vision-metal $(LIB)
 $(METAL_TEST_ENV) $T/muse-glimmer-image-rows $(LIB)
 $(METAL_TEST_ENV) $T/metal-backend $T/metal-backend.metallib
 $(METAL_TEST_ENV) $T/handoff $T/metal-backend.metallib
@@ -242,7 +249,7 @@ $T/lora-peft: dev/tests/engine/lora_peft_test.mm $(LIB)
 $T/ane-ffn: dev/tests/engine/ane_ffn_test.mm $(ENGINE_INSTRUMENTED_ANE_OBJECT) $(LIB)
 $T/ane-program-faults: dev/tests/engine/ane_program_faults_test.mm $(ENGINE_INSTRUMENTED_ANE_OBJECT) $(LIB)
 $T/gguf-moe $T/gguf-moe-e512 $T/gguf-moe-sigmoid $T/gguf-moe-biased $T/gguf-moe-nemotron $T/gguf-moe-nemotron-e512 \
-	$T/gguf-moe-deepseek: dev/tests/engine/gguf_moe_test.mm \
+	$T/gguf-moe-deepseek $T/gguf-moe-ungated: dev/tests/engine/gguf_moe_test.mm \
 	$(ENGINE_INSTRUMENTED_METAL_OBJECT) $T/production-and-test.metallib
 # Qwen3.8-Flash-Next's 512 experts, 10 per token, of width 640.
 $T/gguf-moe-e512: ENGINE_TEST_CXXFLAGS += -DGGUF_MOE_HIDDEN=256 -DGGUF_MOE_INTERMEDIATE=640 -DGGUF_MOE_EXPERTS=512 \
@@ -270,6 +277,10 @@ $T/gguf-moe-nemotron-e512: ENGINE_TEST_CXXFLAGS += $(NEMOTRON_MOE_FLAGS) -DGGUF_
 $T/gguf-moe-deepseek: ENGINE_TEST_CXXFLAGS += -DGGUF_MOE_HIDDEN=512 -DGGUF_MOE_INTERMEDIATE=256 -DGGUF_MOE_EXPERTS=384 \
 	-DGGUF_MOE_TOP_K=6 -DGGUF_MOE_ROUTER=SqrtSoftplusNormalized -DGGUF_MOE_SHARED_SLICES=1 -DGGUF_MOE_SHARED_GATE=false \
 	-DGGUF_MOE_SELECTION_BIAS=true -DGGUF_MOE_ROUTED_SCALE=1.5f -DGGUF_MOE_SWIGLU_LIMIT=0.75f
+# The same routing of 512 experts of two matrices, their activation a clamped square and their router's input apart.
+$T/gguf-moe-ungated: ENGINE_TEST_CXXFLAGS += -DGGUF_MOE_HIDDEN=256 -DGGUF_MOE_INTERMEDIATE=1024 -DGGUF_MOE_EXPERTS=512 \
+	-DGGUF_MOE_TOP_K=8 -DGGUF_MOE_ROUTER=SigmoidNormalized -DGGUF_MOE_SHARED_SLICES=0 -DGGUF_MOE_SHARED_GATE=false \
+	-DGGUF_MOE_SELECTION_BIAS=true -DGGUF_MOE_ROUTED_SCALE=3.16f -DGGUF_MOE_ACTIVATION=ClampedSquare
 $T/expert-store: dev/tests/engine/expert_store_test.mm $(LIB)
 $T/kv-block-cache: dev/tests/engine/kv_block_cache_test.mm $(LIB)
 $T/kv-history-stream: dev/tests/engine/kv_history_stream_test.mm $(LIB)
@@ -278,6 +289,8 @@ $T/inkling2-target: dev/tests/engine/inkling2_target_test.mm $(ENGINE_INSTRUMENT
 $T/nemotron-h-target: dev/tests/engine/nemotron_h_target_test.mm $(ENGINE_INSTRUMENTED_RUNTIME_OBJECT) $(LIB)
 $T/muse-glimmer-target: dev/tests/engine/muse_glimmer_target_test.mm $(ENGINE_INSTRUMENTED_METAL_OBJECT) \
 	$(ENGINE_INSTRUMENTED_ANE_OBJECT) $(ENGINE_INSTRUMENTED_RUNTIME_OBJECT) $(LIB)
+$T/nemochonk-target: dev/tests/engine/nemochonk_target_test.mm $(ENGINE_INSTRUMENTED_RUNTIME_OBJECT) $(LIB)
+$T/stream-mix: dev/tests/engine/stream_mix_metal_test.mm $(LIB)
 $T/muse-glimmer-image-rows: dev/tests/engine/muse_glimmer_image_rows_test.mm $(ENGINE_INSTRUMENTED_RUNTIME_OBJECT) \
 	$(LIB)
 $T/convolution-mix-kernels: dev/tests/engine/convolution_mix_kernels_test.mm $T/production-and-test.metallib
@@ -289,6 +302,7 @@ $T/attention-variants $T/attention-variants-kv2: dev/tests/engine/attention_vari
 # q/k norms of epsilon 1e-5.
 $T/attention-variants-kv2: ENGINE_TEST_CXXFLAGS += -DATTENTION_VARIANTS_FAMILY=1
 $T/relative-attention: dev/tests/engine/relative_attention_metal_test.mm $(LIB)
+$T/token-attention: dev/tests/engine/token_attention_metal_test.mm $(LIB)
 $T/rope-tables: dev/tests/engine/rope_tables_metal_test.mm $(LIB)
 $T/normalization: dev/tests/engine/normalization_metal_test.mm $(LIB)
 $T/mamba2 $T/mamba2-h64: dev/tests/engine/mamba2_metal_test.mm $(LIB)
@@ -303,6 +317,7 @@ $T/q8-page-storage: dev/tests/engine/q8_page_storage_test.mm
 $T/q8-flash-attention: dev/tests/engine/q8_flash_attention_metal_test.mm $T/production-and-test.metallib
 $T/q8-chunked-prefill: dev/tests/engine/q8_chunked_prefill_metal_test.mm $T/production-and-test.metallib
 $T/gdn-metal: dev/tests/engine/gdn_metal_test.mm $(LIB)
+$T/delta-product: dev/tests/engine/delta_product_metal_test.mm $(LIB)
 $T/state-codec-metal: dev/tests/engine/state_codec_metal_test.mm $T/production-and-test.metallib
 $T/dflash-batch-control: dev/tests/engine/dflash_batch_control_metal_test.mm $(LIB)
 $T/draft-attention: dev/tests/engine/draft_attention_metal_test.mm $(LIB)
@@ -321,6 +336,7 @@ $T/dense-attention: dev/tests/engine/dense_attention_metal_test.mm $(LIB)
 $T/dense-linear: dev/tests/engine/dense_linear_metal_test.mm $(LIB)
 $T/inkling-vision-metal: dev/tests/engine/inkling_vision_metal_test.mm $(LIB)
 $T/muse-glimmer-vision-metal: dev/tests/engine/muse_glimmer_vision_metal_test.mm $(LIB)
+$T/pixtral-vision-metal: dev/tests/engine/pixtral_vision_metal_test.mm $(LIB)
 $T/metal-backend: dev/tests/engine/metal_backend_test.mm $(ENGINE_INSTRUMENTED_METAL_OBJECT)
 $T/handoff: dev/tests/engine/handoff_test.mm
 $T/pressure-serving: dev/tests/engine/pressure_serving_test.mm dev/tests/engine/ProtocolPeer.cpp $(LIB)
@@ -401,7 +417,7 @@ test-vision-real: preflight $(TARGET) $T/vision-encoder $(LIB)
 				$(METAL_TEST_ENV) $T/vision-encoder $(LIB) "$(MODEL_ROOT)" "$$fixture" && \
 				$T/vision-encoder $(LIB) "$(MODEL_ROOT)" "$$fixture" || exit 1; \
 			done; \
-		else echo "vision parity: skipped, no reference for a text-only installation or an MLX affine tower"; fi
+		else echo "vision parity: skipped, no reference for a text-only installation, an MLX affine tower or a quantized Qwen projector"; fi
 
 test-real: test-vision-real $T/model-runtime-oracle
 	$T/model-runtime-oracle $(LIB) "$(MODEL_ROOT)" --ane-ffn-share 0 $(ORACLE_ARGS)
@@ -500,9 +516,9 @@ $(CACHE_PROPERTY_PARTS): cache-property-%: $T/cache-property
 
 # engine-sim's longest scenario, and the rest but those that take minutes under ThreadSanitizer, which test-engine-cpu
 # alone runs. A renamed scenario fails the run of the old name, which then runs none.
-ENGINE_SIM_APART := sim/testRandomSchedulesWithReleasesEndAsWithoutThem
-ENGINE_SIM_SKIPPED := sim/testRegrowthAfterABurstTakesOnlyCacheThatFreesNow \
-	sim/testChurnKeepsItsBoundsWhereLanesConvert
+ENGINE_SIM_APART := sim/RandomSchedulesWithReleasesEndAsWithoutThem
+ENGINE_SIM_SKIPPED := sim/RegrowthAfterABurstTakesOnlyCacheThatFreesNow \
+	sim/ChurnKeepsItsBoundsWhereLanesConvert
 engine-sim-parts: engine-sim-apart engine-sim-rest
 engine-sim-apart: $T/engine-sim
 	$(SANITIZER_ENV) $< --filter $(ENGINE_SIM_APART)

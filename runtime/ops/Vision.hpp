@@ -16,7 +16,7 @@ namespace splash::ops {
 inline constexpr uint64_t kBf16Bytes = 2, kFloatBytes = 4;
 
 // The fork adds Nemotron 3.5's RADIO (ops::Vision's own branch, on the fork's kernels).
-enum class VisionTower : uint8_t { Qwen, Inkling, MuseGlimmer, Radio };
+enum class VisionTower : uint8_t { Qwen, Inkling, MuseGlimmer, Pixtral, Radio };
 
 // A vision tower's geometry. The defaults are Qwen3.5's 27 blocks;
 // outputHiddenSize, the width of the text model its merger projects into, is
@@ -45,6 +45,7 @@ struct VisionLayout final {
   uint32_t outputHiddenSize = 0;
   uint32_t heads = 16;
   uint32_t headDimension = 72;
+  // Of a learned table; 0 for a tower without one.
   uint32_t positionGridSide = 48;
   uint32_t patchSize = 16;
   uint32_t spatialMerge = 2;
@@ -59,6 +60,8 @@ struct VisionLayout final {
   uint32_t projectorHiddenSize = 0;
   // The side of the average pool over a video's patch grids; 0 for a tower of images alone.
   uint32_t videoPool = 0;
+  // Whether a token of the text model's stands between two rows of an image's.
+  bool rowBreaks = false;
 
   bool operator==(const VisionLayout &) const = default;
 };
@@ -131,6 +134,23 @@ inline constexpr VisionLayout kMuseGlimmerVisionLayout{.tower = VisionTower::Mus
                                                        .projectorHiddenSize = 4096,
                                                        .videoPool = 2};
 
+// The tower of clip.projector_type pixtral with a patch merger. Its first projector matrix merges four patches.
+inline constexpr VisionLayout kPixtralVisionLayout{.tower = VisionTower::Pixtral,
+                                                   .depth = 30,
+                                                   .hiddenSize = 2048,
+                                                   .patchDimension = 588,
+                                                   .paddedPatchDimension = 640,
+                                                   .intermediateSize = 6144,
+                                                   .paddedIntermediateSize = 6144,
+                                                   .mergedHiddenSize = 8192,
+                                                   .heads = 16,
+                                                   .headDimension = 128,
+                                                   .positionGridSide = 0,
+                                                   .patchSize = 14,
+                                                   .spatialMerge = 2,
+                                                   .projectorHiddenSize = 2048,
+                                                   .rowBreaks = true};
+
 // Whether a Muse Glimmer block attends the whole image instead of each window.
 [[nodiscard]] constexpr bool museGlimmerAttendsWhole(uint32_t block, uint32_t depth) noexcept {
   return (block + 1) % 4 == 0 || block == depth - 1;
@@ -139,6 +159,7 @@ inline constexpr VisionLayout kMuseGlimmerVisionLayout{.tower = VisionTower::Mus
 [[nodiscard]] constexpr VisionLayout visionLayout(VisionTower tower, uint32_t outputHiddenSize) noexcept {
   VisionLayout layout = tower == VisionTower::Inkling       ? kInklingVisionLayout
                         : tower == VisionTower::MuseGlimmer ? kMuseGlimmerVisionLayout
+                        : tower == VisionTower::Pixtral     ? kPixtralVisionLayout
                         : tower == VisionTower::Radio       ? kRadioVisionLayout
                                                             : VisionLayout{};
   layout.outputHiddenSize = outputHiddenSize;
@@ -158,8 +179,8 @@ inline constexpr VisionLayout kMuseGlimmerVisionLayout{.tower = VisionTower::Mus
   return layout.outputHiddenSize && layout == kernels;
 }
 
-// bf16, or projections as their source quantizes them. `values` is set where q and k are stored apart from v, as in
-// Muse Glimmer's tower.
+// bf16, or projections as their source quantizes them. The members with initializers belong to some towers alone:
+// `values` where q and k are stored apart from v, `gateProjection` for a gated MLP. An RMS norm has no bias.
 struct VisionBlock final {
   LayerNormWeights norm1;
   DenseWeights qkv;
@@ -168,6 +189,7 @@ struct VisionBlock final {
   DenseWeights upProjection;
   DenseWeights downProjection;
   DenseWeights values{};
+  DenseWeights gateProjection{};
 };
 
 // A tower's weights, bf16 but for an Inkling projector's Q8_0 projections
@@ -238,8 +260,13 @@ struct ImageGrid final {
   [[nodiscard]] uint64_t patches() const noexcept {
     return uint64_t{height} * width;
   }
+  [[nodiscard]] uint32_t mergedWidth() const noexcept { return width / (2 * pool); }
   [[nodiscard]] uint32_t mergedTokens() const noexcept {
-    return (height / (2 * pool)) * (width / (2 * pool));
+    return (height / (2 * pool)) * mergedWidth();
+  }
+  // The tokens of the prompt it fills: with `rowBreaks` one more stands between two rows of merged tokens.
+  [[nodiscard]] uint32_t promptTokens(bool rowBreaks) const noexcept {
+    return mergedTokens() + (rowBreaks ? height / (2 * pool) - 1 : 0);
   }
   // Over all frames, in patches of `patchPixels` a side.
   [[nodiscard]] uint64_t pixelBytes(uint32_t patchPixels) const noexcept {
@@ -268,8 +295,15 @@ private:
   std::vector<metal::MetalBuffer> views_;
 };
 
+// A run of a tower's blocks. The first run embeds the patches before its blocks, the last projects the rows after them.
+struct EncoderBlocks final {
+  uint32_t first = 0;
+  uint32_t end = 0;
+};
+
 // encode() appends one image's dispatches, from uint8 RGB pixels to a bf16 row of layout.outputHiddenSize per merged
-// token, on one scratch arena for up to maximumPatches.
+// token, on one scratch arena for up to maximumPatches. An image may take several commands, each a run of blocks, while
+// no other image is encoded: the arena holds its rows between them.
 class ImageEncoder {
 public:
   virtual ~ImageEncoder() = default;
@@ -284,8 +318,11 @@ public:
   [[nodiscard]] virtual uint64_t arenaBytes() const noexcept = 0;
   [[nodiscard]] virtual uint32_t maximumPatches() const noexcept = 0;
   virtual void encode(metal::CommandGraph &graph, ImageGrid grid, const metal::MetalBuffer &pixels,
-                      const metal::MetalBuffer &embeddings) const = 0;
+                      const metal::MetalBuffer &embeddings, EncoderBlocks blocks) const = 0;
 };
+
+// The products of one block's matrices and attention, which an image's time goes by.
+[[nodiscard]] double blockProducts(const VisionLayout &layout, ImageGrid grid) noexcept;
 
 class Vision final : public ImageEncoder {
 public:
@@ -310,7 +347,7 @@ public:
 
   void encode(metal::CommandGraph &graph, ImageGrid grid,
               const metal::MetalBuffer &pixels,
-              const metal::MetalBuffer &embeddings) const override;
+              const metal::MetalBuffer &embeddings, EncoderBlocks blocks) const override;
 
 private:
   enum class Scratch : uint32_t {

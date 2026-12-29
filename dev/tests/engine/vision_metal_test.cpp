@@ -78,7 +78,7 @@ void run(metal::MetalBackend &backend, const ops::VisionLayout &layout, bool rad
   const auto encode = [&](metal::CommandGraph &graph, const VisionWeights &weights, const metal::MetalBuffer &image,
                           const metal::MetalBuffer &output) {
     const ops::Vision vision(backend, weights, kGrid.patches());
-    vision.encode(graph, kGrid, image, output);
+    vision.encode(graph, kGrid, image, output, {0, layout.depth});
   };
 
   const auto requireWeightExtent = [&](const metal::MetalBuffer &buffer, uint64_t elements, const std::string &name,
@@ -171,7 +171,8 @@ void run(metal::MetalBackend &backend, const ops::VisionLayout &layout, bool rad
     metal::CommandGraph graph;
     vision.encode(graph, grid, test::sharedBuffer(backend, grid.pixelBytes(layout.patchSize)),
                   test::sharedBuffer(backend, uint64_t{radio ? ops::Vision::embeddingRows(grid) : grid.mergedTokens()} *
-                                                  layout.outputHiddenSize * kBf16Bytes));
+                                                  layout.outputHiddenSize * kBf16Bytes),
+                  {0, layout.depth});
     backend.preparePipelines(graph.dispatches());
   }
   test::require(!backend.pipelinesCreatedWhileServing(),

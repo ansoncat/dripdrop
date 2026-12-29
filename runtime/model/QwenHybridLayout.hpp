@@ -3,6 +3,7 @@
 #include "metal/abi/ExecutionGeometry.h"
 #include "model/RopeScaling.hpp"
 #include "model/StateLayout.hpp"
+#include "ops/DeltaProduct.hpp"
 #include "ops/DraftSelector.hpp"
 #include "ops/LogitFinish.hpp"
 #include "ops/MoE.hpp"
@@ -16,6 +17,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace splash::model {
@@ -23,25 +25,7 @@ namespace splash::model {
 enum class QwenFfnKind : uint8_t { Dense, SparseMoe };
 
 // DeepSeek-V4.1's dimensions beyond the blocks the Qwen targets share
-// (model/DeepSeek41.hpp), all zero for the Qwen families. Its layers attend
-// through latents: queries from a low-rank latent of queryRank values, one
-// latent per token that is its key and its value, and an output of
-// outputGroups low-rank groups of outputRank values each. Past each layer's
-// window, the layers of compressedLayers (a bit per layer, bit l for layer l)
-// attend groups of compressed latents, of 2 tokens each on pairedLayers and
-// of 1 on the others, which the compressor of the last of compressorLayers at
-// or before the layer makes; the indexer of the last of indexerLayers at or
-// before it selects indexerTopGroups of them, its indexerHeads heads of
-// indexerHeadDimension values each scoring every group, and from
-// candidateLayer on only among the candidateTopBlocks blocks of
-// candidateBlockGroups groups that layer's scores rank highest. An Engram
-// feeds each of engramLayers from a table of its own, engramHeads rows of
-// engramHeadDimension values for each n-gram of 2 to engramNgram tokens. The
-// residual is manifold hyper-connected (ops/ManifoldHyperConnection.hpp),
-// its mixes balanced by sinkhornIterations; its norms take normEpsilon, its
-// SwiGLUs clamp at swigluLimit, its routers scale their weights by
-// routeScale, and its RoPE stretches by YaRN (RopeScaling's values, always
-// on) beside its compressed latents' own base.
+// (model/DeepSeek41.hpp), all zero for the Qwen families.
 struct DeepSeek41Dimensions final {
   uint32_t queryRank = 0;
   uint32_t outputRank = 0;
@@ -89,29 +73,26 @@ struct DeepSeek41Dimensions final {
   bool operator==(const DeepSeek41Dimensions &) const = default;
 };
 
-// The tokens a DFlash2 draft of the Qwen families' vocabulary of 248,320
-// proposes from while a lane's text stays in them: its first 148,288 tokens,
-// those of English, code and Chinese (the rest of its scripts begin at
-// 148,275), and its last 320, its chat, tool and thinking tokens (248,044 to
-// 248,076); 59.8% of the vocabulary head's rows, whole 64-row tiles. Of the
-// tokens Qwen3.8-27B and Qwen3.6-35B-A3B committed decoding agents, code and
-// rewrites greedily, 99.98% lie in it; without its last tiles 1.0% would not,
-// the agents' tool calls and turn ends, and a replay of the 27B's agent
-// cycles puts what they would lose at 5.5% of their tokens.
+// What a draft reads at a target layer id: the rows a layer puts out or takes in, the normed input of its mixer, or the
+// mix of its streams that the next layer's mixer reads.
+enum class DraftReads : uint8_t { LayerOutputs, LayerInputs, MixerInputs, NextMix };
+
+// The set bits of a layer mask before bit `end`.
+[[nodiscard]] constexpr uint32_t bitsBelow(uint64_t mask, uint32_t end) noexcept {
+  return static_cast<uint32_t>(std::popcount(end < 64 ? mask & ((uint64_t{1} << end) - 1) : mask));
+}
+
+// The first 148,288 tokens (English, code, Chinese) and the last 320 (chat, tools, thinking).
 inline constexpr ops::DraftVocabulary kQwenDraftVocabulary{148'288, 248'000};
 // Without the CJK-only tokens, 95,724 to 148,274.
 inline constexpr ops::DraftVocabulary kQwenNarrowDraftVocabulary{95'744, 248'000};
 
-// The dimensions and tokens of a Qwen hybrid target: GDN layers, every
-// fullAttentionPeriod-th layer an attention layer instead (every layer with
-// a period of 1, a target without GDN), each followed by a dense FFN or a
-// sparse MoE. A family's layout (QwenHybridLayout) sets them, and every view
-// of a target reads them from there: the target loaders, the GGUF planner
-// and the runtime's QwenTargetGeometry.
 // The most context the fork serves Nemotron 3.5 Super, whose native window
 // is 1,048,576 (servedContextLimit): the 1,010,000 it was validated at.
 inline constexpr uint32_t kMaximumServedContextTokens = 1'010'000;
 
+// The dimensions and tokens of a hybrid target: every fullAttentionPeriod-th layer or those of attentionLayerMask
+// attend, the others are recurrent.
 struct QwenTargetDimensions {
   // yarnContextTokens is zero for a family YaRN does not serve.
   uint32_t nativeContextTokens = 0;
@@ -127,6 +108,8 @@ struct QwenTargetDimensions {
   uint32_t gdnHeadDimension = 0;
   // sigmoid(z) rather than silu(z).
   bool gdnSigmoidGate = false;
+  // Without heads the recurrent layers are GDN.
+  ops::DeltaProductShape deltaProduct{};
   uint32_t attentionWidth = 0;
   uint32_t attentionQueryHeads = 0;
   uint32_t attentionKvHeads = 0;
@@ -149,6 +132,8 @@ struct QwenTargetDimensions {
   uint64_t slidingLayers = 0;
   uint64_t unrotatedLayers = 0;
   uint32_t fullAttentionPeriod = 0;
+  // For up to 64 layers of no period: a bit each, here and in mixtureLayerMask.
+  uint64_t attentionLayerMask = 0;
   // x * rsqrt(mean(x^2) + epsilon) * w, compiled into the norm kernels.
   double rmsEpsilon = SPLASH_RMS_EPSILON;
   // The fork's: its DFlash2 drafts' norms' epsilon where it is not
@@ -189,11 +174,8 @@ struct QwenTargetDimensions {
   float logitSoftcap = 0.0F;
   uint32_t vocabularyTokens = 0;
   bool draftSoftcap = true;
-  // What the drafts read at a target layer id: the layer's output rows, its input rows, or the mix
-  // of its streams the next layer's mixer reads.
-  bool draftReadsLayerInputs = false;
+  DraftReads draftReads = DraftReads::LayerOutputs;
   bool draftEmbeddingNorm = false;
-  bool draftReadsNextMix = false;
   QwenFfnKind ffnKind = QwenFfnKind::Dense;
   // Without a post norm. False holds the residual stream in fp32 (residualElement).
   bool ffnEndsOnResidual = true;
@@ -203,6 +185,9 @@ struct QwenTargetDimensions {
   uint32_t experts = 0;
   uint32_t expertsPerToken = 0;
   uint32_t expertIntermediateSize = 0;
+  // Zero for hiddenSize, which the router reads in any case.
+  uint32_t expertInputSize = 0;
+  ops::ExpertActivation expertActivation = ops::ExpertActivation::SwiGlu;
   ops::MoeRouter moeRouter = ops::MoeRouter::Softmax;
   uint32_t sharedExpertSlices = 1;
   bool sharedExpertGate = true;
@@ -211,6 +196,9 @@ struct QwenTargetDimensions {
   uint32_t expertGateSoftcap = 0;
   uint32_t expertUpSoftcap = 0;
   uint32_t leadingDenseLayers = 0;
+  uint64_t mixtureLayerMask = 0;
+  // Streams of a residual that constants of each layer mix; zero for one stream or hyper-connections.
+  uint32_t residualStreams = 0;
   // The Qwen4 architecture's hyper-connections, QSA indexer and PLE n-gram embedding; zero for
   // none.
   uint32_t hyperConnections = 0;
@@ -244,6 +232,8 @@ struct QwenTargetDimensions {
   // DeepSeek-V4.1 keeps INT8 and BF16 though its pages are BF16 (fixedKvFormat), so a start with the default
   // INT8 is not refused.
   kv::Formats kvFormats = kv::kElementFormats;
+  // The token table may stay in its file, each step's rows staged.
+  bool streamsTokenTable = false;
   // LoRA modules are the Qwen layers' projections; a family of other layers takes no adapter.
   bool loraAdapters = true;
 
@@ -256,6 +246,7 @@ struct QwenTargetDimensions {
   [[nodiscard]] constexpr bool
   isFullAttentionLayer(uint32_t layer) const noexcept {
     if (singleBlockLayers()) return maskHas(attentionMask, layer);
+    if (attentionLayerMask) return attentionLayerMask >> layer & 1;
     return fullAttentionPeriod && (layer + 1) % fullAttentionPeriod == 0;
   }
   [[nodiscard]] constexpr bool isRecurrentLayer(uint32_t layer) const noexcept {
@@ -268,6 +259,7 @@ struct QwenTargetDimensions {
       for (uint32_t at = 0; at < layer; ++at) count += maskHas(attentionMask, at);
       return count;
     }
+    if (attentionLayerMask) return bitsBelow(attentionLayerMask, layer);
     return fullAttentionPeriod ? layer / fullAttentionPeriod : 0;
   }
   [[nodiscard]] constexpr uint32_t attentionLayerCount() const noexcept { return attentionLayersBefore(layers); }
@@ -290,20 +282,22 @@ struct QwenTargetDimensions {
   [[nodiscard]] constexpr ops::LogitFinishValues draftLogitFinish() const noexcept {
     return {draftSoftcap ? logitSoftcap : 0.0F, tokens()};
   }
-  // With draftReadsLayerInputs the head's rows too; with draftReadsNextMix not the last layer,
-  // which no mixer follows.
+  // Where drafts read a layer's or its mixer's input, the id past the last layer is the final readout. No mix follows
+  // the last layer.
   [[nodiscard]] constexpr uint32_t draftReadableLayers() const noexcept {
-    return layers + (draftReadsLayerInputs ? 1u : 0u) - (draftReadsNextMix ? 1u : 0u);
+    const bool readout = draftReads == DraftReads::LayerInputs || draftReads == DraftReads::MixerInputs;
+    return layers + (readout ? 1u : 0u) - (draftReads == DraftReads::NextMix ? 1u : 0u);
   }
   [[nodiscard]] constexpr bool isMoeLayer(uint32_t layer) const noexcept {
+    if (mixtureLayerMask) return mixtureLayerMask >> layer & 1;
     return ffnKind == QwenFfnKind::SparseMoe && layer >= leadingDenseLayers;
   }
-  [[nodiscard]] constexpr uint32_t moeBlock(uint32_t layer) const noexcept { return layer - leadingDenseLayers; }
-  // The shape of the MoE blocks but for the formats of their expert weights,
-  // which the loaded weights give (QwenTargetGeometry::moeShape), with
-  // DeepSeek-V4.1's routing scale and SwiGLU clamp.
+  [[nodiscard]] constexpr uint32_t moeBlock(uint32_t layer) const noexcept {
+    return mixtureLayerMask ? bitsBelow(mixtureLayerMask, layer) : layer - leadingDenseLayers;
+  }
+  // Without the formats of the expert weights, with DeepSeek-V4.1's routing scale and SwiGLU clamp.
   [[nodiscard]] constexpr ops::MoeShape moeBlockShape() const noexcept {
-    return {.hiddenSize = hiddenSize,
+    return {.hiddenSize = expertInputSize ? expertInputSize : hiddenSize,
             .experts = experts,
             .expertsPerToken = expertsPerToken,
             .expertIntermediateSize = expertIntermediateSize,
@@ -314,7 +308,9 @@ struct QwenTargetDimensions {
             .selectionBias = deepseek.present() || expertSelectionBias,
             .routedScale = deepseek.present() ? deepseek.routeScale : expertRoutedScale,
             .gateSoftcap = expertGateSoftcap,
-            .upSoftcap = expertUpSoftcap};
+            .upSoftcap = expertUpSoftcap,
+            .routerInputSize = expertInputSize ? hiddenSize : 0,
+            .activation = expertActivation};
   }
   // Rounded, so that a factor taken as a context over the native window serves that context.
   [[nodiscard]] uint32_t servedContextTokens(const RopeScaling &scaling) const noexcept {
@@ -378,10 +374,10 @@ struct QwenTargetDimensions {
   bool operator==(const QwenTargetDimensions &) const = default;
 };
 
-// An architecture's layout type; each family is a value of it (model::kFamilies). flatConfig:
-// config.json holds the text model's keys at its top level.
+// An architecture's layout type; each family is a value of it (model::kFamilies). A config.json of one of
+// flatModelTypes holds the text model's keys at its top level.
 struct QwenHybridLayout : QwenTargetDimensions {
-  static constexpr bool flatConfig = false;
+  static constexpr std::array<std::string_view, 0> flatModelTypes{};
   static constexpr std::array<std::string_view, 0> otherModelTypes{};
   static constexpr ops::VisionTower visionTower = ops::VisionTower::Qwen;
   // Whether image rows take their tokens' positions rather than M-RoPE's (t, h, w).
@@ -394,6 +390,9 @@ struct QwenHybridLayout : QwenTargetDimensions {
     return {};
   }
   [[nodiscard]] constexpr bool messageGates() const noexcept { return false; }
+  // The layers a draft's config counts, and the layer one of its ids names; hidden by a family that numbers otherwise.
+  [[nodiscard]] constexpr uint32_t draftLayers() const noexcept { return layers; }
+  [[nodiscard]] constexpr std::optional<uint32_t> draftLayer(uint32_t id) const noexcept { return id; }
 
   // The KV pages, which also hold a QSA indexer's pooled keys; a QSA target's
   // attention reads the blocks its indexer selects, in the value order that
@@ -409,7 +408,9 @@ struct QwenHybridLayout : QwenTargetDimensions {
               .headDimension = attentionHeadDimension,
               .format = kv::Format::BFloat16,
               .valuesTokenMajor = true};
-    const kv::Reads reads = hasIndexer() ? kv::Reads::SelectedBlocks : kv::Reads::EveryPage;
+    const kv::Reads reads = !hasIndexer()             ? kv::Reads::EveryPage
+                            : indexerBlockTokens == 1 ? kv::Reads::SelectedTokens
+                                                      : kv::Reads::SelectedBlocks;
     return {.attentionLayers = attentionLayerCount(),
             .kvHeads = attentionKvHeads,
             .headDimension = attentionHeadDimension,
@@ -417,7 +418,8 @@ struct QwenHybridLayout : QwenTargetDimensions {
             .valuesTokenMajor = kv::valuesTokenMajorFor(reads),
             .windowTokens = slidingWindow ? slidingWindow - 1 : 0,
             .windowedLayers = slidingLayers,
-            .reads = reads};
+            .reads = reads,
+            .indexTokens = hasIndexer() ? indexerBlockTokens : kv::Layout{}.indexTokens};
   }
   // The GDN layers' state and, after it in a cell, a PLE convolution's
   // history and the QSA indexer's pending keys; DeepSeek-V4.1's windows and
@@ -430,7 +432,9 @@ struct QwenHybridLayout : QwenTargetDimensions {
             .recurrentGroups = gdnValueHeads,
             .recurrentRows = recurrentHeadDimension ? recurrentHeadDimension : gdnHeadDimension,
             .recurrentColumns = gdnHeadDimension,
-            .auxiliaryBytes = pleHistoryBytes() + indexerPendingBytes()};
+            .auxiliaryBytes = pleHistoryBytes() + indexerPendingBytes(),
+            .tapeLayerBytes = gdn_tape_layer_bytes(
+                convolutionDimension, (gdnKeyHeads + gdnValueHeads) * gdnHeadDimension, gdnValueHeads)};
   }
   // Whether its KV pages take the format kvLayout gives them rather than the
   // runtime's (--kv-format): DeepSeek-V4.1's BF16.

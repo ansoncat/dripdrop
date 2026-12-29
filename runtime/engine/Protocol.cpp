@@ -251,7 +251,7 @@ std::optional<ProtocolIssue> imageSpansIssue(const RequestFrame &request,
   if (request.imageSpans.size() > limits.maxImageSpans)
     return requestIssue(IssueCode::LimitExceeded, request.requestId, "image span count exceeds its limit");
   if (auto error = imageSpansValidationError(request.imageSpans, request.promptTokens.size(),
-                                             limits.imagePatchPixels, limits.videoPool))
+                                             limits.imagePatchPixels, limits.videoPool, limits.imageRowBreaks))
     return requestIssue(IssueCode::InvalidCount, request.requestId, std::string(*error));
   for (const ImageSpan &span : request.imageSpans)
     if (span.pixelBytes(limits.imagePatchPixels) > limits.maxFramePayloadBytes - kImagePixelsFixedBytes)
@@ -301,6 +301,10 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
   if (request.promptTokens.empty()) {
     return invalid(IssueCode::LimitExceeded,
                    "prompt token count exceeds its limit");
+  }
+  if (auto error = imageSpansValidationError(request.imageSpans, request.promptTokens.size(),
+                                             limits.imagePatchPixels, limits.videoPool, limits.imageRowBreaks)) {
+    return invalid(IssueCode::InvalidCount, std::string(*error));
   }
   if (request.generationPromptTokens >= request.promptTokens.size()) {
     return invalid(IssueCode::InvalidCount,

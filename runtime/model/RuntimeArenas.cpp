@@ -17,16 +17,16 @@ std::array<uint64_t, targetTensorCount> targetTensorBytes(const QwenTargetGeomet
   put(TargetTensor::Hidden0, rows * target.hiddenSize * ops::elementBytes(target.residualElement()));
   put(TargetTensor::Hidden1, bytesFor<uint16_t>(rows * target.hiddenSize));
   put(TargetTensor::Normalized, bytesFor<uint16_t>(rows * target.hiddenSize));
-  // The GDN layers' scratch, which targets without Qwen GDN layers (including
-  // single-block Mamba-2 targets like Nemotron-H) have none of.
-  const uint64_t gdnRows = (target.stateLayout.layers && !target.singleBlockLayers()) ? rows : 0;
-  put(TargetTensor::GdnPacked, bytesFor<uint16_t>(gdnRows * target.packedGdnWidth));
-  put(TargetTensor::GdnKeyRows, bytesFor<uint16_t>(ops::gdnScratchRows(gdnRows) * target.gdnKeyRowsWidth()));
-  put(TargetTensor::GdnValues, bytesFor<uint16_t>(ops::gdnScratchRows(gdnRows) * target.attentionWidth));
-  put(TargetTensor::GdnDecay, bytesFor<float>(gdnRows * target.gdnValueHeads));
-  put(TargetTensor::GdnBeta, bytesFor<uint16_t>(gdnRows * target.gdnValueHeads));
-  put(TargetTensor::Recurrent, bytesFor<uint16_t>(gdnRows * target.attentionWidth));
-  put(TargetTensor::GdnHidden, bytesFor<uint16_t>(gdnRows * target.attentionWidth));
+  // Zero for a target without recurrent layers (including single-block Mamba-2 targets like Nemotron-H).
+  const uint64_t recurrentRows = (target.stateLayout.layers && !target.singleBlockLayers()) ? rows : 0;
+  const ops::RecurrentWorkspace recurrent = target.recurrentWorkspace(recurrentRows);
+  put(TargetTensor::GdnPacked, recurrent.packed);
+  put(TargetTensor::GdnKeyRows, recurrent.keyBlocks);
+  put(TargetTensor::GdnValues, recurrent.solutions);
+  put(TargetTensor::GdnDecay, recurrent.decay);
+  put(TargetTensor::GdnBeta, recurrent.beta);
+  put(TargetTensor::Recurrent, recurrent.outputs);
+  put(TargetTensor::GdnHidden, recurrent.hidden);
   put(TargetTensor::Intermediate, bytesFor<uint16_t>(rows * target.intermediateSize));
   put(TargetTensor::FullPacked, bytesFor<uint16_t>(rows * target.packedFullWidth));
   // The paged attention's scratch, which a target whose attention runs on
@@ -112,7 +112,8 @@ TargetRows decodeTargetRows(const RuntimeGeometry &geometry, const ops::Executio
                    .attention = attentionWorkspace(geometry, operators, ops::StepKind::Decode),
                    .stepSplits = target.kvLayout.reads == kv::Reads::EveryPage &&
                                  std::visit([](const auto &layout) { return layout.relativeAttention().empty(); },
-                                            geometry.layout)};
+                                            geometry.layout),
+                   .expertsApart = target.pairsExperts(operators)};
   if (target.ffnKind == QwenFfnKind::SparseMoe) {
     ops::MoeShape moe = target.moeShape();
     shape.moe = operators.moeWorkspace(moe, target.moeRouterFormat, target.stepRows(), ops::StepKind::Decode);
@@ -137,9 +138,8 @@ std::array<uint64_t, prefillTensorCount> prefillTensorBytes(const RuntimeGeometr
   put(PrefillTensor::Captured,
       bytesFor<uint16_t>(uint64_t{rows} *
                          geometry.target.capturedHiddenSize()));
-  put(PrefillTensor::GateIntermediate,
-      bytesFor<uint16_t>(uint64_t{rows} *
-                         geometry.target.intermediateSize));
+  if (!geometry.target.gateUpProjections.empty())
+    put(PrefillTensor::GateIntermediate, bytesFor<uint16_t>(uint64_t{rows} * geometry.target.intermediateSize));
   // Three rotary axes per row; text rows repeat one value.
   put(PrefillTensor::TargetPositions,
       bytesFor<uint32_t>(uint64_t{rows} * 3));
@@ -434,6 +434,55 @@ uint64_t plannedDecodeBytes(const RuntimeGeometry &geometry,
   return checkedAdd(decodeArenaBytes(geometry, operators),
                     geometry.targetScratch.decode,
                     "decode scratch");
+}
+
+ops::LinearScratch prefillLinearScratch(const PrefillArena &arena) {
+  return {.input = arena.get(PrefillTensor::LinearTable),
+          .sums = arena.get(PrefillTensor::LinearSums),
+          .partials = arena.get(PrefillTensor::LinearPartials),
+          .counters = arena.get(PrefillTensor::LinearCounters),
+          .rotated = arena.get(PrefillTensor::LinearRotated),
+          .loraDown = arena.get(PrefillTensor::LinearLoraDown),
+          .loraRows = arena.get(PrefillTensor::LinearLoraRows)};
+}
+
+QwenTargetPrefillBuffers targetBuffers(const TargetArena &target, uint32_t chunk) {
+  QwenTargetPrefillBuffers buffers;
+  const auto t = [&](TargetTensor tensor) { return target.get(tensor, chunk); };
+  buffers.hidden = {t(TargetTensor::Hidden0), t(TargetTensor::Hidden1)};
+  buffers.normalized = t(TargetTensor::Normalized);
+  buffers.gdnPacked = t(TargetTensor::GdnPacked);
+  buffers.gdnKeyRows = t(TargetTensor::GdnKeyRows);
+  buffers.gdnValues = t(TargetTensor::GdnValues);
+  buffers.gdnDecay = t(TargetTensor::GdnDecay);
+  buffers.gdnBeta = t(TargetTensor::GdnBeta);
+  buffers.recurrent = t(TargetTensor::Recurrent);
+  buffers.gdnHidden = t(TargetTensor::GdnHidden);
+  buffers.gdnOutput = t(TargetTensor::GdnOutput);
+  buffers.denseIntermediate = t(TargetTensor::Intermediate);
+  buffers.fullPacked = t(TargetTensor::FullPacked);
+  buffers.fullQueries = t(TargetTensor::FullQueries);
+  buffers.attentionPartials = t(TargetTensor::AttentionPartials);
+  buffers.attentionStatistics = t(TargetTensor::AttentionStatistics);
+  buffers.attentionSplits = t(TargetTensor::AttentionSplits);
+  buffers.windowedAttentionSplits = t(TargetTensor::WindowedAttentionSplits);
+  buffers.attentionHidden = t(TargetTensor::AttentionHidden);
+  buffers.attentionOutput = t(TargetTensor::AttentionOutput);
+  buffers.ropeCos = t(TargetTensor::RopeCos);
+  buffers.ropeSin = t(TargetTensor::RopeSin);
+  buffers.moe = target.moeScratch(chunk);
+  buffers.transient = t(TargetTensor::Transient);
+  return buffers;
+}
+
+QwenTargetPrefillBuffers prefillBuffers(const PrefillArena &arena, uint32_t chunk) {
+  QwenTargetPrefillBuffers buffers = targetBuffers(arena.target(), chunk);
+  buffers.linearScratch = prefillLinearScratch(arena);
+  buffers.captured = arena.get(PrefillTensor::Captured, chunk);
+  buffers.denseGateScratch = arena.get(PrefillTensor::GateIntermediate);
+  buffers.ropeInverseFrequencies = arena.get(PrefillTensor::TargetInverseFrequencies);
+  buffers.laneRows = arena.get(PrefillTensor::LaneLayout, chunk);
+  return buffers;
 }
 
 } // namespace splash::model

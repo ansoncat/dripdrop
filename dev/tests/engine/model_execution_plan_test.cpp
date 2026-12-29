@@ -557,7 +557,7 @@ void checkDecodeStepRows(const model::LoadedModel &loaded) {
 // A stream of experts whose loads add nothing.
 struct NoLoads final : ops::MoeExpertStream {
   void addLoad(metal::CommandGraph &, std::span<const ops::MoeLoadPart>, uint32_t,
-               const std::function<void()> &) const override {}
+               std::span<const std::function<void()>>) const override {}
   bool whole() const override { return false; }
 };
 
@@ -927,21 +927,19 @@ void checkGdnWidths() {
   withoutGates.packedGdnWidth = shipped.convolutionDimension + shipped.attentionWidth;
   rejects([&] { sizeArenas(withoutGates); }, "invalid model runtime geometry",
           "packed GDN rows without the gates reached arena sizing");
-  // Every family's layout, the 122B's among them, passes its architecture's
-  // layout check, and its state layout sizes a layer's decode tape as the
-  // GDN decode reads it; a layout without GDN layers holds no tape.
-  // Nemotron-H's single-block layers load without one (loadNemotronHWeights).
+  // A layer's decode tape is sized as its operator reads it, and is none without recurrent layers.
   model::forEachFamily([](const auto &family) {
     requireLayout(family);
     const model::GdnStateLayout state = family.gdnStateLayout();
-    // The fork's Nemotron-H: its tape is Mamba-2's, as its decode reads it.
-    uint64_t tape = 0;
-    if constexpr (std::is_same_v<std::decay_t<decltype(family)>, model::NemotronHLayout>)
-      tape = model::mamba2TapeLayerBytes(family);
-    else if (family.gdnLayerCount())
-      tape = ops::gdnTapeLayerBytes(test::gdnShape(family));
-    require(family.gdnLayerCount() ? state.tapeLayerBytes() == tape : !state.tapeBytes(),
-            "a family's state layout does not size its decode tape as the GDN decode reads it");
+    if constexpr (std::is_same_v<std::decay_t<decltype(family)>, model::NemotronHLayout>) {
+      require(state.tapeLayerBytes == model::mamba2TapeLayerBytes(family),
+              "Nemotron-H's state layout does not size its decode tape as Mamba-2 reads it");
+    } else {
+      require(family.deltaProduct.heads ? state.tapeLayerBytes == ops::DeltaProduct::tapeLayerBytes(family.deltaProduct)
+              : family.gdnLayerCount()  ? state.tapeLayerBytes == ops::gdnTapeLayerBytes(test::gdnShape(family))
+                                        : !state.tapeBytes(),
+              "a family's state layout does not size its decode tape as its operator reads it");
+    }
   });
   auto strayGdn = model::FlintLayout{};
   strayGdn.gdnKeyHeads = 16;
@@ -1046,7 +1044,7 @@ void checkNarrowDraftArenas(const char *name, const decltype(Weights::layout) &l
 }
 
 // Transient phases (GDN, attention, dense FFN, MoE FFN) overlay each other past the carried tensors, and nothing within
-// a phase overlaps.
+// a phase overlaps. The experts of a step that runs them beside the mixer overlay nothing.
 void checkTargetArenaTransientAliasing(const char *name, const model::LoadedModel &loaded) {
   const ops::ExecutionPlans plans = plansOf();
   const auto checkShape = [&](const model::RuntimeGeometry &geometry, const model::TargetRows &shape,
@@ -1068,8 +1066,9 @@ void checkTargetArenaTransientAliasing(const char *name, const model::LoadedMode
       for (uint32_t j = i + 1; j < model::targetTensorCount; ++j) {
         if (!layout.sizes[j]) continue;
         const model::TargetPhase other = model::targetTensorPhase(static_cast<model::TargetTensor>(j));
-        const bool mustDisjoint = phase == model::TargetPhase::Carried || other == model::TargetPhase::Carried ||
-                                  phase == other;
+        const bool mustDisjoint =
+            phase == model::TargetPhase::Carried || other == model::TargetPhase::Carried || phase == other ||
+            (shape.expertsApart && (phase == model::TargetPhase::MoeFfn || other == model::TargetPhase::MoeFfn));
         if (!mustDisjoint) continue;
         const uint64_t otherStart = layout.offsets[j], otherEnd = otherStart + alignUp(layout.sizes[j]);
         const auto mixRows = [](uint32_t index) {
@@ -1123,6 +1122,11 @@ void checkTargetArenaTransientAliasing(const char *name, const model::LoadedMode
       model::RuntimeGeometry::from(loaded, kv::Format::Int8, ops::GdnStateFormat::Float32, loadedParts, 8);
   checkShape(eight, model::decodeTargetRows(eight, plans), "decode-8L");
   if (four.target.ffnKind == model::QwenFfnKind::SparseMoe) {
+    if (four.target.stateLayout.layers) {
+      model::TargetRows apart = model::decodeTargetRows(four, plans);
+      apart.expertsApart = true;
+      checkShape(four, apart, "decode-experts-apart");
+    }
     model::StreamedParts streamed = loadedParts;
     streamed.experts = true;
     const auto grouped =
@@ -1162,10 +1166,6 @@ void checkPrefillAttentionHistory() {
   require(splitsAfter(65'536) > splitsAfter(0), "a chunk's attention plan does not follow its history");
 }
 
-// Nemotron-H's ReLU² blocks keep the staged passes where any block's up or
-// down experts decode by grid lookups (Super: IQ3_XXS ups beside IQ4_NL downs,
-// which no majority of grid lookups names), every block, and take the matrix
-// tile where none does (Lightning's Q8_0).
 void checkNemotronGridLookups() {
   const auto blocks = [](std::initializer_list<std::pair<uint32_t, uint32_t>> formats) {
     std::vector<model::NemotronHLayerWeights> layers(1);   // a Mamba-2 layer
@@ -1190,9 +1190,23 @@ void checkNemotronGridLookups() {
           "Q8_0 experts were marked as grid lookups");
 }
 
+// Experts run beside the mixer in a target of several streams, on GPUs with matrix hardware.
+void checkPairedExperts() {
+  const auto pairs = [](uint32_t streams, uint32_t family) {
+    model::QwenTargetGeometry target;
+    target.residualStreams = streams;
+    DeviceCapabilities device;
+    device.appleGpuFamily = family;
+    return target.pairsExperts(ops::ExecutionPlans(device, ops::Int8Activations::On));
+  };
+  require(pairs(4, 10) && pairs(4, 11), "experts do not run beside the mixer");
+  require(!pairs(4, 9) && !pairs(0, 10), "experts run beside a mixer that needs them, or on Apple9");
+}
+
 int main() {
   try {
     checkPrefillAttentionHistory();
+    checkPairedExperts();
     checkUnsizedProjection();
     checkCaptureLayers();
     checkGdnWidths();
@@ -1229,7 +1243,7 @@ int main() {
     checkArenasHoldTheirLanes("Qwen3.8-27B", loadedModel<model::Qwen3_8Weights>(), {137'297'920, 120'406'016},
                               {464'764'928, 490'356'736, 490'356'736});
     checkArenasHoldTheirLanes("Qwen3.6-35B-A3B", loadedModel<model::Qwen3_6MoeWeights>(), {108'920'832, 101'777'408},
-                              {299'270'144, 240'599'040, 240'599'040});
+                              {299'270'144, 240'861'184, 240'861'184});
     checkArenasHoldTheirLanes("Qwen3.6-35B-A3B of oQh experts", trellisExperts(), {108'888'064, 101'744'640},
                               {320'536'576, 312'983'552, 312'983'552});
     // PLE and the mixer share their row buffers with the block scores.

@@ -7,6 +7,7 @@
 #include "Inkling2Loop.hpp"
 #include "Model.hpp"
 #include "MuseGlimmer.hpp"
+#include "NemoChonk.hpp"
 #include "NemotronH.hpp"
 #include "Qwen3_6Moe.hpp"
 #include "Qwen3_8.hpp"
@@ -29,17 +30,14 @@
 namespace splash::model {
 
 using TargetLayout = std::variant<Qwen3_8Layout, Qwen3_6MoeLayout, Qwen4ExpLayout, FlintLayout, Inkling2LoopLayout,
-                                  MuseGlimmerLayout, NemotronHLayout, DeepSeek41Layout>;
+                                  MuseGlimmerLayout, NemoChonkLayout, NemotronHLayout, DeepSeek41Layout>;
 
-// The families Splash serves, values of the layout types TargetLayout holds,
-// one type for each architecture's code. A family of an architecture is one
-// more value here. Refusals name them in this order, and a config's model type
-// finds its family among those of its type in it (describeSourceModel).
+// In the order refusals name them.
 inline constexpr std::tuple kFamilies{Qwen3_8Layout{},      Qwen3_6MoeLayout{},  kQwen3_5_122BLayout,
                                       Qwen4ExpLayout{},     kQwen4_35BLayout,    FlintLayout{},
-                                      Inkling2LoopLayout{}, MuseGlimmerLayout{}, NemotronHLayout{},
-                                      kNemotronSuperLayout, kNemotronLightningLayout, kNemotronCascade3Layout,
-                                      DeepSeek41Layout{}};
+                                      Inkling2LoopLayout{}, MuseGlimmerLayout{}, NemoChonkLayout{},
+                                      NemotronHLayout{},    kNemotronSuperLayout, kNemotronLightningLayout,
+                                      kNemotronCascade3Layout, DeepSeek41Layout{}};
 static_assert(std::apply(
                   [](const auto &...family) {
                     // A family without loadsSafetensors loads them.
@@ -150,7 +148,7 @@ struct FamilyFacts final {
   std::string_view family;
   bool experts = false;
   bool recurrentState = false;
-  bool pleTable = false;
+  bool streamedTable = false;
   bool sparseKv = false;
   bool denseFfn = false;
   uint32_t contextTokens = 0;

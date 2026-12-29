@@ -800,7 +800,12 @@ class DeepSeekPromptTests(unittest.TestCase):
         # names the others by, as they render as their aliases.
         self.assertEqual(
             frontend.reasoning,
-            {"thinks": True, "efforts": ["low", "high", "max"], "default": "high"},
+            {
+                "thinks": True,
+                "efforts": ["low", "high", "max"],
+                "default": "high",
+                "off": True,
+            },
         )
         for effort in REASONING_EFFORTS:
             with self.subTest(effort=effort):

@@ -249,8 +249,10 @@ ENGINE_CPP_SOURCES := \
 	runtime/ops/Embedding.cpp \
 	runtime/ops/ExecutionPlans.cpp \
 	runtime/ops/GDN.cpp \
+	runtime/ops/DeltaProduct.cpp \
 	runtime/ops/InklingVision.cpp \
 	runtime/ops/MuseGlimmerVision.cpp \
+	runtime/ops/PixtralVision.cpp \
 	runtime/ops/Linear.cpp \
 	runtime/ops/LinearGguf.cpp \
 	runtime/ops/Trellis.cpp \
@@ -267,6 +269,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/ops/DSparkMarkov.cpp \
 	runtime/ops/LatentIndex.cpp \
 	runtime/ops/LatentRotation.cpp \
+	runtime/ops/StreamMix.cpp \
 	runtime/ops/NgramEmbedding.cpp \
 	runtime/ops/ShortConvolution.cpp \
 	runtime/ops/BlockResidualMix.cpp \
@@ -274,6 +277,8 @@ ENGINE_CPP_SOURCES := \
 	runtime/ops/LogitFinish.cpp \
 	runtime/ops/RelativeAttention.cpp \
 	runtime/ops/BlockIndexer.cpp \
+	runtime/ops/TokenAttention.cpp \
+	runtime/ops/TokenIndexer.cpp \
 	runtime/ops/PagedAttention.cpp \
 	runtime/ops/PageStorage.cpp \
 	runtime/ops/KvSlotFormat.cpp \
@@ -349,8 +354,14 @@ ENGINE_CPP_SOURCES := \
 	runtime/model/MuseGlimmerGguf.cpp \
 	runtime/model/MuseGlimmerSafetensors.cpp \
 	runtime/model/MuseGlimmerTarget.cpp \
+	runtime/model/NemoChonk.cpp \
+	runtime/model/NemoChonkGguf.cpp \
+	runtime/model/NemoChonkSafetensors.cpp \
+	runtime/model/NemoChonkSteps.cpp \
+	runtime/model/NemoChonkTarget.cpp \
 	runtime/model/InklingVision.cpp \
 	runtime/model/MuseGlimmerVision.cpp \
+	runtime/model/PixtralVision.cpp \
 	runtime/model/QwenVision.cpp \
 	runtime/model/VisionPreparation.cpp \
 	runtime/model/VisionLoader.cpp \
@@ -374,6 +385,8 @@ ENGINE_MM_SOURCES := \
 	runtime/model/SafetensorsCheckpoint.mm \
 	runtime/model/ModelDescriptor.mm \
 	runtime/engine/ThermalState.mm \
+	runtime/engine/AneFfnModel.mm \
+	runtime/engine/DiskTier.mm \
 	runtime/engine/RuntimeResources.mm \
 	runtime/engine/Bootstrap.mm \
 	runtime/VideoFrames.mm \

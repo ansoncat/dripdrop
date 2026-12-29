@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+from itertools import groupby
 
 from . import json_codec
 from .documents import checked_file
@@ -146,6 +148,8 @@ def normalize_messages(messages, *, vision, frames_text_parts=False, video=False
         raise APIError(400, "messages must be a non-empty array")
     normalized = []
     has_user = False
+    # The function that each call so far names, by the call's id.
+    called = {}
     # Until another role comes, `leading` is the system message that merges `contents`.
     begun = False
     leading, contents = None, []
@@ -209,29 +213,54 @@ def normalize_messages(messages, *, vision, frames_text_parts=False, video=False
                     if not isinstance(call["id"], str):
                         raise APIError(400, "tool call id must be a string")
                     calls[-1]["id"] = call["id"]
+                    called[call["id"]] = function["name"]
             item["tool_calls"] = calls
         if role == "tool" and message.get("tool_call_id") is not None:
             tool_call_id = message["tool_call_id"]
             if not isinstance(tool_call_id, str):
                 raise APIError(400, "tool_call_id must be a string")
             item["tool_call_id"] = tool_call_id
+            # Without the name a template searches every message for each result, and
+            # names it by all calls of that id, later ones too.
+            if tool_call_id in called:
+                item["name"] = called[tool_call_id]
         normalized.append(item)
     if not has_user:
         raise APIError(400, "messages must include a user message")
     return normalized
 
 
+def results_by_call(messages):
+    """`messages` with each run of tool results in the order of the calls before it. The
+    k-th result of an id belongs to its k-th call, any more to its last."""
+
+    def place(result):
+        own = places.get(result.get("tool_call_id"), [math.inf])
+        return own.pop(0) if len(own) > 1 else own[0]
+
+    ordered, places = [], {}
+    for role, run in groupby(messages, key=lambda message: message["role"]):
+        run = list(run)
+        if role == "tool":
+            run.sort(key=place)
+        elif role == "assistant":
+            places = {}
+            calls = (call for turn in run for call in turn.get("tool_calls", ()))
+            for index, call in enumerate(calls):
+                places.setdefault(call.get("id"), []).append(index)
+        ordered += run
+    return ordered
+
+
 def template_messages(messages, *, syntax=None):
     """Render as text, not as a call, a call whose arguments are not an object, and one whose
-    function's name the chat template refuses as `syntax` says (ToolCallSyntax.refuses_name): a
-    model that calls tools freely may call one by any name, and the conversation goes on."""
+    function's name the chat template refuses as `syntax` says (ToolCallSyntax.refuses_name)."""
 
     def as_text(call):
         function = call["function"]
         return isinstance(function["arguments"], str) or (
             syntax is not None and syntax.refuses_name(function["name"])
         )
-
     result = []
     for message in messages:
         calls = message.get("tool_calls", [])

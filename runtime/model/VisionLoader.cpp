@@ -4,6 +4,7 @@
 #include "model/GgufImage.hpp"
 #include "model/InklingVision.hpp"
 #include "model/MuseGlimmerVision.hpp"
+#include "model/PixtralVision.hpp"
 #include "model/QwenVision.hpp"
 #include "model/SafetensorsCheckpoint.hpp"
 #include "model/VisionPreparation.hpp"
@@ -216,7 +217,7 @@ void requireRadioMetadata(const GgufFile &gguf, const ops::VisionLayout &layout)
 void bindMmproj(const GgufFile &gguf, const ops::VisionLayout &layout, Plan &plan) {
   if (!ops::isRadioVision(layout)) {
     requireMmprojMetadata(gguf, layout);
-    vision::bindPlannedSections(gguf, {}, plan);
+    vision::bindPlannedSections(gguf, kQwenVisionFormats, plan);
     return;
   }
   requireRadioMetadata(gguf, layout);
@@ -274,6 +275,7 @@ const TowerImage &towerImage(const ops::VisionLayout &layout) {
   static constexpr TowerImage kInkling{inklingVisionPlan, bindInklingCheckpoint, bindInklingMmproj, readInklingVision};
   static constexpr TowerImage kMuseGlimmer{museGlimmerVisionPlan, bindMuseGlimmerCheckpoint,
                                            bindMuseGlimmerMmproj, readMuseGlimmerVision};
+  static constexpr TowerImage kPixtral{pixtralVisionPlan, bindPixtralCheckpoint, bindPixtralMmproj, readPixtralVision};
   static constexpr TowerImage kRadio{
       plan,
       [](const SafetensorsCheckpoint &, const ops::VisionLayout &, Plan &) {
@@ -283,6 +285,7 @@ const TowerImage &towerImage(const ops::VisionLayout &layout) {
       [](WeightFile &file, const ops::VisionLayout &tower, const Plan &) { return readRadioVision(file, tower); }};
   if (layout.tower == ops::VisionTower::Radio) return kRadio;
   if (layout.tower == ops::VisionTower::MuseGlimmer) return kMuseGlimmer;
+  if (layout.tower == ops::VisionTower::Pixtral) return kPixtral;
   return layout.tower == ops::VisionTower::Inkling ? kInkling : kQwen;
 }
 } // namespace
@@ -359,18 +362,15 @@ VisionTowerWeights loadVisionTowerWeights(metal::MetalBackend &backend, WeightIm
   return result;
 }
 
-// The writer relies on the patch embedding's width, RGB patches of as many
-// frames as its tower's own layout's hold (two of a Qwen or Muse Glimmer
-// tower, one of Inkling's or RADIO's), whose stored width adds zero columns
-// only where its tower's own does, and on padding that only adds rows or
-// columns; a projector of three matrices has a width between them where its
-// tower's own has one (Muse Glimmer's), and none other has.
+// The writer relies on these relations: padding only adds rows or columns, and patch frames, patch padding, the
+// projector's middle matrix and the position table's presence are as in the tower's own layout.
 void requireVisionLayout(const ops::VisionLayout &layout) {
   const ops::VisionLayout own = ops::visionLayout(layout.tower, layout.outputHiddenSize);
   const uint32_t frames = own.patchDimension / (ops::kImageChannels * own.patchSize * own.patchSize);
   if (!layout.depth || !layout.hiddenSize || !layout.patchDimension || !layout.intermediateSize ||
       !layout.paddedIntermediateSize || !layout.mergedHiddenSize || !layout.outputHiddenSize || !layout.heads ||
-      !layout.headDimension || !layout.positionGridSide || !layout.patchSize || !layout.spatialMerge ||
+      !layout.headDimension || !layout.patchSize || !layout.spatialMerge ||
+      (own.positionGridSide != 0) != (layout.positionGridSide != 0) ||
       layout.heads * layout.headDimension != layout.hiddenSize ||
       layout.paddedIntermediateSize < layout.intermediateSize ||
       layout.mergedHiddenSize != layout.hiddenSize * layout.spatialMerge * layout.spatialMerge ||

@@ -55,32 +55,32 @@ struct CommittedState final {
 // The rows the lane's latest step accepted, which wait on its tape for the next step to fold them in, layer by layer.
 inline std::vector<uint8_t> pendingGdnRows(const model::QwenStateStorage &states, uint32_t lane) {
   const model::GdnStateLayout &layout = states.layout().target;
-  const uint32_t convolution = layout.convolutionChannels, kv = layout.tapeKvWidth(), heads = layout.recurrentGroups;
-  // A Mamba-2 target's tape (the fork's Nemotron-H, metal/abi/Mamba2.h): x B C,
-  // B and x rows (half the convolution's group columns, then the inner ones),
-  // decay and dt.
+  const uint32_t convolution = layout.convolutionChannels, heads = layout.recurrentGroups;
+  const uint32_t kv = (convolution + heads * layout.recurrentRows) / 2;
   const uint32_t inner = heads * layout.recurrentRows, bx = (convolution - inner) / 2 + inner;
-  const std::array<std::pair<uint64_t, uint64_t>, 4> fields =
-      layout.mamba2TapeLayerBytes
-          ? std::array<std::pair<uint64_t, uint64_t>, 4>{{
+  const bool mamba2 = layout.tapeLayerBytes == mamba2_tape_layer_bytes(convolution, bx, heads);
+  const std::vector<std::pair<uint64_t, uint64_t>> fields =
+      mamba2
+          ? std::vector<std::pair<uint64_t, uint64_t>>{
                 {0, uint64_t{convolution} * 2},
                 {mamba2_tape_bx_offset(convolution), uint64_t{bx} * 4},
                 {mamba2_tape_decay_offset(convolution, bx), uint64_t{heads} * 4},
                 {mamba2_tape_dt_offset(convolution, bx, heads), uint64_t{heads} * 4},
-            }}
-          : std::array<std::pair<uint64_t, uint64_t>, 4>{{
+            }
+          : std::vector<std::pair<uint64_t, uint64_t>>{
                 {0, uint64_t{convolution} * 2},
                 {gdn_tape_kv_offset(convolution), uint64_t{kv} * 2},
                 {gdn_tape_decay_offset(convolution, kv), uint64_t{heads} * 4},
+                {gdn_tape_length_offset(convolution, kv, heads), uint64_t{heads} * 4},
                 {gdn_tape_beta_offset(convolution, kv, heads), uint64_t{heads} * 2},
-            }};
+            };
   const auto *tape = static_cast<const uint8_t *>(states.current(lane).tape.contents());
   require(!layout.layers || tape, "a GDN tape is not CPU-visible");
   std::vector<uint8_t> rows;
   for (uint32_t layer = 0; layer < layout.layers; ++layer)
     for (const auto &[offset, rowBytes] : fields)
       for (uint32_t path = states.metadata(lane).pendingPath; path; path &= path - 1) {
-        const uint8_t *row = tape + layer * layout.tapeLayerBytes() + offset + std::countr_zero(path) * rowBytes;
+        const uint8_t *row = tape + layer * layout.tapeLayerBytes + offset + std::countr_zero(path) * rowBytes;
         rows.insert(rows.end(), row, row + rowBytes);
       }
   return rows;

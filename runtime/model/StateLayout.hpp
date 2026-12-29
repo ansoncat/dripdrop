@@ -31,9 +31,8 @@ struct GdnStateLayout final {
   uint64_t auxiliaryBytes = 0;
   // Whether a cached state holds the recurrent layers as int8 codes (ops::StateCodec) rather than in `format`.
   bool cachedCodes = true;
-  // A Mamba-2 target's layer of decode tape (metal/abi/Mamba2.h, the fork's
-  // Nemotron-H), 0 for a GDN target's (gdn_tape_layer_bytes).
-  uint64_t mamba2TapeLayerBytes = 0;
+  // Of the operator's decode tape.
+  uint64_t tapeLayerBytes = 0;
 
   // Every GDN dimension is set with GDN layers and zero without.
   [[nodiscard]] constexpr bool valid() const noexcept {
@@ -41,7 +40,7 @@ struct GdnStateLayout final {
                                 recurrentGroups, recurrentRows,
                                 recurrentColumns};
     const auto set = [&](uint32_t dimension) { return !dimension == !layers; };
-    return std::ranges::all_of(dimensions, set) && ops::validFormat(format) &&
+    return std::ranges::all_of(dimensions, set) && !tapeLayerBytes == !layers && ops::validFormat(format) &&
            recurrentColumns % SPLASH_STATE_CODEC_BLOCK == 0;
   }
   [[nodiscard]] constexpr uint64_t convolutionLayerBytes() const noexcept {
@@ -63,15 +62,7 @@ struct GdnStateLayout final {
     return convolutionBytes() + alignUp(auxiliaryBytes);
   }
   [[nodiscard]] constexpr uint64_t cellBytes() const noexcept { return groupCellBytes() + recurrentBytes(); }
-  // k + v, where the convolution's channels are q + k + v and q is as wide as k (requireQwenLayout).
-  [[nodiscard]] constexpr uint32_t tapeKvWidth() const noexcept {
-    return (convolutionChannels + recurrentGroups * recurrentRows) / 2;
-  }
-  [[nodiscard]] constexpr uint64_t tapeLayerBytes() const noexcept {
-    return mamba2TapeLayerBytes ? mamba2TapeLayerBytes
-                                : gdn_tape_layer_bytes(convolutionChannels, tapeKvWidth(), recurrentGroups);
-  }
-  [[nodiscard]] constexpr uint64_t tapeBytes() const noexcept { return alignUp(uint64_t{layers} * tapeLayerBytes()); }
+  [[nodiscard]] constexpr uint64_t tapeBytes() const noexcept { return alignUp(uint64_t{layers} * tapeLayerBytes); }
   // A lane's cell: the state, then the decode tape of the step that writes it, which the next step folds from.
   [[nodiscard]] constexpr uint64_t runningCellBytes() const noexcept { return cellBytes() + tapeBytes(); }
   [[nodiscard]] constexpr uint64_t cachedRecurrentLayerBytes() const noexcept {

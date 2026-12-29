@@ -788,9 +788,11 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addPrefill(metal::CommandGraph
     // chunk's passes over those resident before it running beside it, each
     // later chunk's after the chunk before it's (QwenTarget::addPrefillLayers).
     const bool streams = layer.ffn.stream != nullptr;
-    if (streams && !parts.empty())
-      layer.ffn.stream->addLoad(graph, parts, layer.ffn.streamBlock,
-                                [&] { ops::MoE::addResident(graph, ffn[firstActive], layer.ffn, plans[firstActive]); });
+    if (streams && !parts.empty()) {
+      const std::array<std::function<void()>, 1> beside{
+          [&] { ops::MoE::addResident(graph, ffn[firstActive], layer.ffn, plans[firstActive]); }};
+      layer.ffn.stream->addLoad(graph, parts, layer.ffn.streamBlock, beside);
+    }
     for (uint32_t c = 0; c < chunks.size(); ++c) {
       if (skipChunk[c]) continue;
       const Scratch &s = activeScratch[c];
@@ -937,7 +939,7 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addDecode(metal::CommandGraph 
                             .laneRows = s.laneLayout};
   const ops::LinearScratch &linear = chunk.buffers.linearScratch;
   const metal::MetalBuffer hidden = chunk.buffers.hidden[1];
-  addEmbedding(graph, s.tokens, hidden, rows);
+  addEmbedding(graph, s.tokens, hidden, rows, ops::StepKind::Decode);
   ops::ManifoldHyperConnection::addInit(graph, hidden, s.streams, mhc_, rows);
   for (uint32_t index = 0; index < layout.layers; ++index) {
     const DeepSeek41LayerWeights &layer = weights_.layers[index];
@@ -954,8 +956,8 @@ std::vector<metal::MetalBuffer> DeepSeek41Target::addDecode(metal::CommandGraph 
     ops::MoE::addRouting(graph, ffn, layer.ffn, plan);
     if (layer.ffn.stream) {
       const ops::MoeLoadPart part{&ffn, &plan};
-      layer.ffn.stream->addLoad(graph, std::span(&part, 1), layer.ffn.streamBlock,
-                                [&] { ops::MoE::addResident(graph, ffn, layer.ffn, plan); });
+      const std::array<std::function<void()>, 1> beside{[&] { ops::MoE::addResident(graph, ffn, layer.ffn, plan); }};
+      layer.ffn.stream->addLoad(graph, std::span(&part, 1), layer.ffn.streamBlock, beside);
     }
     ops::MoE::addRouted(graph, ffn, layer.ffn, plan);
     ops::ManifoldHyperConnection::addPost(graph, s.streams, s.ffnOut, s.ffnMixes, mhc_, rows);

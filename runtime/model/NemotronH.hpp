@@ -97,7 +97,7 @@ struct NemotronHLayout final : QwenHybridLayout {
     GdnStateLayout layout = QwenHybridLayout::gdnStateLayout();
     layout.cachedCodes = false;
     const uint32_t inner = gdnValueHeads * recurrentHeadDimension, groupStates = gdnKeyHeads * gdnHeadDimension;
-    layout.mamba2TapeLayerBytes = mamba2_tape_layer_bytes(inner + 2 * groupStates, groupStates + inner, gdnValueHeads);
+    layout.tapeLayerBytes = mamba2_tape_layer_bytes(inner + 2 * groupStates, groupStates + inner, gdnValueHeads);
     return layout;
   }
 
@@ -168,10 +168,10 @@ struct NemotronHLayout final : QwenHybridLayout {
             .router = ops::MoeRouter::SigmoidBiased,
             .sharedSlices = 0,
             .sharedGate = false,
-            .activation = ops::MoeActivation::ReluSquared,
+            .routedScale = routedScale,
             // Without a latent the router reads the experts' own rows.
             .routerInputSize = moeLatentSize ? hiddenSize : 0,
-            .routedScale = routedScale};
+            .activation = ops::ExpertActivation::ReluSquared};
   }
   // A layer's block, as the target's masks name it: attention, Mamba-2, else
   // a MoE.

@@ -141,7 +141,7 @@ NemotronHTarget::NemotronHTarget(const NemotronHWeights &weights, const QwenTarg
   if (!prefillChunks)
     throw std::invalid_argument("Nemotron-H prefills at least one chunk");
   requireSharedAttention();
-  requireDraftRows(false, false);
+  requireDraftRows(DraftReads::LayerOutputs, false);
   const std::vector<uint64_t> decodeSizes = decodeTensorBytes(geometry_), prefillSizes = prefillTensorBytes(geometry_, prefillChunks);
   decode_ = backend_.allocateBuffer(totalBytes(decodeSizes), metal::BufferStorage::Shared, "nemotron-h-decode-scratch");
   prefill_ =
