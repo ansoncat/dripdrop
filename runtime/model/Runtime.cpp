@@ -2946,6 +2946,10 @@ struct Runtime::Impl {
   // Proposes the tokens that followed the latest earlier occurrence of the lane's last tokens. The host's chances
   // cannot know whether the draft agrees; the selector reads the rate of each agreement.
   LaneProposals proposeLookup(Request &entry, uint32_t lane, uint32_t depth) {
+    // Nemotron-H's selector keeps host lookup chains off (see the draft batch), so a copy's chances must not skip
+    // its neural draft either: they would leave a cycle that verifies its anchor alone.
+    if (geometry.target.singleBlockLayers())
+      return {};
     const LookupIndex &index = entry.lookup;
     if (index.tokens().size() != entry.tokens.size() + 1 || index.tokens().back() != *entry.pendingToken)
       throw std::logic_error("a lookup index does not hold its request's tokens");
@@ -2970,6 +2974,8 @@ struct Runtime::Impl {
 
   // The chances of the copy the lane goes on with once it retained `rows` rows.
   std::vector<float> nextCopyChances(const Request &entry, uint32_t rows) const {
+    if (geometry.target.singleBlockLayers())
+      return {}; // as in proposeLookup
     const std::span<const uint32_t> copy = entry.lookup.proposals(rows + kDecodeRows - 1);
     return copyChances(entry, copy.subspan(std::min<size_t>(rows, copy.size())), entry.lookup.match().length + rows);
   }
