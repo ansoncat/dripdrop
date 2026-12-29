@@ -57,9 +57,12 @@ int main(int argc, char **argv) {
       const model::LoadedModel loaded = tools::loadModel(backend, root, descriptor, options);
       tools::loadVision(loaded);
       auto images = loaded.images->contents();
-      // The fork's vision tower is in images of its own (tools::loadVision restored them).
-      if (loaded.visionImages)
-        for (auto &image : loaded.visionImages->contents()) images.push_back(image);
+      // The fork's vision tower is in images of its own, which an image restores on demand (ModelFactory's
+      // visionImages). Restored here, not in tools::loadVision: the oracle counts the bytes an idle release returns.
+      if (const auto &tower = loaded.visionImages) {
+        if (tower->released()) tower->restoreAllSync();
+        for (auto &image : tower->contents()) images.push_back(image);
+      }
       for (const auto &image : images)
         if (image.bytes.empty()) throw std::runtime_error(std::string(image.component) + " holds no bytes");
       std::vector<std::string> digests(images.size());
