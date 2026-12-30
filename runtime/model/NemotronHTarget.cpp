@@ -169,6 +169,11 @@ std::vector<metal::MetalBuffer> NemotronHTarget::addPrefill(metal::CommandGraph 
                                                             QwenPrefillLayers layers, ops::AneFfn *aneFfn) {
   if (spilled.active()) throw std::logic_error("Nemotron-H attends no spilled K/V");
   std::vector<PrefillStep> steps = prefillSteps(graph, chunks, kv, spilled, layers, aneFfn);
+  static const bool overlap = [] {
+    const char *v = std::getenv("SPLASH_NEMOTRON_OVERLAP");
+    return v && std::string_view(v) == "1";
+  }();
+  if (overlap && !steps.empty() && steps.front().decode) graph.overlap();
   for (PrefillStep &step : steps) planAttention(step);
   return addPrefillLayers(std::span(steps), *this, layers);
 }
@@ -425,10 +430,13 @@ void NemotronHTarget::addBlock(PrefillStep &step, const NemotronMoeWeights &bloc
     step.ffn.lanes = d->step.lanes;
     step.ffn.laneRows = b.laneRows;
   }
-  ops::MoE::addRouting(step.graph, step.ffn, block.experts, *step.moe);
-  addProjection(step, block.sharedUp, b.normalized, r.sharedMid);
-  ops::MoE::addReluSquared(step.graph, r.sharedMid, uint64_t{step.rows} * block.sharedUp.outputSize);
-  addProjection(step, block.sharedDown, r.sharedMid, b.gdnOutput, std::move(input));
+  step.graph.pair(
+      [&] { ops::MoE::addRouting(step.graph, step.ffn, block.experts, *step.moe); },
+      [&] {
+        addProjection(step, block.sharedUp, b.normalized, r.sharedMid);
+        ops::MoE::addReluSquared(step.graph, r.sharedMid, uint64_t{step.rows} * block.sharedUp.outputSize);
+        addProjection(step, block.sharedDown, r.sharedMid, b.gdnOutput, std::move(input));
+      });
 }
 
 void NemotronHTarget::addHeadBatch(metal::CommandGraph &graph, metal::MetalBuffer hidden,

@@ -485,6 +485,13 @@ Nemotron-H (Bolt, Super, Lightning, Cascade-3):
 - `SPLASH_MOE_RELU2_MATRIX=0`: ReLU² experts keep the earlier prefill passes
   instead of the matrix tile. Same logits under BF16 activations; under `auto`
   it also turns off the int8 up below, and its cache is kept apart.
+- `SPLASH_MOE_RELU2_DECODE_MATRIX=1` (off by default): also run non-grid-lookup
+  ReLU² experts on the matrix tile during decode (Lightning, Cascade-3 `Q8_0`).
+  Bitwise identical logits; measured flat (< 1% noise) on Lightning `Q8_0`.
+- `SPLASH_NEMOTRON_OVERLAP=1` (off by default): overlap routed MoE routing
+  with the shared dense FFN (`sharedUp → relu_squared → sharedDown`) during
+  decode via `CommandGraph::pair`. Bitwise identical logits; measured +0.6% on
+  Bolt `24GB` and +0.7–1.0% on Bolt `UD-Q3_K_XL`.
 - `SPLASH_MOE_RELU2_INT8=0`: under `auto`, the experts' up projection stays on
   BF16 activations. Changes the logits; cache kept apart.
 - `SPLASH_DSPARK_MARKOV_Q8=1` (off by default): Lightning's DSpark draft's

@@ -294,9 +294,10 @@ struct BlockMoeWeights final {
 // The fork's switches of the experts' passes, read once from the server's environment: selectMoe plans by them,
 // and the persistent cache names the ones that move the logits (persistentCacheNamespace).
 struct MoeSwitches {
-  bool relu2Matrix = true;  // SPLASH_MOE_RELU2_MATRIX=0 turns it off
-  bool relu2Int8 = true;    // SPLASH_MOE_RELU2_INT8=0 turns it off
-  bool clampMatrix = false; // SPLASH_MOE_CLAMP_MATRIX=1 turns it on
+  bool relu2Matrix = true;         // SPLASH_MOE_RELU2_MATRIX=0 turns it off
+  bool relu2DecodeMatrix = false;  // SPLASH_MOE_RELU2_DECODE_MATRIX=1 turns it on
+  bool relu2Int8 = true;           // SPLASH_MOE_RELU2_INT8=0 turns it off
+  bool clampMatrix = false;        // SPLASH_MOE_CLAMP_MATRIX=1 turns it on
 };
 [[nodiscard]] const MoeSwitches &moeSwitches() noexcept;
 // One chunk of all `slots` experts, slot e expert e.

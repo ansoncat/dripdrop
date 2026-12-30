@@ -484,6 +484,7 @@ const MoeSwitches &moeSwitches() noexcept {
       return v && std::string_view(v) == value;
     };
     return MoeSwitches{.relu2Matrix = !is("SPLASH_MOE_RELU2_MATRIX", "0"),
+                       .relu2DecodeMatrix = is("SPLASH_MOE_RELU2_DECODE_MATRIX", "1"),
                        .relu2Int8 = !is("SPLASH_MOE_RELU2_INT8", "0"),
                        .clampMatrix = is("SPLASH_MOE_CLAMP_MATRIX", "1")};
   }();
@@ -496,12 +497,14 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
   MoeConfig config;
   config.router = selectFloatPlan(calibration, rows, shape.experts, routerFormat, shape.routerInputs());
   // The fork's switches: DeepSeek-V4.1's clamped SwiGLU on the matrix tile (SPLASH_MOE_CLAMP_MATRIX=1 only),
-  // and Nemotron-H's ungated ReLU^2 on the matrix tile (SPLASH_MOE_RELU2_MATRIX=0 keeps staged) / int8 up
+  // and Nemotron-H's ungated ReLU^2 on the matrix tile (SPLASH_MOE_RELU2_MATRIX=0 keeps staged;
+  // SPLASH_MOE_RELU2_DECODE_MATRIX=1 also enables it during decode) / int8 up
   // (SPLASH_MOE_RELU2_INT8=0 keeps bf16). ClampedSquare (Mistral 5 Nano, 1.9.3) always uses the matrix tile.
-  const auto [relu2Matrix, relu2Int8, clampMatrix] = moeSwitches();
+  const auto [relu2Matrix, relu2DecodeMatrix, relu2Int8, clampMatrix] = moeSwitches();
   const bool relu2 = shape.activation == ExpertActivation::ReluSquared;
   const bool relu2OnMatrix = relu2 && shape.sharedSlices == 0 && relu2Matrix && !shape.anyGridLookupExperts &&
-                             step == StepKind::Prefill && rows > kMaximumDecodeTileRows;
+                             ((step == StepKind::Prefill && rows > kMaximumDecodeTileRows) ||
+                              (relu2DecodeMatrix && step == StepKind::Decode));
   const bool clampedSquare = shape.activation == ExpertActivation::ClampedSquare;
   if (calibration.matmulLanes == MatmulLanes::Quads && !shape.trellisExperts &&
       ((shape.gated() && (shape.swigluLimit == 0.0f || clampMatrix)) || relu2OnMatrix || clampedSquare)) {
