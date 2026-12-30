@@ -1480,7 +1480,7 @@ void MetadataCheck::expect(std::string_view key, uint64_t value) {
 // Equal up to F32 rounding.
 void MetadataCheck::expectFloat(std::string_view key, double value) {
   const std::optional<double> found = file_.metadata().floatValue(prefix_ + std::string(key));
-  if (found && std::abs(*found - value) <= value * 1e-6) return;
+  if (found && std::abs(*found - value) <= std::abs(value) * 1e-6) return;
   std::ostringstream text;
   text << key << ' ';
   if (found) text << *found;
