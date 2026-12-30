@@ -204,11 +204,11 @@ Completion suggests commands, installed and suggested models
 | `--verify-rows` | `auto` | How many proposed tokens each step checks: `auto` the number that pays off, which is fastest; `all` up to eight a request every time, so that greedy and seeded outputs [can be repeated](api.md#repeating-an-output). |
 | `--allow-idle-sleep` | Off | Let the Mac sleep by itself while requests run. |
 | `--control-vector` | None | DripDrop: path to a control vector GGUF applied to residual hidden states. See [DripDrop](dripdrop.md). |
-| `--control-vector-layers` | All | DripDrop: layer range or list for `--control-vector`. |
-| `--host-reserve` | Auto | DripDrop: host memory reserve override. |
+| `--control-vector-layers` | Every direction | DripDrop: layer range `FIRST-LAST` for `--control-vector` (default: every `direction.N` in the file). |
+| `--host-reserve` | Auto | DripDrop: override host spare memory reserve (default: 7% RAM, clamped to 2–7 GiB). See [DripDrop](dripdrop.md). |
 | `--video-fps` | `1` | DripDrop: frame sampling rate for video inputs. |
-| `--video-max-frames` | `64` | DripDrop: maximum sampled frames per video input. |
-| `--video-pruning` | `off` | DripDrop: video frame token pruning ratio or mode. |
+| `--video-max-frames` | `128` | DripDrop: maximum sampled frames per video input. |
+| `--video-pruning` | `0.7` | DripDrop: video frame token pruning ratio in `[0, 1)` (`0` disables token pruning after frame sampling). See [DripDrop](dripdrop.md). |
 
 Sizes are bytes, or a number with a `K`, `M` or `G` suffix in binary units: `28G`,
 `28GB` and `28GiB` all mean 28 GiB, and `2.5G` works too. Token counts are a

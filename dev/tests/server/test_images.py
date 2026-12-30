@@ -2,7 +2,6 @@ import base64
 import gc
 import hashlib
 import io
-from pathlib import Path
 import json
 import random
 import struct
@@ -13,6 +12,7 @@ from array import array
 from contextlib import nullcontext
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -37,7 +37,6 @@ from dev.tests.server_fixtures import (
 )
 from server import (
     chat_messages,
-    chat_templates,
     documents,
     errors,
     images,

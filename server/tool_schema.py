@@ -174,7 +174,11 @@ class ParameterTypes:
                     if types and "string" in types and len(types) > 1:
                         listed, others = _value_choices(value)
                         if not others:
-                            return {text: val for (text, _), val in listed.items()}
+                            by_text = {text: val for (text, _), val in listed.items()}
+                            # When both a string and a JSON value spell the same text (e.g.
+                            # enum ["3", 3] under DSML's string="true"/"false"), keep `types`
+                            # so marked_json selects string vs JSON at read time.
+                            return by_text if len(by_text) == len(listed) else types
                     return types
 
             else:
@@ -1605,10 +1609,6 @@ def tool_grammar(
         closing = f" {_tags(syntax, syntax.empty_arguments)}?" + closing
     if syntax.arguments == "json":
         closing = ' "}"'
-    # The call's own tags, none where its function's tags open and close it
-    # (DSML's).
-    open_tag = f"{syntax.call_tag} " if syntax.call_tag else ""
-    close_tag = f" {syntax.call_close}" if syntax.call_close else ""
     calls = []
     for index, name in enumerate(policy.schemas):
         arguments = "free_arguments"

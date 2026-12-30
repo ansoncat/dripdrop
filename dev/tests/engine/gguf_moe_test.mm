@@ -141,7 +141,7 @@ constexpr uint32_t kMultiChunkSlots = kExperts / 6 + 1;
 static_assert(kMultiChunkFloorSlots != kMultiChunkSlots && (kExperts - kMultiChunkFloorSlots) % kMultiChunkSlots &&
                   (kExperts - kMultiChunkFloorSlots) / kMultiChunkSlots >= 2,
               "the floor differs from an elastic chunk, and the elastic chunks end in a partial one");
-constexpr uint32_t kRouterInput = kShape.routerInput();
+constexpr uint32_t kRouterInput = kShape.routerInputs();
 constexpr bool kGated = kShape.activation == splash::ops::MoeActivation::SwiGlu;
 // A SigmoidBiased router (Nemotron-H's) or a biased selection: both select by
 // sigmoid plus the expert's bias.
@@ -706,6 +706,14 @@ std::vector<ComputeDispatch> fullGridsTwoPasses(const CommandGraph &graph, const
     if (dispatch.pipelineName.starts_with(kMatrix)) {
       dispatch.pipelineName = std::string(kMerged) + "32" + dispatch.pipelineName.substr(kMatrix.size());
       if (withoutSlices(dispatch.pipelineName).ends_with("_down")) dispatch.threadgroups.x = kHidden / GGUF_TILE_COLUMNS;
+      if (withoutSlices(dispatch.pipelineName) == "moe_expert_gguf_m32_up") {
+        gathers.add("moe_gather_rows",
+                    {dispatch.buffers[0].buffer, dispatch.buffers[6].buffer, dispatch.buffers[1].buffer,
+                     dispatch.buffers[2].buffer, grouped},
+                    MoeGatherParams{kHidden, kRoutes}, {dispatch.threadgroups.y, kHidden / 256, 1});
+        dispatches.push_back(gathers.dispatches().back());
+        dispatch.buffers[0].buffer = grouped;
+      }
     }
     const size_t merged = dispatch.pipelineName.rfind("_gate_up");
     if (merged == std::string::npos || dispatch.pipelineName.starts_with("moe_expert_int8_")) {

@@ -131,11 +131,8 @@ struct MoeShape final {
     // compiled for the router, shared slices, gate and experts.
     return hiddenSize && hiddenSize % 64 == 0 && experts && expertsPerToken && expertsPerToken <= experts &&
            expertIntermediateSize && expertIntermediateSize % 64 == 0 && compiledRouting() &&
-           routerInput() % 32 == 0 &&
+           routerInputs() % 32 == 0 &&
            (router == MoeRouter::SigmoidBiased ? routedScale > 0 : selectionBias || routedScale == 1.0f);
-  }
-  [[nodiscard]] constexpr uint32_t routerInput() const noexcept {
-    return routerInputSize ? routerInputSize : hiddenSize;
   }
   [[nodiscard]] constexpr const CompiledMoeRouting *compiledRouting() const noexcept {
     for (const CompiledMoeRouting &compiled : kCompiledMoeRoutings)
@@ -244,7 +241,7 @@ class MoeExpertStream;
 
 // One sparse block's weights, which the loaded model owns.
 struct BlockMoeWeights final {
-  QuantizedSegment router;           // [experts][routerInput()]
+  QuantizedSegment router;           // [experts][routerInputs()]
   QuantizedSegment sharedScalarGate; // [1][hidden]
   // Unread for ReluSquared experts; the shared projections are unread
   // without shared slices.

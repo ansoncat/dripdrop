@@ -1222,11 +1222,16 @@ template <class Layout> DFlashDraftLayout readDraftLayout(NSDictionary *draft, c
                   {"vocab_size", target.vocabularySize},
                   {"head_dim", SPLASH_DRAFT_HEAD_DIMENSION}});
   // Its norms' epsilon: its own (1e-6 or 1e-5) or its target's.
+  // Fixed-epsilon Nemotron-H drafts (Bolt 1e-6, Super 1e-5) must match draftEpsilon() strictly.
   const double epsilon = target.draftChoosesEpsilon
                              ? draftOwnEpsilon(draft)
                              : requireNumber(draft[@"rms_norm_eps"], "draft config rms_norm_eps").doubleValue;
-  if (!target.draftChoosesEpsilon && epsilon != SPLASH_RMS_EPSILON)
+  if constexpr (std::is_same_v<Layout, NemotronHLayout>) {
+    if (!target.draftChoosesEpsilon)
+      requireNumbers(draft, "checkpoint", "draft config", {{"rms_norm_eps", target.draftEpsilon()}});
+  } else if (!target.draftChoosesEpsilon && epsilon != SPLASH_RMS_EPSILON) {
     requireNumbers(draft, "checkpoint", "draft config", {{"rms_norm_eps", target.rmsEpsilon}});
+  }
   // The positions a query row sees: the ring's, or a LiLiCorr draft's 1024.
   uint32_t slidingWindow = requireWhole(draft[@"sliding_window"], "draft config sliding_window");
   if (target.draftNarrowsWindows && slidingWindow > ExecutionLimits::draftContextTokens)

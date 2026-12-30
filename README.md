@@ -120,11 +120,6 @@
 > docs say `splash`. If `make` reports a missing Metal Toolchain, install it
 > with `xcodebuild -downloadComponent MetalToolchain`.
 
-Splash runs coding agents and OpenAI or Anthropic compatible applications on
-one Mac. It combines [DFlash 2](https://inco.ai/blog/dflash2/) speculative
-decoding, specialized Metal kernels, and automatic memory planning, with
-vision, tool calling, and a built-in chat page.
-It reuses cached prefixes and batches concurrent requests automatically.
 Splash runs coding agents and OpenAI- or Anthropic-compatible applications
 on a single Mac. It combines [DFlash2](https://inco.ai/blog/dflash2/)
 speculative decoding with specialized Metal kernels, continuous batching,

@@ -214,7 +214,7 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
   // An ungated block's, instead.
   const MoeGgufUpParams upParams{{hidden, intermediate, shape.experts, up.routed.formatId, up.routed.formatId,
                                   floorSlots, chunkSlots, range, 0.0f},
-                                 plan.readsInPlace() ? plan.rows() : 0, shape.routesPerToken()};
+                                 plan.narrow() ? plan.rows() : 0, shape.routesPerToken()};
   const std::array<uint32_t, 4> gateUpFormats =
       passFormats<4>({gate.routed.formatId, gate.shared.formatId, up.routed.formatId, up.shared.formatId});
   const MoeGgufExpertParams downParams{intermediate, hidden, shape.experts, down.routed.formatId,

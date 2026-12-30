@@ -3787,17 +3787,26 @@ std::unique_ptr<ModelBatchTicket> Runtime::encodeImages(std::span<const BatchIte
   // An image in parts goes on first, as another one's rows would replace its own in the arena.
   std::ranges::stable_partition(images, [&](const Image &image) { return image.rows == partly; });
   const ops::VisionLayout &layout = impl->model.vision.tensors.layout;
+  const bool atomicTower = layout.tower == ops::VisionTower::Radio;
   CommandGraph graph;
   double products = 0.0;
   size_t count = 0;
   for (bool whole = true; whole && count < images.size(); ++count) {
     Image &image = images[count];
     const double block = ops::blockProducts(layout, image.grid);
-    if (image.span.pruned()) {
+    if (image.span.pruned() || atomicTower) {
+      // RADIO runs the full tower in one pass and EVS runs all tubelets + pruning atomically.
+      // Only the first item in a unit may exceed the decode-gap budget (or run before encodeRate is measured).
+      const double cost = layout.depth * block * (image.span.pruned() ? image.span.tubelets : 1u);
+      if (count && (impl->encodeRate <= 0.0 || (products + cost) * impl->encodeRate > milliseconds))
+        break;
       impl->counters.imageEncodes += !image.blocks;
-      impl->encodePrunedVideo(graph, image.span, *image.rows);
+      if (image.span.pruned())
+        impl->encodePrunedVideo(graph, image.span, *image.rows);
+      else
+        impl->vision->encode(graph, image.grid, image.rows->pixels, image.rows->embeddings, {0, layout.depth});
       image.blocks = layout.depth;
-      products += layout.depth * block * image.span.tubelets;
+      products += cost;
       continue;
     }
     const double fits = impl->encodeRate > 0.0 ? (milliseconds / impl->encodeRate - products) / block : 0.0;

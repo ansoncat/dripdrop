@@ -676,7 +676,7 @@ int streamedLatentBlocks(MetalBackend &backend, const std::filesystem::path &dir
           const MoePlan &plan = step.plan;
           if (block == 0 || !lanes) {
             freshRows(backend, b, shape, rng);
-            b.routerInput = activations(uint64_t{kMaximumRows} * shape.routerInput(), rng);
+            b.routerInput = activations(uint64_t{kMaximumRows} * shape.routerInputs(), rng);
             b.moe.routerInput = bfloatBuffer(backend, b.routerInput, "moe-router-input");
           }
           const std::vector<uint16_t> want = runWeights(backend, models[block].weights, b, step);

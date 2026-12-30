@@ -41,7 +41,7 @@ inline void requireMoeExtents(metal::MetalBackend &backend, const ops::MoeBuffer
        {std::tuple{&ops::MoeBuffers::input, "MoE input", plan.inputRows(), plan.shape().hiddenSize},
         std::tuple{&ops::MoeBuffers::residual, "MoE residual", plan.rows(), plan.shape().hiddenSize},
         std::tuple{&ops::MoeBuffers::output, "MoE output", plan.rows(), plan.shape().hiddenSize},
-        std::tuple{&ops::MoeBuffers::routerInput, "MoE router input", plan.rows(), plan.shape().routerInput()}}) {
+        std::tuple{&ops::MoeBuffers::routerInput, "MoE router input", plan.rows(), plan.shape().routerInputs()}}) {
     if (!(buffers.*member)) continue;   // a buffer the step goes without
     requireExtent(backend, buffers.*member, uint64_t{rows} * width * 2, 2, name,
                   [&](metal::CommandGraph &graph, const metal::MetalBuffer &view) {

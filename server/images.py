@@ -374,7 +374,10 @@ def prepare(
 ) -> PreparedImage:
     """Decode, convert to RGB, resize into the grid, and digest the pixels."""
     target, resize = RESIZE_RULES[rule]
-    size = lambda height, width: target(height, width, max_pixels)
+
+    def size(height, width):
+        return target(height, width, max_pixels)
+
     with _decoding(payload, size) as (decoded, height, width, _):
         image = _on_white(decoded)
         if (image.height, image.width) != (height, width):

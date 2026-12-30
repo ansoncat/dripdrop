@@ -10,7 +10,6 @@ from array import array
 from collections import namedtuple
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
-from enum import Enum
 from functools import cached_property, partial
 from itertools import count
 from pathlib import Path
@@ -1372,34 +1371,6 @@ class Frontend:
             video_positions=video_positions if decode_videos else [],
             turn=turn,
         )
-
-    def _reasoning_off(self, prompt, body):
-        """How a request that turns reasoning off is served when the model opens its reasoning itself.
-        None when it is left on or the prompt itself can switch it."""
-        if not self.chat_format.answer_opening:
-            return None
-        thinking_token_budget = self._thinking_token_budget(body)
-        options = (
-            template_options(
-                reasoning_effort=prompt.reasoning_effort,
-                preserve_thinking=None,
-                tools=None,
-                add_generation_prompt=False,
-                enable_thinking=prompt.enable_thinking,
-            )
-            | prompt.template_kwargs
-        )
-        if not (
-            thinking_token_budget == 0
-            or options.get("enable_thinking") is False
-            or options.get("reasoning_effort") == "none"
-        ):
-            return None
-        if not offers_calls(prompt.tool_policy):
-            return ReasoningOff.ANSWER
-        if thinking_token_budget == 0:
-            return ReasoningOff.CALL_OR_ANSWER
-        return ReasoningOff.UNSEEN
 
     def chat_job(self, body, **fields):
         """The generation job of a Chat body (_chat_job): the videos its

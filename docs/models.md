@@ -16,7 +16,8 @@ the formats below:
 | [Mistral 5 Nano](#mistral-5-nano) (NemoChonk-Nano-95B-A7B) | 1,048,576 tokens | Text, images |
 | Inkling 2 | 1,010,000 tokens | Text, images |
 | Flint | 256K | Text |
-| Nemotron-3.5 (Bolt, Super, Lightning, Cascade-3) | 256K / 1M | Text ([DripDrop](dripdrop.md)) |
+| Nemotron-3.5 (Bolt, Super) | 256K / 1M | Text, images, video ([DripDrop](dripdrop.md)) |
+| Nemotron-3.5 (Lightning, Cascade-3) | 256K / 1M | Text ([DripDrop](dripdrop.md)) |
 | DeepSeek-V4.1-Flash | 1,048,576 tokens | Text ([DripDrop](dripdrop.md)) |
 
 | Format | Section |

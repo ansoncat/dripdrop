@@ -449,9 +449,8 @@ class DsmlGrammarTests(unittest.TestCase):
                     },
                 }
             ]
-            grammar = self.grammar(
-                tool_schema.normalize_tools(tools, "required", True)[1]
-            )
+            _, policy = tool_schema.normalize_tools(tools, "required", True)
+            grammar = self.grammar(policy)
             with self.subTest(schema=schema):
                 self.assert_accepts(
                     grammar,
@@ -461,6 +460,15 @@ class DsmlGrammarTests(unittest.TestCase):
                         (dsml_calls(("pick", {"x": [3]})), False),
                     ],
                 )
+                for expected in ("3", 3):
+                    _, calls, _ = read_output(
+                        dsml_calls(("pick", {"x": expected})),
+                        policy,
+                        syntax=DEEPSEEK_DSML,
+                    )
+                    self.assertEqual(
+                        json.loads(calls[0]["function"]["arguments"]), {"x": expected}
+                    )
 
     def test_what_the_grammar_writes_reads_back_as_written(self):
         arguments = {"city": "New York", "days": 2, "units": "imperial"}
