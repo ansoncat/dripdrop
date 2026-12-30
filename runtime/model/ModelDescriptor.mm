@@ -1922,15 +1922,15 @@ ModelDescriptor inspectModelRoot(const std::filesystem::path &root) {
     NSDictionary *config = readObject(root / "config.json", "upstream model config");
     // A model decodes with its draft, in draft/ (DFlashDraftLayout::present):
     // a DFlash2 draft, or DeepSeek-V4.1's DSpark, its GGUF there. Nemotron-H
-    // has none, and a DeepSeek-V4.1 installed without one (--draft-model
-    // none) decodes one token a cycle.
+    // has none, nor has Mistral 5 Flash, and a DeepSeek-V4.1 or Mistral 5
+    // installed without one (--draft-model none) decodes one token a cycle.
     const bool hasDraft = std::filesystem::exists(root / "draft");
     const std::optional<std::filesystem::path> dspark = findDSparkGguf(root / "draft");
     NSDictionary *draft = hasDraft && !dspark ? readObject(root / "draft" / "config.json", "draft config") : nil;
     ModelDescriptor result = describeSourceModel(std::move(name), targetFormat, visionFormat, config, draft);
     if (dspark) result = withDSpark(std::move(result), *dspark);
     if (!hasDraft && !std::holds_alternative<NemotronHLayout>(result.target) &&
-        !std::holds_alternative<DeepSeek41Layout>(result.target))
+        !std::holds_alternative<DeepSeek41Layout>(result.target) && !std::holds_alternative<NemoChonkLayout>(result.target))
       throw std::invalid_argument("the model's root holds no draft/ for its DFlash2 draft");
     result.sourceIdentity = std::move(sourceIdentity);
     if (!result.valid()) throw std::invalid_argument("incompatible target and draft model");
