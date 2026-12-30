@@ -31,7 +31,7 @@ struct TokenIndexerWeights final {
 struct TokenIndexerRows final {
   metal::MetalBuffer normalized;  // bf16 [rows][hidden]
   metal::MetalBuffer queries;     // fp32 [rows][heads][128]
-  metal::MetalBuffer projected;   // fp32 [projectedRows(rows)][128 + heads]: what the selection reads
+  metal::MetalBuffer projected;   // fp32 [projectedRows(rows)][TOKEN_INDEXER_PROJECTED_OF(heads)]: what the selection reads
   metal::MetalBuffer scores;      // TokenIndexScores [rows]
 };
 

@@ -21,7 +21,7 @@ constexpr uint32_t kGateSimdgroups = 8;
 void specialize(metal::CommandGraph &graph, DeltaProductShape shape) {
   graph.specialize({{DELTA_PRODUCT_CONSTANT_HEADS, shape.heads},
                     {DELTA_PRODUCT_CONSTANT_PACKED_WIDTH, shape.packedWidth},
-                    {DELTA_PRODUCT_CONSTANT_DECAY_LOWER_BOUND, std::bit_cast<uint32_t>(shape.decayLowerBound)}});
+                    {DELTA_PRODUCT_CONSTANT_DECAY_LOWER_BOUND, shape.decayLowerBound == 0.0F ? 0U : std::bit_cast<uint32_t>(shape.decayLowerBound)}});
 }
 
 std::string stateKernel(std::string name, GdnStateFormat format) {

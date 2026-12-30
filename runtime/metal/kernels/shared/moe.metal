@@ -252,6 +252,7 @@ MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sqrtsoftplus_s1, SPLASH_
 MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_sigmoid_biased_s0, SPLASH_MOE_EXPERT_SLOTS, false)
 MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sigmoid_biased_s0, SPLASH_MOE_WIDE_EXPERT_SLOTS, false)
 // Mistral 5 Flash's: the bias adds to the logit (router_bias_space logit).
+MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_sigmoid_logit_biased_s0, SPLASH_MOE_EXPERT_SLOTS, true)
 MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sigmoid_logit_biased_s0, SPLASH_MOE_WIDE_EXPERT_SLOTS, true)
 #undef MOE_ROUTE_SELECT_BIASED_ENTRY
 

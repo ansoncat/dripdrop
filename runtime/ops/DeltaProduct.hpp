@@ -34,7 +34,7 @@ struct DeltaProductShape final {
     return channels() + outputWidth() + heads * (DELTA_PRODUCT_UPDATES + 1);
   }
   [[nodiscard]] constexpr bool valid() const noexcept {
-    return heads && packedWidth >= packedValues() && packedWidth % 64 == 0 && !(decayLowerBound > 0.0F);
+    return heads && packedWidth >= packedValues() && packedWidth % 64 == 0 && decayLowerBound <= 0.0F;
   }
   bool operator==(const DeltaProductShape &) const = default;
 };

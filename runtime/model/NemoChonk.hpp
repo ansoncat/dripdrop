@@ -193,7 +193,9 @@ constexpr bool NemoChonkSizes::valid() const noexcept {
   const uint64_t every = blocks < 64 ? (uint64_t{1} << blocks) - 1 : ~uint64_t{0};
   if (!blocks || blocks > 64 || !attention || attention == every || !mixture || mixture & dense ||
       (attention | mixture | dense) & ~every || !contextTokens || !hiddenSize || !vocabularySize || !intermediateSize ||
-      !indexerHeads || !selectedTokens || !latentSize || !(routedScale > 0.0F))
+      !indexerHeads || !selectedTokens || !latentSize || !(routedScale > 0.0F) || !queryHeads || queryHeads % TOKEN_ATTENTION_QUERY_HEADS ||
+      queryHeads / TOKEN_ATTENTION_QUERY_HEADS > TOKEN_ATTENTION_MOST_HEAD_GROUPS || indexerHeads % 4 ||
+      indexerHeads > TOKEN_INDEXER_MOST_HEADS)
     return false;
   const NemoChonkLayout layout(*this);
   return layout.deltaProduct.valid() && layout.moeBlockShape().valid() && layout.kvLayout().valid() &&
@@ -212,7 +214,9 @@ inline constexpr NemoChonkLayout kNemoChonkFlashLayout{kNemoChonkFlash};
 static_assert([] {
   constexpr const NemoChonkLayout &flash = kNemoChonkFlashLayout;
   return kNemoChonkFlash.valid() && flash.attentionLayerCount() == 12 && flash.gdnLayerCount() == 40 && flash.moeBlock(51) == 36 &&
-         flash.draftLayers() == 92 && flash.moeBlockShape().biasOnLogits && flash.deltaProduct.decayLowerBound < 0;
+         flash.draftLayers() == 92 && flash.deltaProduct.packedWidth == 30'912 &&
+         flash.gdnStateLayout().tapeLayerBytes == 1'648'640 && flash.moeBlockShape().biasOnLogits &&
+         flash.deltaProduct.decayLowerBound < 0;
 }());
 
 struct NemoChonkDeltaWeights final {
