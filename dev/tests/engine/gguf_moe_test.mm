@@ -1411,13 +1411,14 @@ int int8Experts(MetalBackend &backend) {
   if (kHidden % 256 == 0 && kIntermediate % 256 == 0)
     sets.insert(sets.end(), {{"q4k", "q5k", "q80"}, {"iq3xxs", "iq4xs", "iq2xxs"}, {"q5k", "q6k", "iq4xs"}});
   // Without a gate each pass takes int8 rows by its own format, and codes the intermediate where the down pass does.
-  if (!kShape.gated())
+  if (kShape.activation == splash::ops::ExpertActivation::ClampedSquare)
     sets = {{"iq1s", "iq1m", "q80"},   {"iq3s", "iq1s", "q80"},    {"q4k", "iq1m", "q80"},     {"mxfp4", "iq1s", "q80"},
             {"iq1s", "iq3xxs", "q80"}, {"iq1m", "mxfp4", "q80"},   {"iq2s", "iq2xxs", "q80"}, {"iq2xxs", "iq3s", "q80"},
             {"iq3xxs", "iq2s", "q80"}};
   for (const auto &[gateUp, down, shared] : sets) {
-    const Fmt g = fmtNamed(gateUp), d = fmtNamed(down), s = fmtNamed(shared);
-    const Model m = makeModel(backend, kShape, {g, g, d, s, s, s}, rng);
+    const Fmt g = fitting(fmtNamed(gateUp), kHidden), d = fitting(fmtNamed(down), kIntermediate),
+              s = fitting(fmtNamed(shared), kHidden), sd = fitting(fmtNamed(shared), kIntermediate);
+    const Model m = makeModel(backend, kShape, {g, g, d, s, s, sd}, rng);
     std::map<std::pair<uint32_t, uint32_t>, GateUp> products;
     // Ungated experts run their up alone in int8 (moe_expert_int8_up_s0), their down staged.
     const bool takes = splash::ops::moeInt8GateUp(m.weights, kShape.activation),
@@ -1662,7 +1663,8 @@ int moe(MetalBackend &backend) {
   if (!kShape.gated()) {
     for (const auto &[up, down] : {std::pair{"iq3xxs", "iq3s"}, {"iq2s", "iq2xxs"}, {"iq2xs", "iq1m"},
                                    {"mxfp4", "mxfp4"}, {"q5k", "q80"}, {"q2k", "q4k"}})
-      models.push_back({Q4K, fmtNamed(up), fmtNamed(down), Q4K, Q4K, Q4K});
+      models.push_back({Q4K, fitting(fmtNamed(up), kHidden), fitting(fmtNamed(down), kIntermediate), Q4K, Q4K,
+                        fitting(Q4K, kIntermediate)});
   } else if (kShape.selectionBias) {
     for (const auto &[gate, up, down] : {std::array<const char *, 3>{"nvfp4", "nvfp4", "nvfp464"},
                                          std::array<const char *, 3>{"q5k", "q5k", "q80"},

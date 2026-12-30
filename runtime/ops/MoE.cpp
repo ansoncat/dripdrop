@@ -386,7 +386,7 @@ MoeGroupParams groupParams(const MoePlan &plan, const BlockMoeWeights &weights, 
                        plan.configuration().partedDown
                            ? shape.hiddenSize / GGUF_COLUMN_COLUMNS
                            : shape.hiddenSize / GGUF_TILE_COLUMNS / plan.configuration().downColumnTiles,
-                       weights.loads() && !trellis, buffers.lanes,
+                       weights.loads(), buffers.lanes,
                        plan.configuration().chainedPasses && !trellis && shape.gated(),
                        combinesShared(plan, weights, buffers)};
   // A trellis threadgroup runs one output block of a tile; the gate and the up share a pass.
