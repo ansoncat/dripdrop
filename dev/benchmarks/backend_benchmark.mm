@@ -1181,8 +1181,11 @@ int main(int argc, char **argv) {
     if (progress)
       progress->begin("warmup", "prefill_2048", 0,
                       model::ExecutionLimits::prefillTokenBudget);
-    const model::WarmupStepResult prefillWarmup =
-        executor->warmupPrefill(model::ExecutionLimits::prefillTokenBudget);
+    // A model whose experts stream warms its first layers, as serve's start does: all its layers' loads in one
+    // command can take more command buffers than the queue holds (Mistral 5 Flash's).
+    const model::WarmupStepResult prefillWarmup = executor->warmupPrefill(
+        model::ExecutionLimits::prefillTokenBudget,
+        executor->commandLimits().expertLoads ? model::PrefillWarmup::RunFirstLayers : model::PrefillWarmup::Run);
     const double prefillWarmupGpuMilliseconds =
         executor->telemetry().lastPrefillGpuSeconds * 1000.0;
     if (progress) {
