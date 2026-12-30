@@ -1183,9 +1183,11 @@ int main(int argc, char **argv) {
                       model::ExecutionLimits::prefillTokenBudget);
     // A model whose experts stream warms its first layers, as serve's start does: all its layers' loads in one
     // command can take more command buffers than the queue holds (Mistral 5 Flash's).
+    // Its warmup timings are then the first layers', not the whole prefill's (prefill_first_layers).
+    const bool warmsFirstLayers = executor->commandLimits().expertLoads != 0;
     const model::WarmupStepResult prefillWarmup = executor->warmupPrefill(
         model::ExecutionLimits::prefillTokenBudget,
-        executor->commandLimits().expertLoads ? model::PrefillWarmup::RunFirstLayers : model::PrefillWarmup::Run);
+        warmsFirstLayers ? model::PrefillWarmup::RunFirstLayers : model::PrefillWarmup::Run);
     const double prefillWarmupGpuMilliseconds =
         executor->telemetry().lastPrefillGpuSeconds * 1000.0;
     if (progress) {
@@ -1663,7 +1665,8 @@ int main(int argc, char **argv) {
               << ",\"kv_block_tokens\":"
               << kv::kPageTokens
               << "},\"start_wait_ms\":" << startWaitMilliseconds
-              << ",\"warmup\":{\"prefill_2048_wall_ms\":"
+              << ",\"warmup\":{\"prefill_first_layers\":" << (warmsFirstLayers ? "true" : "false")
+              << ",\"prefill_2048_wall_ms\":"
               << prefillWarmup.wallSeconds * 1000.0
               << ",\"prefill_2048_gpu_ms\":"
               << prefillWarmupGpuMilliseconds

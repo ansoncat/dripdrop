@@ -2035,6 +2035,25 @@ void checkNemoChonk(const std::filesystem::path &directory) {
           "planner refuses a NemoChonk GGUF by its " + key.name);
   }
 
+  // A negative expected float matches within its magnitude's tolerance (Flash's ssm.decay_min), and no further.
+  for (const auto &[found, matches] : {std::pair{-20.0F, true}, {-20.001F, false}, {20.0F, false}}) {
+    const std::filesystem::path path = directory / "nemochonk-decay-min.gguf";
+    splash::test::writeFile(path, test_gguf::file({test_gguf::stringKey("general.architecture", "nemochonk"),
+                                                   test_gguf::float32Key("nemochonk.ssm.decay_min", found)},
+                                                  {}));
+    model::WeightSource source(path);
+    const model::GgufFile gguf(source);
+    model::gguf::MetadataCheck metadata(gguf, "nemochonk");
+    metadata.expectFloat("ssm.decay_min", -20.0);
+    bool passed = true;
+    try {
+      metadata.finish();
+    } catch (const model::GgufError &) {
+      passed = false;
+    }
+    check(passed == matches, "ssm.decay_min " + std::to_string(found) + (matches ? " was refused" : " was accepted"));
+  }
+
   // oQ's 8 bits, beside the modules it leaves in BF16.
   std::vector<SyntheticTensor> tensors;
   for (SyntheticTensor tensor : NemoChonkFixture(NemoChonkFixtureNames::OQ).checkpoint) {

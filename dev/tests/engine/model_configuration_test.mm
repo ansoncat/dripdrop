@@ -2345,6 +2345,13 @@ void testNemoChonk(const std::filesystem::path &fixtures) {
                 described.stateLayout.target.layers == 32,
             "a config of Mistral 5 Nano made another descriptor: " + source->config.substr(0, 60));
   }
+  // Installed without a draft (Flash has none; Nano by --draft-model none) it decodes a token a cycle.
+  SourceModel alone = gguf;
+  alone.draft.clear();
+  const model::ModelDescriptor draftless = inspect(alone);
+  require(std::holds_alternative<model::NemoChonkLayout>(draftless.target) && !draftless.draft.present() &&
+              draftless.valid(),
+          "Mistral 5 Nano without a draft made another descriptor");
   struct Refused final {
     const SourceModel &source;
     std::string_view from, to, error;

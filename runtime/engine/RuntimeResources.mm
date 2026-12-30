@@ -184,10 +184,10 @@ void reportStreamedStores(const model::LoadedModel &loaded, const model::Streama
   }
 }
 
-// Without a draft a lane's rows are its anchor and the chain its prompt or grammar proposes, whole where no cost
-// line prices them.
+// Without a draft a lane's rows are its anchor and the chain its prompt or grammar proposes, whole: no cost line
+// prices them, streamed or not.
 void reportVerifyRows(model::VerifyRows rows, bool streamed, bool drafts) {
-  if (rows == model::VerifyRows::All || (!drafts && !streamed))
+  if (rows == model::VerifyRows::All || !drafts)
     logLine(drafts ? "Decode cycles verify up to eight rows a request (--verify-rows all)."
                    : "Decode cycles verify every row of the host chains.");
   else
