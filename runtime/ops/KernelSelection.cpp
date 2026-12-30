@@ -441,6 +441,12 @@ uint32_t moeRouterFormat(std::span<const BlockMoeWeights *const> blocks) noexcep
 
 uint32_t moeInt8Routes(std::span<const BlockMoeWeights *const> blocks, ExpertActivation activation) noexcept {
   if (activation == ExpertActivation::ReluSquared) {
+    if (moeSwitches().relu2BlockInt8 &&
+        std::ranges::any_of(blocks, [](const BlockMoeWeights *block) {
+          return !block->gate.routed.outputSize && quant_moe_int8_block_format(block->up.routed.formatId) &&
+                 quant_moe_int8_block_format(block->down.routed.formatId);
+        }))
+      return kInt8UngatedRoutesPerExpert;
     return std::ranges::any_of(blocks, [](const BlockMoeWeights *block) {
              return !block->gate.routed.outputSize && moeInt8GateUp(*block, ExpertActivation::ReluSquared);
            })
@@ -486,6 +492,7 @@ const MoeSwitches &moeSwitches() noexcept {
     return MoeSwitches{.relu2Matrix = !is("SPLASH_MOE_RELU2_MATRIX", "0"),
                        .relu2DecodeMatrix = is("SPLASH_MOE_RELU2_DECODE_MATRIX", "1"),
                        .relu2Int8 = !is("SPLASH_MOE_RELU2_INT8", "0"),
+                       .relu2BlockInt8 = !is("SPLASH_MOE_RELU2_BLOCK_INT8", "0"),
                        .clampMatrix = is("SPLASH_MOE_CLAMP_MATRIX", "1")};
   }();
   return switches;
@@ -500,19 +507,23 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
   // and Nemotron-H's ungated ReLU^2 on the matrix tile (SPLASH_MOE_RELU2_MATRIX=0 keeps staged;
   // SPLASH_MOE_RELU2_DECODE_MATRIX=1 also enables it during decode) / int8 up
   // (SPLASH_MOE_RELU2_INT8=0 keeps bf16). ClampedSquare (Mistral 5 Nano, 1.9.3) always uses the matrix tile.
-  const auto [relu2Matrix, relu2DecodeMatrix, relu2Int8, clampMatrix] = moeSwitches();
+  const auto [relu2Matrix, relu2DecodeMatrix, relu2Int8, relu2BlockInt8, clampMatrix] = moeSwitches();
   const bool relu2 = shape.activation == ExpertActivation::ReluSquared;
   const bool relu2OnMatrix = relu2 && shape.sharedSlices == 0 && relu2Matrix && !shape.anyGridLookupExperts &&
                              ((step == StepKind::Prefill && rows > kMaximumDecodeTileRows) ||
                               (relu2DecodeMatrix && step == StepKind::Decode));
+  const bool relu2Block = relu2 && shape.sharedSlices == 0 && relu2BlockInt8 && shape.wholeInt8Blocks() &&
+                          step == StepKind::Prefill && rows > kMaximumDecodeTileRows && shape.int8Routes &&
+                          int8PrefillPaths(calibration, int8Activations, step) &&
+                          routes >= uint64_t{shape.int8Routes} * shape.experts;
   const bool clampedSquare = shape.activation == ExpertActivation::ClampedSquare;
   if (calibration.matmulLanes == MatmulLanes::Quads && !shape.trellisExperts &&
-      ((shape.gated() && (shape.swigluLimit == 0.0f || clampMatrix)) || relu2OnMatrix || clampedSquare)) {
+      ((shape.gated() && (shape.swigluLimit == 0.0f || clampMatrix)) || relu2OnMatrix || relu2Block || clampedSquare)) {
     config.expertTile = MoeExpertTile::M32;
     config.matrixTile = true;
     config.int8Passes = shape.int8Routes && int8PrefillPaths(calibration, int8Activations, step) &&
                         rows > kMaximumDecodeTileRows && routes >= uint64_t{shape.int8Routes} * shape.experts &&
-                        ((shape.gated() && shape.swigluLimit == 0.0f) || (relu2OnMatrix && relu2Int8) ||
+                        ((shape.gated() && shape.swigluLimit == 0.0f) || (relu2OnMatrix && relu2Int8) || relu2Block ||
                          (clampedSquare && shape.wholeInt8Blocks()));
     config.partedDown = clampedSquare && rows >= calibration.moe.partedDownFromRows && rows <= MOE_PARTED_DOWN_ROWS &&
                         shape.expertIntermediateSize % (MOE_DOWN_PARTS * 256) == 0;
@@ -526,7 +537,7 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
     const uint64_t downThreadgroups =
         uint64_t{rows} * shape.routesPerToken() / uint32_t(MoeExpertTile::M32) * downColumns;
     // Of rows of whole threadgroups' column tiles alone (Lightning's 2688 are 42).
-    if (!config.chainedPasses && !config.partedDown && (!clampedSquare || !config.int8Passes) &&
+    if (!config.chainedPasses && !config.partedDown && (!clampedSquare || !config.int8Passes) && !relu2Block &&
         shape.expertIntermediateSize <= calibration.moe.wideDownInputs &&
         downColumns % kMoeDownColumnTiles == 0 &&
         downThreadgroups >= uint64_t{calibration.moe.wideDownFromThreadgroups} * calibration.cores)

@@ -397,7 +397,7 @@ void nameMoeSwitches(RuntimeCacheIdentity &identity, const model::TargetLayout &
   identity.moeClampMatrix = std::holds_alternative<model::DeepSeek41Layout>(target) && switches.clampMatrix;
   identity.moeRelu2Bf16Up = std::holds_alternative<model::NemotronHLayout>(target) &&
                             identity.activations != ops::Int8Activations::Off &&
-                            !(switches.relu2Matrix && switches.relu2Int8);
+                            !(switches.relu2Matrix && switches.relu2Int8 && switches.relu2BlockInt8);
 }
 
 std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,

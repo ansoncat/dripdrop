@@ -311,6 +311,8 @@ kernel void moe_expert_int8_block_down(device const char *codes [[buffer(0)]],
 #define MOE_INT8_BLOCK_KERNELS(F, f)                                                                             \
   template [[host_name("moe_expert_int8_" #f "_up_s0_relu2c16")]] kernel                                         \
       decltype(moe_expert_int8_up<F, ClampedSquare>) moe_expert_int8_up<F, ClampedSquare>;                       \
+  template [[host_name("moe_expert_int8_" #f "_up_s0")]] kernel                                                  \
+      decltype(moe_expert_int8_up<F, ReluSquared>) moe_expert_int8_up<F, ReluSquared>;                           \
   template [[host_name("moe_expert_int8_" #f "_down_s0")]] kernel decltype(moe_expert_int8_block_down<F>)        \
       moe_expert_int8_block_down<F>;
 QUANT_MOE_INT8_BLOCK_FORMATS(MOE_INT8_BLOCK_KERNELS)

@@ -297,6 +297,7 @@ struct MoeSwitches {
   bool relu2Matrix = true;         // SPLASH_MOE_RELU2_MATRIX=0 turns it off
   bool relu2DecodeMatrix = false;  // SPLASH_MOE_RELU2_DECODE_MATRIX=1 turns it on
   bool relu2Int8 = true;           // SPLASH_MOE_RELU2_INT8=0 turns it off
+  bool relu2BlockInt8 = true;      // SPLASH_MOE_RELU2_BLOCK_INT8=0 turns it off
   bool clampMatrix = false;        // SPLASH_MOE_CLAMP_MATRIX=1 turns it on
 };
 [[nodiscard]] const MoeSwitches &moeSwitches() noexcept;

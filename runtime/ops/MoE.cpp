@@ -159,7 +159,12 @@ struct Int8Runs {
 };
 Int8Runs int8Runs(const MoePlan &plan, const BlockMoeWeights &weights) {
   if (!plan.configuration().int8Passes) return {};
-  return {moeInt8GateUp(weights, plan.shape().activation), moeInt8Down(weights, plan.shape().activation)};
+  const MoeShape shape = plan.shape();
+  if (shape.activation == ExpertActivation::ReluSquared && moeSwitches().relu2BlockInt8 && shape.wholeInt8Blocks() &&
+      quant_moe_int8_block_format(weights.up.routed.formatId) &&
+      quant_moe_int8_block_format(weights.down.routed.formatId))
+    return {true, true};
+  return {moeInt8GateUp(weights, shape.activation), moeInt8Down(weights, shape.activation)};
 }
 
 // What the passes over the tiles `range` (MOE_TILES_*) names launch and read.
@@ -240,17 +245,18 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
   }
   const Int8Runs int8 = int8Runs(plan, weights);
   const bool relu2 = shape.activation == ExpertActivation::ReluSquared;
+  const bool relu2Block = relu2 && int8.down;
   const uint32_t routes = plan.rows() * shape.routesPerToken();
   // The passes after a load read the codes of those beside it.
   if (int8.gateUp && range != MOE_TILES_LOADED) {
-    if (shape.gated() || relu2)
+    if (shape.gated() || (relu2 && !relu2Block))
       addGgufPrefillInt8Quantize(graph, buffers.input, scratch.inputCodes, scratch.inputScales, hidden, plan.rows(),
                                  plan.rows(), LinearInput::Int8ByRow);
     else
       graph.add("moe_int8_block_rows", {buffers.input, scratch.inputCodes, scratch.inputScales}, hidden,
                 {hidden / MOE_INT8_BLOCK, plan.rows(), 1}, {32, 1, 1});
   }
-  if (relu2 && int8.gateUp) {
+  if (relu2 && !relu2Block && int8.gateUp) {
     // The fork's: the int8 up of an ungated ReLU^2 block, its gate formats the up's.
     graph.add("moe_expert_int8_up" + slices,
               {scratch.inputCodes, scratch.inputScales, scratch.tileDescriptors, scratch.tileCount,
@@ -292,7 +298,7 @@ void addExperts(metal::CommandGraph &graph, const MoeBuffers &buffers, const Blo
                scratch.expertIntermediate, slots, weights.expertScales, scratch.groupedRoutes},
               gateUpParams, {group.gate_up_columns, tiles, 1}, gateUpGrid, {GGUF_STAGED_THREADS, 1, 1});
   }
-  if (shape.gated() || relu2 || !int8.gateUp)
+  if (shape.gated() || (relu2 && !relu2Block) || !int8.gateUp)
     graph.specialize({{MOE_CONSTANT_FORMAT0, gateUpFormats[0]}, {MOE_CONSTANT_FORMAT1, gateUpFormats[1]},
                       {MOE_CONSTANT_FORMAT2, gateUpFormats[2]}, {MOE_CONSTANT_FORMAT3, gateUpFormats[3]}});
   graph.addresses(planes);
@@ -380,7 +386,8 @@ MoeGroupParams groupParams(const MoePlan &plan, const BlockMoeWeights &weights, 
                        // The fork's ReluSquared up pass alone runs the down pass's tile of GGUF_TILE_COLUMNS.
                        shape.expertIntermediateSize /
                            (shape.gated()                                       ? int8.gateUp ? GGUF_PREFILL_INT8_GROUP : GGUF_STAGED_COLUMNS
-                            : shape.activation == ExpertActivation::ReluSquared ? int8.gateUp ? GGUF_PREFILL_INT8_GROUP : GGUF_TILE_COLUMNS
+                            : shape.activation == ExpertActivation::ReluSquared ? int8.down   ? MOE_INT8_BLOCK
+                                                                                  : int8.gateUp ? GGUF_PREFILL_INT8_GROUP : GGUF_TILE_COLUMNS
                             : int8.gateUp || int8.down                          ? MOE_INT8_BLOCK
                                                                                 : GGUF_TILE_COLUMNS),
                        plan.configuration().partedDown

@@ -494,6 +494,15 @@ Nemotron-H (Bolt, Super, Lightning, Cascade-3):
   Bolt `24GB` and +0.7–1.0% on Bolt `UD-Q3_K_XL`.
 - `SPLASH_MOE_RELU2_INT8=0`: under `auto`, the experts' up projection stays on
   BF16 activations. Changes the logits; cache kept apart.
+- `SPLASH_MOE_RELU2_BLOCK_INT8=0`: under `auto`, turns off the 1.9.3 ungated
+  block-INT8 MoE prefill (`moe_expert_int8_<fmt>_up_s0` + `_down_s0`) for
+  ReLU² blocks whose hidden and intermediate sizes are multiples of 256 (Bolt)
+  and whose up/down formats are in `QUANT_MOE_INT8_BLOCK/GROUP_FORMATS`
+  (`IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ3_XXS`, `IQ3_S`). On by default under
+  `auto`; changes the logits and keeps the cache apart when disabled. On Bolt
+  `24GB` (`IQ2_XXS`), measured +3.4–4.4% prefill over `auto` (+8.2–11.8% over
+  `bf16`), 100% top-1 agreement (96/96 multi-chunk 6.4K prefixes) and mean KL
+  `1.92e-3` against `auto` without block-INT8.
 - `SPLASH_DSPARK_MARKOV_Q8=1` (off by default): Lightning's DSpark draft's
   Markov projection as Q8_0. This quantizes only the draft projection: the
   target still verifies its proposals, and with `--verify-rows auto` it can
