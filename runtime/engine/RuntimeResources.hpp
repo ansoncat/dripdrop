@@ -66,9 +66,9 @@ struct RuntimeCacheIdentity {
   // DeepSeek-V4.1's CED prefill (model::deepseek41CedRequested), which
   // computes other pages and states than a full prefill.
   bool deepseek41Ced = false;
-  // The fork's: DeepSeek-V4.1's experts on the matrix tile, and Nemotron-H's experts' up kept bf16 under auto
-  // activations (nameMoeSwitches): each moves the logits.
-  bool moeClampMatrix = false, moeRelu2Bf16Up = false;
+  // The fork's: DeepSeek-V4.1's experts on the matrix tile, Nemotron-H's experts' up kept bf16 under auto
+  // activations, and Nemotron-H's ungated block-INT8 MoE prefill (nameMoeSwitches): each moves the logits.
+  bool moeClampMatrix = false, moeRelu2Bf16Up = false, moeRelu2BlockInt8 = false;
   // The fork's: INT8 attention queries under bf16 activations (ops::attentionQ8q).
   bool attentionQ8q = false;
   // Whether --disable-ane kept the Neural Engine out of a dense model's prompts. It computes nothing of others'.

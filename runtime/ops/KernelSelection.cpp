@@ -441,7 +441,8 @@ uint32_t moeRouterFormat(std::span<const BlockMoeWeights *const> blocks) noexcep
 
 uint32_t moeInt8Routes(std::span<const BlockMoeWeights *const> blocks, ExpertActivation activation) noexcept {
   if (activation == ExpertActivation::ReluSquared) {
-    if (moeSwitches().relu2BlockInt8 &&
+    const MoeSwitches &sw = moeSwitches();
+    if (sw.relu2Matrix && sw.relu2Int8 && sw.relu2BlockInt8 &&
         std::ranges::any_of(blocks, [](const BlockMoeWeights *block) {
           return !block->gate.routed.outputSize && quant_moe_int8_block_format(block->up.routed.formatId) &&
                  quant_moe_int8_block_format(block->down.routed.formatId);
@@ -512,8 +513,9 @@ MoeConfig selectMoe(const KernelCalibration &calibration, Int8Activations int8Ac
   const bool relu2OnMatrix = relu2 && shape.sharedSlices == 0 && relu2Matrix && !shape.anyGridLookupExperts &&
                              ((step == StepKind::Prefill && rows > kMaximumDecodeTileRows) ||
                               (relu2DecodeMatrix && step == StepKind::Decode));
-  const bool relu2Block = relu2 && shape.sharedSlices == 0 && relu2BlockInt8 && shape.wholeInt8Blocks() &&
-                          step == StepKind::Prefill && rows > kMaximumDecodeTileRows && shape.int8Routes &&
+  const bool relu2Block = relu2 && shape.sharedSlices == 0 && relu2Matrix && relu2Int8 && relu2BlockInt8 &&
+                          shape.wholeInt8Blocks() && shape.int8Routes == kInt8UngatedRoutesPerExpert &&
+                          step == StepKind::Prefill && rows > kMaximumDecodeTileRows &&
                           int8PrefillPaths(calibration, int8Activations, step) &&
                           routes >= uint64_t{shape.int8Routes} * shape.experts;
   const bool clampedSquare = shape.activation == ExpertActivation::ClampedSquare;

@@ -484,25 +484,30 @@ Nemotron-H (Bolt, Super, Lightning, Cascade-3):
 
 - `SPLASH_MOE_RELU2_MATRIX=0`: ReLU² experts keep the earlier prefill passes
   instead of the matrix tile. Same logits under BF16 activations; under `auto`
-  it also turns off the int8 up below, and its cache is kept apart.
+  it also turns off both the per-row int8 up and block-INT8 passes below, and
+  its cache is kept apart.
 - `SPLASH_MOE_RELU2_DECODE_MATRIX=1` (off by default): also run non-grid-lookup
-  ReLU² experts on the matrix tile during decode (Lightning, Cascade-3 `Q8_0`).
-  Bitwise identical logits; measured flat (< 1% noise) on Lightning `Q8_0`.
+  ReLU² experts on the matrix tile during decode (verified on Lightning `Q8_0`:
+  0 verbatim diffs on greedy probes, flat within < 1% noise).
 - `SPLASH_NEMOTRON_OVERLAP=1` (off by default): overlap routed MoE routing
   with the shared dense FFN (`sharedUp → relu_squared → sharedDown`) during
-  decode via `CommandGraph::pair`. Bitwise identical logits; measured +0.6% on
-  Bolt `24GB` and +0.7–1.0% on Bolt `UD-Q3_K_XL`.
-- `SPLASH_MOE_RELU2_INT8=0`: under `auto`, the experts' up projection stays on
-  BF16 activations. Changes the logits; cache kept apart.
+  decode via `CommandGraph::pair` (0 verbatim diffs on greedy probes; flat
+  within noise on Bolt `24GB` and `UD-Q3_K_XL`).
+- `SPLASH_MOE_RELU2_INT8=0`: under `auto`, turns off both per-row int8 up and
+  block-INT8 passes so ReLU² experts stay on BF16 activations. Changes the
+  logits; cache kept apart.
 - `SPLASH_MOE_RELU2_BLOCK_INT8=0`: under `auto`, turns off the 1.9.3 ungated
   block-INT8 MoE prefill (`moe_expert_int8_<fmt>_up_s0` + `_down_s0`) for
-  ReLU² blocks whose hidden and intermediate sizes are multiples of 256 (Bolt)
-  and whose up/down formats are in `QUANT_MOE_INT8_BLOCK/GROUP_FORMATS`
-  (`IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ3_XXS`, `IQ3_S`). On by default under
-  `auto`; changes the logits and keeps the cache apart when disabled. On Bolt
-  `24GB` (`IQ2_XXS`), measured +3.4–4.4% prefill over `auto` (+8.2–11.8% over
-  `bf16`), 100% top-1 agreement (96/96 multi-chunk 6.4K prefixes) and mean KL
-  `1.92e-3` against `auto` without block-INT8.
+  ReLU² blocks whose hidden and intermediate sizes are multiples of 256 and at
+  most 4,096 (`wholeInt8Blocks()`, Bolt) and whose up/down formats are both in
+  `QUANT_MOE_INT8_BLOCK/GROUP_FORMATS` (`IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ3_XXS`,
+  `IQ3_S`). On by default under `auto` (and disabled by `MATRIX=0` or `INT8=0`);
+  the active default carries its own persistent cache namespace line so it does
+  not reuse pre-block-INT8 `auto` caches. On mixed-format Bolt models, non-block
+  layers still keep the 24-route threshold for per-row int8 up. Measured on Bolt
+  `24GB` (`IQ2_XXS`): +3.4–4.4% prefill over `auto` (+8.2–11.8% over `bf16`),
+  100% top-1 agreement (96/96 multi-chunk 6.4K prefixes), mean KL `1.92e-3`;
+  Bolt `UD-IQ3_XXS` +15.1–18.9% and `UD-Q3_K_XL` +8.6–12.0% prefill over `bf16`.
 - `SPLASH_DSPARK_MARKOV_Q8=1` (off by default): Lightning's DSpark draft's
   Markov projection as Q8_0. This quantizes only the draft projection: the
   target still verifies its proposals, and with `--verify-rows auto` it can

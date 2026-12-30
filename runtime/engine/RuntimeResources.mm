@@ -394,10 +394,11 @@ RuntimeCacheIdentity makeRuntimeCacheIdentity(std::string_view combinedManifestS
 
 void nameMoeSwitches(RuntimeCacheIdentity &identity, const model::TargetLayout &target,
                      const ops::MoeSwitches &switches) {
+  const bool nemotronAuto = std::holds_alternative<model::NemotronHLayout>(target) &&
+                            identity.activations != ops::Int8Activations::Off;
   identity.moeClampMatrix = std::holds_alternative<model::DeepSeek41Layout>(target) && switches.clampMatrix;
-  identity.moeRelu2Bf16Up = std::holds_alternative<model::NemotronHLayout>(target) &&
-                            identity.activations != ops::Int8Activations::Off &&
-                            !(switches.relu2Matrix && switches.relu2Int8 && switches.relu2BlockInt8);
+  identity.moeRelu2Bf16Up = nemotronAuto && !(switches.relu2Matrix && switches.relu2Int8);
+  identity.moeRelu2BlockInt8 = nemotronAuto && switches.relu2Matrix && switches.relu2Int8 && switches.relu2BlockInt8;
 }
 
 std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
@@ -439,9 +440,10 @@ std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
   if (identity.activations == ops::Int8Activations::Off) canonical << "activations bf16\n";
   // Without CED the line is left out, so the caches written before it stay valid.
   if (identity.deepseek41Ced) canonical << "deepseek41 ced\n";
-  // The fork's: left out at their defaults too.
+  // The fork's: left out at their defaults too (moeRelu2BlockInt8 names the new default to invalidate pre-block-INT8 auto caches).
   if (identity.moeClampMatrix) canonical << "moe clamp matrix\n";
   if (identity.moeRelu2Bf16Up) canonical << "moe relu2 bf16 up\n";
+  if (identity.moeRelu2BlockInt8) canonical << "moe relu2 block int8\n";
   if (identity.attentionQ8q) canonical << "attention q8q\n";
   // Left out while the Neural Engine may take its int8 share of a prompt.
   if (identity.aneOff) canonical << "ane off\n";

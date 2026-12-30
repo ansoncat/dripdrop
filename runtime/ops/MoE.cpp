@@ -5,6 +5,7 @@
 #include "metal/abi/MoE.h"
 #include "metal/abi/TrellisMoe.h"
 #include "ops/BufferExtent.hpp"
+#include "ops/KernelSelection.hpp"
 #include "ops/Trellis.hpp"
 
 #include <algorithm>
@@ -160,10 +161,17 @@ struct Int8Runs {
 Int8Runs int8Runs(const MoePlan &plan, const BlockMoeWeights &weights) {
   if (!plan.configuration().int8Passes) return {};
   const MoeShape shape = plan.shape();
-  if (shape.activation == ExpertActivation::ReluSquared && moeSwitches().relu2BlockInt8 && shape.wholeInt8Blocks() &&
-      quant_moe_int8_block_format(weights.up.routed.formatId) &&
-      quant_moe_int8_block_format(weights.down.routed.formatId))
-    return {true, true};
+  if (shape.activation == ExpertActivation::ReluSquared) {
+    const MoeSwitches &sw = moeSwitches();
+    if (sw.relu2Matrix && sw.relu2Int8 && sw.relu2BlockInt8 && shape.wholeInt8Blocks() &&
+        quant_moe_int8_block_format(weights.up.routed.formatId) &&
+        quant_moe_int8_block_format(weights.down.routed.formatId))
+      return {true, true};
+    // Non-block layers in a mixed-format model keep the calibrated 24-route threshold for legacy int8 up.
+    const uint64_t routes = uint64_t{plan.rows()} * shape.expertsPerToken;
+    if (routes < uint64_t{kInt8GateUpRoutesPerExpert} * shape.experts) return {};
+    return {sw.relu2Matrix && sw.relu2Int8 && moeInt8GateUp(weights, shape.activation), false};
+  }
   return {moeInt8GateUp(weights, shape.activation), moeInt8Down(weights, shape.activation)};
 }
 

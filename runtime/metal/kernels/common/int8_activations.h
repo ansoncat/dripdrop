@@ -27,6 +27,9 @@ inline bool int8_activation_not_finite(bfloat value) { return (as_type<ushort>(v
 inline bool int8_activation_not_finite(bfloat4 value) {
   return any((as_type<ushort4>(value) & ushort(0x7f80)) == ushort(0x7f80));
 }
+inline bool int8_activation_not_finite(float4 value) {
+  return any((as_type<uint4>(value) & uint(0x7f800000u)) == uint(0x7f800000u));
+}
 // Magnitudes by their bits, which order as they do, an infinity and then NaNs last: one maximum gives a block's largest
 // and whether it is finite.
 inline ushort4 int8_activation_magnitudes(bfloat4 values) { return as_type<ushort4>(values) & ushort(0x7fff); }

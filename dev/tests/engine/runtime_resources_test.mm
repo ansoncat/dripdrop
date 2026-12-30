@@ -538,34 +538,40 @@ void testPersistentCacheNamespace() {
     RuntimeCacheIdentity clamp = automatic, up = automatic;
     clamp.moeClampMatrix = true;
     up.moeRelu2Bf16Up = true;
+    RuntimeCacheIdentity blk = automatic;
+    blk.moeRelu2BlockInt8 = true;
     require(persistentCacheNamespace(clamp, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout) &&
                 persistentCacheNamespace(up, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout) &&
-                persistentCacheNamespace(up, model.stateLayout) != persistentCacheNamespace(clamp, model.stateLayout),
-            "a MoE switch that moves the logits shared the default's cache namespace");
+                persistentCacheNamespace(blk, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout) &&
+                persistentCacheNamespace(up, model.stateLayout) != persistentCacheNamespace(clamp, model.stateLayout) &&
+                persistentCacheNamespace(blk, model.stateLayout) != persistentCacheNamespace(up, model.stateLayout),
+            "a MoE switch that moves the logits shared a cache namespace");
     RuntimeCacheIdentity q8q = bf16;
     q8q.attentionQ8q = true;
     require(persistentCacheNamespace(q8q, model.stateLayout) != persistentCacheNamespace(bf16, model.stateLayout) &&
                 persistentCacheNamespace(q8q, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout),
             "INT8 attention queries under bf16 activations shared a cache namespace");
-    // Which switches name which targets: Nemotron-H's int8 up is off under BF16 activations or either ReLU² switch off.
+    // Which switches name which targets: Nemotron-H's int8 passes are off under BF16 activations or MATRIX=0 / INT8=0.
     const auto named = [&](const model::TargetLayout &target, ops::Int8Activations activations, ops::MoeSwitches switches) {
       RuntimeCacheIdentity identity = automatic;
       identity.activations = activations;
       nameMoeSwitches(identity, target, switches);
-      return std::pair{identity.moeClampMatrix, identity.moeRelu2Bf16Up};
+      return std::tuple{identity.moeClampMatrix, identity.moeRelu2Bf16Up, identity.moeRelu2BlockInt8};
     };
     const model::TargetLayout nemotron = model::NemotronHLayout{}, deepseek = model::DeepSeek41Layout{},
                               qwen = model::Qwen3_8Layout{};
     const auto on = automatic.activations, off = ops::Int8Activations::Off;
-    using P = std::pair<bool, bool>;
-    require(named(nemotron, on, {}) == P{false, false} &&
-                named(nemotron, on, {.relu2Int8 = false}) == P{false, true} &&
-                named(nemotron, on, {.relu2Matrix = false}) == P{false, true} &&
-                named(nemotron, off, {.relu2Int8 = false}) == P{false, false} &&
-                named(nemotron, on, {.clampMatrix = true}) == P{false, false} &&
-                named(deepseek, on, {.clampMatrix = true}) == P{true, false} &&
-                named(deepseek, on, {.relu2Int8 = false}) == P{false, false} &&
-                named(qwen, on, {.relu2Matrix = false, .relu2Int8 = false, .clampMatrix = true}) == P{false, false},
+    using T = std::tuple<bool, bool, bool>;
+    require(named(nemotron, on, {}) == T{false, false, true} &&
+                named(nemotron, on, {.relu2BlockInt8 = false}) == T{false, false, false} &&
+                named(nemotron, on, {.relu2Int8 = false}) == T{false, true, false} &&
+                named(nemotron, on, {.relu2Matrix = false}) == T{false, true, false} &&
+                named(nemotron, off, {}) == T{false, false, false} &&
+                named(nemotron, off, {.relu2Int8 = false}) == T{false, false, false} &&
+                named(nemotron, on, {.clampMatrix = true}) == T{false, false, true} &&
+                named(deepseek, on, {.clampMatrix = true}) == T{true, false, false} &&
+                named(deepseek, on, {.relu2Int8 = false}) == T{false, false, false} &&
+                named(qwen, on, {.relu2Matrix = false, .relu2Int8 = false, .clampMatrix = true}) == T{false, false, false},
             "the MoE switches named the wrong targets' cache namespaces");
     // As does a dense model whose prompts the GPU read alone, under either activations.
     for (const RuntimeCacheIdentity &split : {automatic, bf16}) {

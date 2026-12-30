@@ -97,6 +97,17 @@ void otherRules() {
     require(ops::moeInt8Routes(pointers(blocks)) == routes, "the int8 passes take other experts than their formats'");
   require(ops::moeInt8Routes(pointers({relu2}), ops::ExpertActivation::ReluSquared) == gateUp,
           "Nemotron-H's ungated ReLU^2 int8 up did not route");
+  ops::BlockMoeWeights relu2Block = block(GGUF_FMT_IQ2XXS, GGUF_FMT_IQ2XXS);
+  relu2Block.gate = {};
+  ops::BlockMoeWeights relu2HalfInt8 = block(GGUF_FMT_IQ3XXS, GGUF_FMT_IQ2S);
+  relu2HalfInt8.gate = {};
+  ops::BlockMoeWeights relu2HalfOnlyBlock = block(GGUF_FMT_IQ3S, GGUF_FMT_IQ2S);
+  relu2HalfOnlyBlock.gate = {};
+  require(ops::moeInt8Routes(pointers({relu2Block}), ops::ExpertActivation::ReluSquared) ==
+                  ops::kInt8UngatedRoutesPerExpert &&
+              ops::moeInt8Routes(pointers({relu2HalfInt8}), ops::ExpertActivation::ReluSquared) == gateUp &&
+              ops::moeInt8Routes(pointers({relu2HalfOnlyBlock}), ops::ExpertActivation::ReluSquared) == 0,
+          "Nemotron-H's ungated ReLU^2 block-INT8 routing threshold mismatched");
   // Ungated blocks, whose passes take int8 rows each by its own format.
   const auto ungated = [](uint32_t up, uint32_t down) {
     ops::BlockMoeWeights weights = block(up, down);

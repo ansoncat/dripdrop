@@ -57,7 +57,12 @@ inline void moe_store_block(FourAt four_at, constant MoeInt8UpParams &p, device 
   for (ushort i = 0; i < kMoeBlockWords; ++i) v[i] = four_at(ushort(lane + 32 * i));
   const uint width = p.up.up.output_size, first = block * MOE_INT8_BLOCK;
   if (p.coded) {
-    const MoeInt8Block own = moe_int8_code_block<MoeUnsignedRows>(v, output + ulong(row) * width + first, lane);
+    uint faults = 0;
+#pragma unroll
+    for (ushort i = 0; i < kMoeBlockWords; ++i) faults |= int8_activation_not_finite(v[i]);
+    faults = simd_or(faults);
+    MoeInt8Block own = moe_int8_code_block<MoeUnsignedRows>(v, output + ulong(row) * width + first, lane);
+    own.scale = as_type<float>(int8_activation_bits(own.scale, !faults));
     if (lane == 0)
       reinterpret_cast<device MoeInt8Block *>(output + ulong(p.routes) * width)
           [ulong(row) * (width / MOE_INT8_BLOCK) + block] = own;
