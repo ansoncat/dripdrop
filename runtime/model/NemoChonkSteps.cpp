@@ -34,7 +34,7 @@ std::vector<NemoChonkSteps::Tensor> NemoChonkSteps::place(const QwenTargetGeomet
       {&S::positions, bytesFor<uint32_t>(g.indexerTokens())},
       {&S::indexInput, bytesFor<uint16_t>(hidden), 0, false, !decode},
       {&S::queries, bytesFor<float>(g.indexerHeads * g.indexerHeadDimension), 0, false, !decode},
-      {&S::projected, 0, bytesFor<float>(ops::TokenIndexer::projectedRows(rows) * TOKEN_INDEXER_PROJECTED), false,
+      {&S::projected, 0, bytesFor<float>(ops::TokenIndexer::projectedRows(rows) * TOKEN_INDEXER_PROJECTED_OF(g.indexerHeads)), false,
        !decode},
       {&S::scores, sizeof(TokenIndexScores), 0, false, !decode},
   };

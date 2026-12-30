@@ -9,14 +9,19 @@
 #include "metal/abi/ExecutionGeometry.h"
 
 #define TOKEN_INDEXER_DIMENSION 128u
+// Nano's heads; Flash's are twice as many. Every count is of whole groups of four, up to the most.
 #define TOKEN_INDEXER_HEADS 4u
+#define TOKEN_INDEXER_MOST_HEADS 8u
+// Function constant index of the indexer's kernels: the heads.
+#define TOKEN_INDEXER_CONSTANT_HEADS 0
 #define TOKEN_INDEXER_EPSILON 1e-6f
 #define TOKEN_INDEXER_SLOT_BITS 21u
 // A page's keys are int8 [token][dimension], then a fp32 scale a token.
 #define TOKEN_INDEXER_PAGE_BYTES (SPLASH_TARGET_KV_BLOCK_TOKENS * (TOKEN_INDEXER_DIMENSION + 4u))
-// A row's projection: its raw key, fp32 [dimension], whose place its int8 query heads take, then a weight a head.
-#define TOKEN_INDEXER_PROJECTED (TOKEN_INDEXER_DIMENSION + TOKEN_INDEXER_HEADS)
-static_assert(TOKEN_INDEXER_HEADS == 4u, "the codes of a row's query heads take a fp32 key's bytes");
+// A row's projection: its raw key, fp32 [dimension], whose place its int8 query heads take, heads / 4 keys wide,
+// then a weight a head.
+#define TOKEN_INDEXER_CODE_FLOATS(heads) ((heads) / 4u * TOKEN_INDEXER_DIMENSION)
+#define TOKEN_INDEXER_PROJECTED_OF(heads) (TOKEN_INDEXER_CODE_FLOATS(heads) + (heads))
 // A simdgroup scores this many rows at a time, a threadgroup that many of a sequence.
 #define TOKEN_INDEXER_SCORE_ROWS 16u
 #define TOKEN_INDEXER_GROUP_ROWS 64u

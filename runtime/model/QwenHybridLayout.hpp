@@ -192,6 +192,8 @@ struct QwenTargetDimensions {
   uint32_t sharedExpertSlices = 1;
   bool sharedExpertGate = true;
   bool expertSelectionBias = false;
+  // The selection bias adds to the router's logit, not its sigmoid.
+  bool expertBiasOnLogits = false;
   float expertRoutedScale = 1.0F;
   uint32_t expertGateSoftcap = 0;
   uint32_t expertUpSoftcap = 0;
@@ -307,6 +309,7 @@ struct QwenTargetDimensions {
             .sharedGate = sharedExpertGate,
             .selectionBias = deepseek.present() || expertSelectionBias,
             .routedScale = deepseek.present() ? deepseek.routeScale : expertRoutedScale,
+            .biasOnLogits = expertBiasOnLogits,
             .gateSoftcap = expertGateSoftcap,
             .upSoftcap = expertUpSoftcap,
             .routerInputSize = expertInputSize ? hiddenSize : 0,

@@ -47,7 +47,8 @@ void requireMetadata(const GgufFile &file, const NemoChonkLayout &layout) {
   check.expect("ssm.time_step_rank", sizes.deltaHeads);
   check.expect("ssm.state_size", DELTA_PRODUCT_KEY);
   check.expect("ssm.inner_size", layout.deltaProduct.outputWidth());
-  if (metadata.floatValue(arch + ".ssm.decay_min")) check.mismatch("ssm.decay_min (expected none)");
+  if (sizes.decayLowerBound < 0.0F) check.expectFloat("ssm.decay_min", sizes.decayLowerBound);
+  else if (metadata.floatValue(arch + ".ssm.decay_min")) check.mismatch("ssm.decay_min (expected none)");
   check.expect("hyper_connection.count", NemoChonkLayout::kStreams);
   check.expect("expert_count", layout.experts);
   check.expect("expert_used_count", layout.expertsPerToken);
@@ -58,8 +59,9 @@ void requireMetadata(const GgufFile &file, const NemoChonkLayout &layout) {
   check.expect("expert_gating_func", kSigmoidGating);
   check.expect("expert_weights_norm", 1);
   check.expectFloat("expert_weights_scale", layout.expertRoutedScale);
-  if (const auto space = metadata.stringValue(arch + ".router_bias_space"); space != "score")
-    check.mismatch("router_bias_space " + space.value_or("missing") + " (expected score)");
+  const std::string space = sizes.routerBiasOnLogits ? "logit" : "score";
+  if (const auto stated = metadata.stringValue(arch + ".router_bias_space"); stated != space)
+    check.mismatch("router_bias_space " + stated.value_or("missing") + " (expected " + space + ")");
   check.finish();
 }
 

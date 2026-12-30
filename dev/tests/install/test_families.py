@@ -117,6 +117,13 @@ UNUSABLE = {
         "--strict-thinking",
         "--loop-adapter",
     },
+    "NemoChonk-Flash-422B-A24B": {
+        "--sparse-kv-memory",
+        "--disable-ane",
+        "--recalibrate-ane",
+        "--strict-thinking",
+        "--loop-adapter",
+    },
     # The same, in a message to itself.
     "Muse-Glimmer-1.5-30B": {
         "--expert-memory",
@@ -142,6 +149,7 @@ CONTEXT = {
     "Qwen4-35B-A3B": (1048576, 1048576),
     "Muse-Glimmer-1.5-30B": (1048576, 1048576),
     "NemoChonk-Nano-95B-A7B": (1048576, 1048576),
+    "NemoChonk-Flash-422B-A24B": (1048576, 1048576),
 }
 
 

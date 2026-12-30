@@ -55,7 +55,8 @@ model::DFlashDraftLayout draftOf(std::string_view family) {
     return test::nemotronSuperDraft();
   if (family == model::kNemotronCascade3Layout.family)
     return test::nemotronCascade3Draft();
-  if (family == model::DeepSeek41Layout{}.family || family == model::kNemotronLightningLayout.family)
+  if (family == model::DeepSeek41Layout{}.family || family == model::kNemotronLightningLayout.family ||
+      family == model::kNemoChonkFlashLayout.family)
     return {};
   if (family == model::MuseGlimmerLayout{}.family)
     return test::museGlimmerDraft();

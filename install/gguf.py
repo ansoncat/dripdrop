@@ -889,7 +889,14 @@ def nemochonk_text_config(metadata, arch):
         for layer in range(layers)
     )
     heads = metadata.positive(key("ssm.group_count"))
-    return {
+    # Flash's decay has a lower bound, Nano's none.
+    bound = metadata.values.get(key("ssm.decay_min"))
+    limits = (
+        {}
+        if bound is None
+        else {"linear_decay_lower_bound": real(metadata, key("ssm.decay_min"))}
+    )
+    return limits | {
         "num_key_value_heads": layer_size(metadata, arch, attention, marked["*"]),
         "v_head_dim": metadata.positive(key("attention.value_length")),
         "intermediate_size": layer_size(metadata, arch, dense, marked["-"]),

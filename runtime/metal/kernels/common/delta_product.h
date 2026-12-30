@@ -9,6 +9,7 @@
 
 constant uint kHeads [[function_constant(DELTA_PRODUCT_CONSTANT_HEADS)]];
 constant uint kPackedWidth [[function_constant(DELTA_PRODUCT_CONSTANT_PACKED_WIDTH)]];
+constant uint kDecayLowerBound [[function_constant(DELTA_PRODUCT_CONSTANT_DECAY_LOWER_BOUND)]];
 constant uint kChannels = delta_product_channels(kHeads);
 constant constexpr uint kUpdates = DELTA_PRODUCT_UPDATES, kKey = DELTA_PRODUCT_KEY, kValue = DELTA_PRODUCT_VALUE;
 
@@ -62,7 +63,14 @@ inline float delta_beta(device const bfloat *packed_row, uint head, uint update)
 }
 inline float delta_decay(device const bfloat *packed_row, device const float *time_bias, device const float *rates,
                          uint head) {
-  return gdn_decay(float(packed_row[kChannels + kHeads * (kValue + kUpdates) + head]) + time_bias[head], rates[head]);
+  const float x = float(packed_row[kChannels + kHeads * (kValue + kUpdates) + head]) + time_bias[head];
+  if (!kDecayLowerBound) return gdn_decay(x, rates[head]);
+  // gdn_decay's exponent, clamped to the bound first (llama.cpp's ssm.decay_min).
+  {
+#pragma clang fp reassociate(off)
+    const float e = precise::exp(-abs(x)), u = 1.0f + e, log1p = u == 1.0f ? e : precise::log(u) * (e / (u - 1.0f));
+    return precise::exp(max(rates[head] * (max(x, 0.0f) + log1p), as_type<float>(kDecayLowerBound)));
+  }
 }
 
 // y silu(z), then its RMS norm over a head's 64 values, four a lane, sixteen lanes a head.

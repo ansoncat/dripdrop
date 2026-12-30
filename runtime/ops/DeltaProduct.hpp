@@ -22,6 +22,8 @@ struct DeltaProductShape final {
   // Function constants of the kernels; a packed row is whole 64-column tiles.
   uint32_t heads = 0;
   uint32_t packedWidth = 0;
+  // The lower bound of a decay's log, A softplus(alpha + dt_bias); 0 for none.
+  float decayLowerBound = 0.0F;
   // Convolved: q [heads][128], then k [heads][updates][128], then v [heads][updates][64].
   [[nodiscard]] constexpr uint32_t channels() const noexcept {
     return delta_product_channels(heads);
@@ -32,7 +34,7 @@ struct DeltaProductShape final {
     return channels() + outputWidth() + heads * (DELTA_PRODUCT_UPDATES + 1);
   }
   [[nodiscard]] constexpr bool valid() const noexcept {
-    return heads && packedWidth >= packedValues() && packedWidth % 64 == 0;
+    return heads && packedWidth >= packedValues() && packedWidth % 64 == 0 && !(decayLowerBound > 0.0F);
   }
   bool operator==(const DeltaProductShape &) const = default;
 };

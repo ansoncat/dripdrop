@@ -48,6 +48,10 @@ struct NemoChonkSizes final {
   uint32_t latentSize = 0;
   uint32_t expertIntermediateSize = 0;
   float routedScale = 0.0F;
+  // Flash's: its selection bias adds to the router's logit (router_bias_space logit), and a decay's log is at least
+  // decayLowerBound (ssm.decay_min); 0 for none.
+  bool routerBiasOnLogits = false;
+  float decayLowerBound = 0.0F;
   // Whether the sizes agree with each other and with what the kernels take.
   [[nodiscard]] constexpr bool valid() const noexcept;
   bool operator==(const NemoChonkSizes &) const = default;
@@ -70,6 +74,27 @@ inline constexpr NemoChonkSizes kNemoChonkNano{.family = "NemoChonk-Nano-95B-A7B
                                                .latentSize = 768,
                                                .expertIntermediateSize = 4096,
                                                .routedScale = 3.16F};
+// Mistral 5 Flash: Nano's blocks, wider, and two of its routing and decay rules.
+inline constexpr NemoChonkSizes kNemoChonkFlash{.family = "NemoChonk-Flash-422B-A24B",
+                                                .blocks = 52,
+                                                .attention = 0x1'1111'0888'8888,
+                                                .mixture = 0x3'7777'7BBB'BBB8,
+                                                .dense = 0xC'0000'0000'0003,
+                                                .contextTokens = 1'048'576,
+                                                .hiddenSize = 5632,
+                                                .vocabularySize = 262'144,
+                                                .intermediateSize = 22'528,
+                                                .deltaHeads = 40,
+                                                .queryHeads = 32,
+                                                .indexerHeads = 8,
+                                                .selectedTokens = 2048,
+                                                .experts = 512,
+                                                .expertsPerToken = 10,
+                                                .latentSize = 1536,
+                                                .expertIntermediateSize = 7168,
+                                                .routedScale = 3.16F,
+                                                .routerBiasOnLogits = true,
+                                                .decayLowerBound = -20.0F};
 
 struct NemoChonkLayout final : QwenHybridLayout {
   static constexpr std::string_view modelType = "mistral_large5";
@@ -87,7 +112,7 @@ struct NemoChonkLayout final : QwenHybridLayout {
                           .hiddenSize = sizes.hiddenSize,
                           .vocabularySize = sizes.vocabularySize,
                           .packedFullWidth = ops::TokenAttentionShape{sizes.queryHeads}.packedWidth(),
-                          .deltaProduct = {sizes.deltaHeads, packedDeltaWidth(sizes.deltaHeads)},
+                          .deltaProduct = {sizes.deltaHeads, packedDeltaWidth(sizes.deltaHeads), sizes.decayLowerBound},
                           .attentionWidth = sizes.queryHeads * TOKEN_ATTENTION_HEAD_DIMENSION,
                           .attentionQueryHeads = sizes.queryHeads,
                           .attentionKvHeads = 1,
@@ -112,6 +137,7 @@ struct NemoChonkLayout final : QwenHybridLayout {
                           .sharedExpertSlices = 0,
                           .sharedExpertGate = false,
                           .expertSelectionBias = true,
+                          .expertBiasOnLogits = sizes.routerBiasOnLogits,
                           .expertRoutedScale = sizes.routedScale,
                           .mixtureLayerMask = sizes.mixture,
                           .residualStreams = kStreams,
@@ -181,6 +207,12 @@ static_assert([] {
          nano.moeBlock(39) == 28 && nano.deltaProduct.packedWidth == 18'560 &&
          nano.gdnStateLayout().tapeLayerBytes == 989'184 && nano.draftLayers() == 72 && reads(5, 3) && reads(21, 12) &&
          reads(39, 22) && reads(57, 32) && reads(72, 40) && !nano.draftLayer(6);
+}());
+inline constexpr NemoChonkLayout kNemoChonkFlashLayout{kNemoChonkFlash};
+static_assert([] {
+  constexpr const NemoChonkLayout &flash = kNemoChonkFlashLayout;
+  return kNemoChonkFlash.valid() && flash.attentionLayerCount() == 12 && flash.gdnLayerCount() == 40 && flash.moeBlock(51) == 36 &&
+         flash.draftLayers() == 92 && flash.moeBlockShape().biasOnLogits && flash.deltaProduct.decayLowerBound < 0;
 }());
 
 struct NemoChonkDeltaWeights final {

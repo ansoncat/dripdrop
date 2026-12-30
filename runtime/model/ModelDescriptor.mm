@@ -251,6 +251,7 @@ std::string_view sourceName(TargetSource source) {
 constexpr std::pair<std::string_view, std::string_view> kListedModels[]{
     {"Qwen3.5-122B-A10B", "Ornith-1.5-122B"},
     {"NemoChonk-Nano-95B-A7B", "Mistral 5 Nano"},
+    {"NemoChonk-Flash-422B-A24B", "Mistral 5 Flash"},
 };
 
 template <class Layout> bool readsModelType(const Layout &layout, std::string_view type) {
@@ -665,13 +666,19 @@ void validateTextConfig(NSDictionary *text, const NemoChonkLayout &target, Targe
                        {"routed_scaling_factor", target.expertRoutedScale},
                        {"activation_tanh_clamp_scale", 16.0F},
                        {"wide_residual_max_forget", 0.1F}});
-  // Which the selection adds the bias to: a score, not a logit.
-  requireText(@"router_bias_space", "score");
+  // Which the selection adds the bias to: Nano's a score, Flash's a logit.
+  requireText(@"router_bias_space", target.sizes.routerBiasOnLogits ? "logit" : "score");
   requireText(@"scoring_func", "sigmoid");
   requireBooleans(text, "text config", {{"norm_topk_prob", true}});
   requireStatedBooleans(text, "text config", {{"tie_word_embeddings", false}});
-  if (stated(text, @"linear_decay_lower_bound"))
-    throw std::invalid_argument("text config linear_decay_lower_bound is unsupported: the decay has no limit");
+  if (target.sizes.decayLowerBound < 0.0F)
+    requireStatedFloats(text, name, "text config", {{"linear_decay_lower_bound", target.sizes.decayLowerBound}});
+  if (stated(text, @"linear_decay_lower_bound") ? target.sizes.decayLowerBound == 0.0F
+                                                : target.sizes.decayLowerBound < 0.0F)
+    throw std::invalid_argument(target.sizes.decayLowerBound < 0.0F
+                                    ? "text config linear_decay_lower_bound is missing: " + std::string(target.family) +
+                                          "'s decay has a limit"
+                                    : "text config linear_decay_lower_bound is unsupported: the decay has no limit");
   // Each attending block has an indexer of its own.
   if (text[@"index_topk_pattern"])
     for (id indexer in requireArray(text, @"index_topk_pattern", "text config index_topk_pattern"))

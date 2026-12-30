@@ -21,7 +21,7 @@ uint32_t mostRows(std::span<const kv::ChunkedPrefillParams> sequences) {
 // Checks what every kernel of a step reads of its sequences.
 TokenIndexerParams indexerParams(const TokenIndex &index, std::span<const kv::ChunkedPrefillParams> sequences,
                                  const AttentionRows &layout, TokenIndexerShape shape) {
-  if (!shape.hidden || shape.heads != TOKEN_INDEXER_HEADS || !shape.selected)
+  if (!shape.hidden || !shape.heads || shape.heads % 4 || shape.heads > TOKEN_INDEXER_MOST_HEADS || !shape.selected)
     throw std::invalid_argument("no token indexer kernel for the shape");
   requireRows(layout, commandRows(sequences, {.kvHeads = 1}), sequences.size());
   requirePageTables(index.tables, sequences);
@@ -37,9 +37,14 @@ TokenIndexerParams indexerParams(const TokenIndex &index, std::span<const kv::Ch
   return params;
 }
 
-void requireProjected(const TokenIndexerRows &rows, const AttentionRows &layout) {
-  const uint64_t values = TokenIndexer::projectedRows(layout.rows) * TOKEN_INDEXER_PROJECTED;
+void requireProjected(const TokenIndexerRows &rows, const AttentionRows &layout, TokenIndexerShape shape) {
+  const uint64_t values = TokenIndexer::projectedRows(layout.rows) * TOKEN_INDEXER_PROJECTED_OF(shape.heads);
   requireBytes(rows.projected, values * sizeof(float), "indexer projection");
+}
+
+// Specializes the last dispatch: its kernel reads the heads.
+void specialize(metal::CommandGraph &graph, TokenIndexerShape shape) {
+  graph.specialize({{TOKEN_INDEXER_CONSTANT_HEADS, shape.heads}});
 }
 
 } // namespace
@@ -59,19 +64,20 @@ void TokenIndexer::addProject(metal::CommandGraph &graph, const metal::MetalBuff
       weights.headWeights.formatId != QuantizedSegment::kFloat32)
     throw std::invalid_argument("token indexer weights are of another shape");
   requireBytes(weights.headWeights.plane0, uint64_t{shape.heads} * shape.hidden * sizeof(float), "indexer head weight");
-  requireProjected(rows, layout);
+  requireProjected(rows, layout, shape);
   if (params.selects) {
     Normalization::addLayer(graph, input, weights.queryNorm, rows.normalized, shape.hidden, layout.rows,
                             TOKEN_INDEXER_EPSILON, FloatOutput::BFloat16, FloatOutput::BFloat16);
     addGgufFloat(graph, rows.normalized, weights.query, rows.queries, layout.rows, queryWidth, 0,
                  FloatOutput::Float32, plan);
   }
-  addGgufFloat(graph, input, weights.key, rows.projected, layout.rows, TOKEN_INDEXER_PROJECTED, 0,
+  addGgufFloat(graph, input, weights.key, rows.projected, layout.rows, TOKEN_INDEXER_PROJECTED_OF(shape.heads), 0,
                FloatOutput::Float32, plan);
   graph.add("token_index_project",
             {input, weights.headWeights.plane0, weights.keyNorm.weight, weights.keyNorm.bias,
              params.selects ? rows.queries : input, rows.projected, layout.layout},
             params, {mostRows(sequences), sequences.size(), 1}, {kDimension, 1, 1});
+  specialize(graph, shape);
   graph.addresses(index.tables, true);
 }
 
@@ -80,7 +86,7 @@ void TokenIndexer::addSelect(metal::CommandGraph &graph, const TokenIndexerRows 
                              const AttentionRows &layout, TokenIndexerShape shape) {
   if (!selects(sequences, shape)) return;
   TokenIndexerParams params = indexerParams(index, sequences, layout, shape);
-  requireProjected(rows, layout);
+  requireProjected(rows, layout, shape);
   requireBytes(rows.scores, uint64_t{layout.rows} * sizeof(TokenIndexScores), "indexer score");
   requireBytes(positions, uint64_t{layout.rows} * shape.selected * sizeof(uint32_t), "indexer positions");
   const uint32_t end = endOf(*std::ranges::max_element(sequences, {}, endOf)), pages = kv::pagesOf(end);
@@ -99,6 +105,7 @@ void TokenIndexer::addSelect(metal::CommandGraph &graph, const TokenIndexerRows 
     graph.add(kernel, std::move(buffers), params,
               {std::min(steps, std::max(256 / (rowGroups * count), steps / 8 + 1)), rowGroups, count},
               {TOKEN_INDEXER_SCORE_THREADS, 1, 1});
+    specialize(graph, shape);
     graph.addresses(index.tables);
   };
   if (params.bounded) {
@@ -111,6 +118,7 @@ void TokenIndexer::addSelect(metal::CommandGraph &graph, const TokenIndexerRows 
   }
   graph.add("token_index_select", {rows.projected, layout.layout, tree, rows.scores, positions}, params, rowGrid,
             selectThreads);
+  specialize(graph, shape);
   graph.addresses(index.tables);
 }
 

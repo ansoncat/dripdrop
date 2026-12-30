@@ -25,12 +25,19 @@ std::string kernel(const char *name, kv::Layout layout) {
 }
 std::string commitKernel(kv::Layout layout) { return kernel("commit", layout); }
 
+uint32_t headGroups(TokenAttentionShape shape) { return shape.queryHeads / TOKEN_ATTENTION_QUERY_HEADS; }
+// Specializes the last dispatch: its kernel reads the head groups.
+void specialize(metal::CommandGraph &graph, TokenAttentionShape shape) {
+  graph.specialize({{TOKEN_ATTENTION_CONSTANT_HEAD_GROUPS, headGroups(shape)}});
+}
+
 } // namespace
 
 bool TokenAttention::compiles(TokenAttentionShape shape, kv::Layout layout) noexcept {
   return layout.valid() && (kv::formatBit(layout.format) & kv::kElementFormats) && layout.kvHeads == 1 &&
          layout.headDimension == kDimension && layout.reads == kv::Reads::SelectedTokens &&
-         shape.queryHeads == TOKEN_ATTENTION_QUERY_HEADS && shape.selected &&
+         shape.queryHeads && shape.queryHeads % TOKEN_ATTENTION_QUERY_HEADS == 0 &&
+         headGroups(shape) <= TOKEN_ATTENTION_MOST_HEAD_GROUPS && shape.selected &&
          partsOf(shape.selected) <= TOKEN_ATTENTION_PARTS;
 }
 
@@ -48,6 +55,7 @@ void TokenAttention::addStore(metal::CommandGraph &graph, const metal::MetalBuff
   requireBytes(packed, uint64_t{rows.rows} * shape.packedWidth() * sizeof(uint16_t), "attention packed");
   graph.add(kernel("store", layout), {packed, rows.layout}, everyRow(sequences, command, rows, layer),
             {command.mostRows, sequences.size(), 1}, kThreads);
+  specialize(graph, shape);
   graph.addresses(pageTables, true);
 }
 
@@ -80,8 +88,9 @@ PreparedInput TokenAttention::add(metal::CommandGraph &graph, const TokenAttenti
   const metal::MetalBuffer &positions = most > shape.selected ? buffers.positions : rows.layout;
   if (!decode) {
     graph.add(kernel("rows", layout) + (lanes == MatmulLanes::Pairs ? "_pairs" : ""),
-              {buffers.packed, positions, rows.layout, buffers.hidden}, params, {command.mostRows, sequences.size(), 1},
-              kThreads);
+              {buffers.packed, positions, rows.layout, buffers.hidden}, params,
+              {command.mostRows, sequences.size(), headGroups(shape)}, kThreads);
+    specialize(graph, shape);
     graph.addresses(pageTables);
     return {};
   }
@@ -91,12 +100,14 @@ PreparedInput TokenAttention::add(metal::CommandGraph &graph, const TokenAttenti
   if (table) requireTableScratch(buffers.scratch, buffers.input, shape.outputWidth(), rows.rows);
   graph.add(kernel("split", layout),
             {buffers.packed, positions, rows.layout, rows.tree, buffers.partials, buffers.statistics}, params,
-            {partsOf(std::min(most, shape.selected)), command.mostRows, sequences.size()}, kThreads);
+            {partsOf(std::min(most, shape.selected)) * headGroups(shape), command.mostRows, sequences.size()}, kThreads);
+  specialize(graph, shape);
   graph.addresses(pageTables);
   graph.add("token_attention_reduce",
             {buffers.partials, buffers.statistics, rows.layout, rows.tree, buffers.hidden,
              table ? buffers.scratch.input : buffers.hidden, table ? buffers.scratch.sums : buffers.hidden},
             params, {command.mostRows, sequences.size(), 1}, kThreads);
+  specialize(graph, shape);
   return table ? PreparedInput{buffers.hidden, buffers.input} : PreparedInput{};
 }
 

@@ -245,6 +245,17 @@ FAMILIES = (
         projector_type=gguf.PIXTRAL_PROJECTOR,
         text_fallback=True,
     ),
+    # Mistral 5 Flash. No draft is installed for it yet: an installation names one
+    # with --draft-model, or serves the target alone.
+    ModelFamily(
+        "NemoChonk-Flash-422B-A24B",
+        None,
+        NEMOCHONK,
+        NEMOCHONK_SAMPLING,
+        image_format=PIXTRAL_IMAGES,
+        projector_type=gguf.PIXTRAL_PROJECTOR,
+        text_fallback=True,
+    ),
     # Its LiLiCorr draft is released as a GGUF only. Its
     # RADIO tower loads from a GGUF projector only. Its Mamba-2 state is
     # fp32 only (runtime/model/NemotronHTarget.cpp).

@@ -28,12 +28,17 @@ using test::floatToBf16;
 using test::require;
 using test::ulpBf16;
 
-constexpr uint32_t kHeads = TOKEN_ATTENTION_QUERY_HEADS, kDimension = TOKEN_ATTENTION_HEAD_DIMENSION;
-constexpr uint32_t kIndexHeads = TOKEN_INDEXER_HEADS, kIndexDimension = TOKEN_INDEXER_DIMENSION;
-constexpr uint32_t kProjected = TOKEN_INDEXER_PROJECTED, kPageTokens = kv::kPageTokens;
-constexpr uint32_t kLayers = 2, kLayer = 1, kHidden = 64;
-constexpr ops::TokenAttentionShape kAttention{kHeads, 2048};
-constexpr ops::TokenIndexerShape kIndexer{kHidden, kIndexHeads, 2048};
+constexpr uint32_t kDimension = TOKEN_ATTENTION_HEAD_DIMENSION, kIndexDimension = TOKEN_INDEXER_DIMENSION;
+constexpr uint32_t kPageTokens = kv::kPageTokens, kLayers = 2, kLayer = 1, kHidden = 64;
+// The heads of the model checked: Nano's, then Flash's (useHeads).
+uint32_t kHeads = 0, kIndexHeads = 0, kProjected = 0, kCodes = 0;
+ops::TokenAttentionShape kAttention{};
+ops::TokenIndexerShape kIndexer{};
+void useHeads(uint32_t heads, uint32_t indexHeads) {
+  kHeads = heads, kIndexHeads = indexHeads;
+  kProjected = TOKEN_INDEXER_PROJECTED_OF(indexHeads), kCodes = TOKEN_INDEXER_CODE_FLOATS(indexHeads);
+  kAttention = {heads, 2048}, kIndexer = {kHidden, indexHeads, 2048};
+}
 
 float unit(uint64_t seed) {
   seed += 0x9e3779b97f4a7c15ULL;
@@ -42,8 +47,9 @@ float unit(uint64_t seed) {
   seed ^= seed >> 31;
   return float(seed >> 40) / float(1U << 23) - 1.0f;
 }
+// A row's columns are fewer than 2^14: Flash's packed rows are 8704 wide.
 float value(uint32_t kind, uint32_t lane, uint32_t token, uint32_t column) {
-  return unit(((uint64_t{kind} * 8 + lane) * (1 << 21) + token) * 8192 + column);
+  return unit(((uint64_t{kind} * 8 + lane) * (1 << 21) + token) * 16384 + column);
 }
 // Any codes, or small ones for scores that are exact and tie, where Misleads with those of the sampled tokens far from
 // the others'.
@@ -178,7 +184,7 @@ struct Step final {
     return {contents<uint32_t>(positions) + uint64_t{row} * kIndexer.selected, kIndexer.selected};
   }
   [[nodiscard]] float *weights(uint32_t row) const {
-    return contents<float>(index.projected) + row * kProjected + kIndexDimension;
+    return contents<float>(index.projected) + row * kProjected + kCodes;
   }
   [[nodiscard]] int8_t *query(uint32_t row, uint32_t head) const {
     return reinterpret_cast<int8_t *>(contents<float>(index.projected) + row * kProjected) + head * kIndexDimension;
@@ -406,7 +412,7 @@ void checkAlone(metal::MetalBackend &backend, kv::Format format, std::vector<uin
       };
       if (lanes.histories[lane] >= kIndexer.selected)
         require(std::ranges::equal(tree.list(from), step.list(to), {}, moved), what + ": other tokens");
-      constexpr uint32_t width = kAttention.outputWidth();
+      const uint32_t width = kAttention.outputWidth();
       const std::span expected(contents<uint16_t>(tree.hidden) + from * width, width),
           actual(contents<uint16_t>(step.hidden) + to * width, width);
       require(std::ranges::equal(expected, actual,
@@ -452,7 +458,7 @@ void checkTable(metal::MetalBackend &backend) {
 
 // The projection's queries, stored keys and head weights.
 void checkProject(metal::MetalBackend &backend) {
-  constexpr uint32_t kQuery = kIndexHeads * kIndexDimension;
+  const uint32_t kQuery = kIndexHeads * kIndexDimension;
   const Lanes lanes = makeLanes(backend, kv::Format::Int8, Index::Any, {2047, 5}, 3);
   const Step step = makeStep(backend, lanes, {3, 2}, {});
   const auto weight = [&](uint32_t kind, uint32_t outputs) {
@@ -509,7 +515,7 @@ void checkProject(metal::MetalBackend &backend) {
       // The heads times their weights, over the sum of the weights' magnitudes that scores are in.
       std::vector<double> heads = product(weights.query, normed(x, weights.queryNorm));
       const std::vector<double> mixed = product(weights.headWeights, x);
-      double unit = 0, largest[kIndexHeads] = {};
+      double unit = 0, largest[TOKEN_INDEXER_MOST_HEADS] = {};
       for (uint32_t i = 0; i < kQuery; ++i)
         largest[i / kIndexDimension] = std::max(largest[i / kIndexDimension], std::fabs(heads[i]));
       for (uint32_t h = 0; h < kIndexHeads; ++h) unit += std::fabs(mixed[h]) * largest[h] / 127 * 4096;
@@ -526,6 +532,9 @@ int main(int argc, char **argv) {
   try {
     require(argc == 2, "usage: token-attention METALLIB");
     metal::MetalBackend backend(argv[1]);
+    for (const auto [heads, indexHeads] : {std::pair{16U, 4U}, std::pair{32U, 8U}}) {
+    useHeads(heads, indexHeads);
+    std::cout << heads << " query heads, " << indexHeads << " indexer heads\n";
     checkProject(backend);
     checkTable(backend);
     for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16}) {
@@ -540,6 +549,7 @@ int main(int argc, char **argv) {
       for (const uint32_t history : {5'000U, 20'000U}) check(backend, format, {history}, {300}, true, Index::Any);
       check(backend, format, {12'500}, {16}, false, Index::Misleads);
       for (const uint32_t history : {100U, 2044U, 20'000U}) checkAlone(backend, format, {history, 2100});
+    }
     }
     std::cout << "token attention PASS\n";
     return 0;

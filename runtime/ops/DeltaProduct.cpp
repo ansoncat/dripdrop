@@ -5,6 +5,7 @@
 #include "ops/BufferExtent.hpp"
 #include "ops/StateCodec.hpp"
 
+#include <bit>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -19,7 +20,8 @@ constexpr uint32_t kGateSimdgroups = 8;
 // Specializes the last dispatch, as every kernel is.
 void specialize(metal::CommandGraph &graph, DeltaProductShape shape) {
   graph.specialize({{DELTA_PRODUCT_CONSTANT_HEADS, shape.heads},
-                    {DELTA_PRODUCT_CONSTANT_PACKED_WIDTH, shape.packedWidth}});
+                    {DELTA_PRODUCT_CONSTANT_PACKED_WIDTH, shape.packedWidth},
+                    {DELTA_PRODUCT_CONSTANT_DECAY_LOWER_BOUND, std::bit_cast<uint32_t>(shape.decayLowerBound)}});
 }
 
 std::string stateKernel(std::string name, GdnStateFormat format) {

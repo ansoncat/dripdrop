@@ -15,9 +15,12 @@ using namespace mpp::tensor_ops;
 // A row attends the `selected` tokens it sees of the highest scores, sum_h g_h relu(q_h . k), of equal ones the
 // earliest. Queries and keys are int8, each with a scale; scores are fp32 in a unit of the row's own.
 
-constant constexpr uint kDimension = TOKEN_INDEXER_DIMENSION, kHeads = TOKEN_INDEXER_HEADS;
+constant constexpr uint kDimension = TOKEN_INDEXER_DIMENSION;
+constant uint kHeads [[function_constant(TOKEN_INDEXER_CONSTANT_HEADS)]];
 constant constexpr uint kPageTokens = SPLASH_TARGET_KV_BLOCK_TOKENS;
-constant constexpr uint kProjected = TOKEN_INDEXER_PROJECTED, kProjectedBytes = kProjected * sizeof(float);
+// A row's head weights follow its codes.
+constant uint kCodes = TOKEN_INDEXER_CODE_FLOATS(kHeads);
+constant uint kProjected = TOKEN_INDEXER_PROJECTED_OF(kHeads), kProjectedBytes = kProjected * sizeof(float);
 // Over this a sum of products is at most 127 x 127 x 128 / 4096, which leaves a sampled token's fp16 score the keys'
 // scales on either side.
 constant constexpr float kScoreUnit = 0x1p12f;
@@ -83,24 +86,35 @@ kernel void token_index_project(device const bfloat *input [[buffer(0)]],
   page.codes[place * kDimension + tid] = int8_t(int8_activation_code(key, block.inverse));
   if (tid == 0) page.scales[place] = block.scale;
   if (!p.selects) return;
-  device const float *heads = queries + row * kHeads * kDimension + tid;
-  const float4 query(heads[0], heads[kDimension], heads[2 * kDimension], heads[3 * kDimension]);
-  const float4 largest = token_index_largest(query, shared, lane, sg);
-  float4 mixed = 0.0f;
-  for (uint i = tid; i < p.hidden; i += kDimension)
-    mixed += float(input[row * p.hidden + i]) * float4(head_weights[i], head_weights[p.hidden + i],
-                                                       head_weights[2 * p.hidden + i], head_weights[3 * p.hidden + i]);
-  mixed = token_index_sum(mixed, shared, lane, sg);
+  // The heads four at a time.
+  constexpr uint Most = TOKEN_INDEXER_MOST_HEADS / 4;
+  float4 query[Most], largest[Most], mixed[Most];
+  for (uint q = 0; q < kHeads / 4; ++q) {
+    device const float *heads = queries + (row * kHeads + 4 * q) * kDimension + tid;
+    device const float *weights = head_weights + 4 * q * p.hidden;
+    query[q] = float4(heads[0], heads[kDimension], heads[2 * kDimension], heads[3 * kDimension]);
+    largest[q] = token_index_largest(query[q], shared, lane, sg);
+    float4 sum = 0.0f;
+    for (uint i = tid; i < p.hidden; i += kDimension)
+      sum += float(input[row * p.hidden + i]) *
+             float4(weights[i], weights[p.hidden + i], weights[2 * p.hidden + i], weights[3 * p.hidden + i]);
+    mixed[q] = token_index_sum(sum, shared, lane, sg);
+  }
   // Every thread has read the raw key.
   threadgroup_barrier(mem_flags::mem_device);
+  float magnitude = 0.0f;
+  for (uint q = 0; q < kHeads / 4; ++q) {
 #pragma unroll
-  for (uint h = 0; h < kHeads; ++h) {
-    const Int8Block head = int8_activation_block(largest[h]);
-    reinterpret_cast<device int8_t *>(own)[h * kDimension + tid] = int8_t(int8_activation_code(query[h], head.inverse));
-    mixed[h] *= head.scale;
+    for (uint h = 0; h < 4; ++h) {
+      const Int8Block head = int8_activation_block(largest[q][h]);
+      reinterpret_cast<device int8_t *>(own)[(4 * q + h) * kDimension + tid] =
+          int8_t(int8_activation_code(query[q][h], head.inverse));
+      mixed[q][h] *= head.scale;
+    }
+    magnitude += dot(fabs(mixed[q]), 1.0f);
   }
-  const float unit = dot(fabs(mixed), 1.0f) * kScoreUnit;
-  if (tid < kHeads) own[kDimension + tid] = unit > 0.0f ? mixed[tid] / unit : 0.0f;
+  const float unit = magnitude * kScoreUnit;
+  if (tid < kHeads) own[kCodes + tid] = unit > 0.0f ? mixed[tid / 4][tid % 4] / unit : 0.0f;
 }
 
 // The place of a page's sampled token, another in every page so that no period of a text meets the sample's.
@@ -175,7 +189,7 @@ inline void token_index_tiles(device float *projected, device const SplashLaneRo
       product.run(rows, keys, dots);
 #pragma unroll
       for (ushort e = 0; e < kTileScores; ++e)
-        sums[e] = fma(max(float(dots[e]), 0.0f), own[uint(dots.get_multidimensional_index(e)[1]) * kProjected + D + h],
+        sums[e] = fma(max(float(dots[e]), 0.0f), own[uint(dots.get_multidimensional_index(e)[1]) * kProjected + kCodes + h],
                       sums[e]);
     }
     const auto cell = [&](ushort e) {
@@ -411,7 +425,7 @@ kernel void token_index_select(device const float *projected [[buffer(0)]],
     return select(reinterpret_cast<device const uint2 *>(own.candidates), own.passed);
   // The sample misled: from every score, made again as token_index_tiles makes them.
   device const SplashKvPage *table = splash_lane_buffer<const SplashKvPage>(tables, group.y);
-  device const float *weights = projected + at * kProjected + kDimension;
+  device const float *weights = projected + at * kProjected + kCodes;
   device const char4 *queries = reinterpret_cast<device const char4 *>(projected + at * kProjected);
   select(TokenIndexSource{[&](uint i) {
            const uint slot = row.slot(i), place = slot % kPageTokens;

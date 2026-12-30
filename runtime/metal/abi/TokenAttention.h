@@ -5,6 +5,10 @@
 // The query heads share one K/V head of this many dimensions.
 #define TOKEN_ATTENTION_HEAD_DIMENSION 256u
 #define TOKEN_ATTENTION_QUERY_HEADS 16u
+// A row's query heads are groups of TOKEN_ATTENTION_QUERY_HEADS, each over the same tokens: Nano's one, Flash's two.
+#define TOKEN_ATTENTION_MOST_HEAD_GROUPS 2u
+// Function constant index of every token attention kernel: the head groups.
+#define TOKEN_ATTENTION_CONSTANT_HEAD_GROUPS 0
 // A decode row's tokens run in parts of this many in the order it sees them, whatever the step.
 #define TOKEN_ATTENTION_PART_TOKENS 128u
 #define TOKEN_ATTENTION_PARTS 16u

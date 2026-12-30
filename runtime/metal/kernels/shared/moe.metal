@@ -48,7 +48,7 @@ inline uint moe_route_experts(constant MoeRouteParams &params) { return params.e
 inline uint moe_route_experts(constant MoeBiasedRouteParams &params) { return params.route.experts; }
 inline float moe_route_scale(constant MoeRouteParams &) { return 1.0f; }
 inline float moe_route_scale(constant MoeBiasedRouteParams &params) { return params.scale; }
-template <uint Slots, MoeRouter Router, uint Shared, bool SharedGate, class Params>
+template <uint Slots, MoeRouter Router, uint Shared, bool SharedGate, class Params, bool LogitBias = false>
 inline void moe_route_selection(device const float *scores, device const float *bias, device bfloat *input,
                                 device const float *shared_gate, device uint *selected, device float *routing_weights,
                                 constant Params &params, uint row, uint thread_index, uint simd_lane, uint simd_group,
@@ -62,7 +62,9 @@ inline void moe_route_selection(device const float *scores, device const float *
   device const float *row_logits = Biased ? scores + ulong(row) * Slots : nullptr;
   if constexpr (Biased)
     row_scores[thread_index] = thread_index < params.route.experts
-                                   ? moe_biased_weight<Router>(row_logits[thread_index]) + bias[thread_index]
+                                   ? (LogitBias ? row_logits[thread_index]
+                                                : moe_biased_weight<Router>(row_logits[thread_index])) +
+                                         bias[thread_index]
                                    : -numeric_limits<float>::infinity();
   else
     row_scores[thread_index] =
@@ -229,7 +231,7 @@ MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sqrtsoftplus_s1, SPLASH_
 #undef MOE_ROUTE_SELECT_ENTRY
 #undef MOE_ROUTE_SELECT_BODY
 
-#define MOE_ROUTE_SELECT_BIASED_ENTRY(Name, Slots)                             \
+#define MOE_ROUTE_SELECT_BIASED_ENTRY(Name, Slots, LogitBias)                  \
   kernel void Name(                                                            \
       device const float *scores [[buffer(0)]],                                \
       device const float *bias [[buffer(1)]],                                  \
@@ -242,12 +244,15 @@ MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sqrtsoftplus_s1, SPLASH_
       uint simd_group [[simdgroup_index_in_threadgroup]]) {                    \
     threadgroup float row_scores[Slots];                                       \
     threadgroup float ordered[Slots];                                          \
-    moe_route_selection<Slots, MoeRouter::SigmoidNormalized, 0, false>(        \
+    moe_route_selection<Slots, MoeRouter::SigmoidNormalized, 0, false,         \
+                        MoeBiasedRouteParams, LogitBias>(                      \
         scores, bias, nullptr, nullptr, selected, routing_weights, p, group,   \
         thread_index, simd_lane, simd_group, row_scores, ordered, nullptr);    \
   }
-MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_sigmoid_biased_s0, SPLASH_MOE_EXPERT_SLOTS)
-MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sigmoid_biased_s0, SPLASH_MOE_WIDE_EXPERT_SLOTS)
+MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_sigmoid_biased_s0, SPLASH_MOE_EXPERT_SLOTS, false)
+MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sigmoid_biased_s0, SPLASH_MOE_WIDE_EXPERT_SLOTS, false)
+// Mistral 5 Flash's: the bias adds to the logit (router_bias_space logit).
+MOE_ROUTE_SELECT_BIASED_ENTRY(moe_route_select_f32_e512_sigmoid_logit_biased_s0, SPLASH_MOE_WIDE_EXPERT_SLOTS, true)
 #undef MOE_ROUTE_SELECT_BIASED_ENTRY
 
 // The biased sigmoid router (ops::MoeRouter::SigmoidBiased, Nemotron-H's):

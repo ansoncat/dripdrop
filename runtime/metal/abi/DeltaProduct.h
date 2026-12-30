@@ -25,6 +25,8 @@ static_assert(sizeof(DeltaProductPrefillParams) == 8, "delta product prefill par
 // Function constant indices of every kernel.
 #define DELTA_PRODUCT_CONSTANT_HEADS 0
 #define DELTA_PRODUCT_CONSTANT_PACKED_WIDTH 1
+// The bits of the F32 lower bound of a decay's log (Mistral 5 Flash's -20), zero for none.
+#define DELTA_PRODUCT_CONSTANT_DECAY_LOWER_BOUND 2
 
 // Convolved: q [heads][KEY], then k [heads][UPDATES][KEY], then v [heads][UPDATES][VALUE].
 inline constexpr uint32_t delta_product_channels(uint32_t heads) {

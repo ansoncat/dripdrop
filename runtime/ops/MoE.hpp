@@ -51,6 +51,7 @@ struct CompiledMoeRouting final {
   uint32_t upSoftcap = 0;
   std::string_view activationSuffix = "";
   ExpertActivation activation = ExpertActivation::SwiGlu;
+  bool biasOnLogits = false;
 };
 inline constexpr std::array kCompiledMoeRoutings{
     CompiledMoeRouting{MoeRouter::Softmax, 1, true, SPLASH_MOE_WIDE_EXPERT_SLOTS, "", ""},
@@ -68,6 +69,10 @@ inline constexpr std::array kCompiledMoeRoutings{
                        "_sqrtsoftplus_s1", "", true},
     CompiledMoeRouting{MoeRouter::SigmoidNormalized, 0, false, SPLASH_MOE_WIDE_EXPERT_SLOTS, "_sigmoid_biased_s0",
                        "_s0", true, 0, 0, "_relu2c16", ExpertActivation::ClampedSquare},
+    // Mistral 5 Flash's: Nano's, its bias added to the logit before the ranking (router_bias_space logit).
+    CompiledMoeRouting{MoeRouter::SigmoidNormalized, 0, false, SPLASH_MOE_WIDE_EXPERT_SLOTS,
+                       "_sigmoid_logit_biased_s0", "_s0", true, 0, 0, "_relu2c16", ExpertActivation::ClampedSquare,
+                       true},
 };
 
 // A biased selection is the sigmoid router's, of a block without a shared
@@ -115,6 +120,8 @@ struct MoeShape final {
   // sqrt(softplus(score))); it is 1 for every other.
   bool selectionBias = false;
   float routedScale = 1.0f;
+  // A biased selection that ranks by score plus bias, the sigmoid weighting it alone (Mistral 5 Flash's).
+  bool biasOnLogits = false;
   // Of the SwiGLU's gate factor and up value; 0 for silu(gate) * up.
   uint32_t gateSoftcap = 0;
   uint32_t upSoftcap = 0;
@@ -139,7 +146,7 @@ struct MoeShape final {
       if (compiled.router == router && compiled.sharedSlices == sharedSlices && compiled.sharedGate == sharedGate &&
           compiled.selectionBias == selectionBias && compiled.gateSoftcap == gateSoftcap &&
           compiled.upSoftcap == upSoftcap && compiled.activation == activation &&
-          experts <= compiled.maximumExperts)
+          compiled.biasOnLogits == biasOnLogits && experts <= compiled.maximumExperts)
         return &compiled;
     return nullptr;
   }

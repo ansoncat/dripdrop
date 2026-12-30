@@ -5,9 +5,13 @@
 #include "metal/kernels/common/lane_table.h"
 #include "metal/kernels/common/token_attention_tile.h"
 
-// A packed row holds the queries of every head, then the key and the value of the one K/V head.
+// A packed row holds the queries of every head, then the key and the value of the one K/V head. The heads are
+// kTokenGroups groups of kTokenHeads, a tile's, a group kTokenWidth wide.
+constant uint kTokenGroups [[function_constant(TOKEN_ATTENTION_CONSTANT_HEAD_GROUPS)]];
 constant constexpr uint kTokenWidth = uint(kTokenHeads) * kTokenDimension;
-constant constexpr uint kTokenPacked = kTokenWidth + 2 * kTokenDimension;
+constant uint kTokenRowWidth = kTokenGroups * kTokenWidth;
+constant uint kTokenPacked = kTokenRowWidth + 2 * kTokenDimension;
+constant constexpr uint kTokenMostHeads = TOKEN_ATTENTION_MOST_HEAD_GROUPS * kTokenHeads;
 
 #define TOKEN_ATTENTION_STORE(Name, CacheElement)                                                              \
   kernel void Name(device const bfloat *packed [[buffer(0)]], device const SplashLaneRows *layout [[buffer(1)]], \
@@ -17,7 +21,7 @@ constant constexpr uint kTokenPacked = kTokenWidth + 2 * kTokenDimension;
     SPLASH_STORE_MAXIMA_##CacheElement(TOKEN_ATTENTION_HEAD_DIMENSION)                                         \
     const SplashAttentionRows rows = splash_attention_rows(layout, params, group.y);                           \
     if (group.x >= rows.rows) return;                                                                          \
-    device const bfloat *row = packed + (ulong(rows.first) + group.x) * kTokenPacked + kTokenWidth + tid;      \
+    device const bfloat *row = packed + (ulong(rows.first) + group.x) * kTokenPacked + kTokenRowWidth + tid;   \
     splash_store_kv_slot<1, kTokenDimension, CacheElement, true, false>(                                       \
         splash_store_page(splash_attention_page_table(tables, params, group.y), params.sequence[group.y], group.x), \
         params.sequence[group.y], params.kv, maxima, 0, group.x, row[0], row[kTokenDimension], tid, lane, sg); \
@@ -31,8 +35,9 @@ template <typename CacheElement>
 inline TokenAttentionSource<CacheElement> token_attention_source(device bfloat *packed, device const uint *positions,
                                                                  constant TokenAttentionParams &p,
                                                                  constant ulong *tables, uint sequence, ulong at,
-                                                                 SplashTokenRow row, uint begin, uint end) {
-  return {packed + at * kTokenPacked,
+                                                                 SplashTokenRow row, uint begin, uint end,
+                                                                 uint head_group) {
+  return {packed + at * kTokenPacked + head_group * kTokenWidth,
           splash_lane_buffer<const SplashKvPage>(tables, sequence),
           SplashKvAddressing<1, kTokenDimension, CacheElement>(p.kv, 0),
           row,
@@ -46,16 +51,16 @@ inline TokenAttentionSource<CacheElement> token_attention_source(device bfloat *
   kernel void Name(device bfloat *packed [[buffer(0)]], device const uint *positions [[buffer(1)]],            \
                    device const SplashLaneRows *layout [[buffer(2)]], device bfloat *hidden [[buffer(3)]],     \
                    constant TokenAttentionParams &p [[buffer(4)]], constant ulong *tables [[buffer(5)]],       \
-                   uint2 group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],     \
+                   uint3 group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],     \
                    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {  \
     threadgroup Tile::Scratch<CacheElement> x;                                                                 \
     const SplashLaneRows rows = layout[group.y];                                                               \
     if (group.x >= rows.rows) return;                                                                          \
     const ulong at = ulong(rows.first) + group.x;                                                              \
     const SplashTokenRow row = splash_token_row(p.first_position[group.y], group.x, nullptr);                  \
-    device bfloat *out = hidden + at * kTokenWidth;                                                            \
+    device bfloat *out = hidden + at * kTokenRowWidth + group.z * kTokenWidth;                                 \
     Tile::run(token_attention_source<CacheElement>(packed, positions, p, tables, group.y, at, row, 0,          \
-                                                   min(row.count(), p.selected)),                              \
+                                                   min(row.count(), p.selected), group.z),                     \
               x, tid, lane, sg, [&](float value, float sum, uint head, uint dimension) {                       \
                 out[head * kTokenDimension + dimension] = bfloat(value / sum);                                 \
               });                                                                                              \
@@ -72,18 +77,22 @@ TOKEN_ATTENTION_ROWS(token_attention_rows_bf16_pairs, bfloat, TokenAttentionStag
                    device const SplashLaneRows *layout [[buffer(2)]], device const SplashTreeRow *tree [[buffer(3)]], \
                    device float *partials [[buffer(4)]], device float2 *statistics [[buffer(5)]],              \
                    constant TokenAttentionParams &p [[buffer(6)]], constant ulong *tables [[buffer(7)]],       \
-                   uint3 group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],     \
+                   uint3 group [[threadgroup_position_in_grid]], uint3 groups [[threadgroups_per_grid]],       \
+                   uint tid [[thread_index_in_threadgroup]],                                                   \
                    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {  \
     threadgroup TokenAttentionStaged::Scratch<CacheElement> x;                                                 \
     const SplashLaneRows rows = layout[group.z];                                                               \
     if (group.y >= rows.rows) return;                                                                          \
-    const ulong at = ulong(rows.first) + group.y, slot = (at * p.parts + group.x) * kTokenHeads;               \
+    /* x is a head group's parts, then the next group's. */                                                    \
+    const uint parts = groups.x / kTokenGroups, part = group.x % parts, head_group = group.x / parts;          \
+    const ulong at = ulong(rows.first) + group.y,                                                              \
+                slot = (at * p.parts + part) * (kTokenGroups * kTokenHeads) + head_group * kTokenHeads;        \
     const SplashTokenRow row = splash_token_row(p.first_position[group.z], group.y, tree + rows.first);        \
-    const uint first = group.x * TOKEN_ATTENTION_PART_TOKENS, count = min(row.count(), p.selected);            \
+    const uint first = part * TOKEN_ATTENTION_PART_TOKENS, count = min(row.count(), p.selected);               \
     if (first >= count) return;                                                                                \
     TokenAttentionStaged::run(                                                                                 \
         token_attention_source<CacheElement>(packed, positions, p, tables, group.z, at, row, first,            \
-                                             min(first + TOKEN_ATTENTION_PART_TOKENS, count)),                 \
+                                             min(first + TOKEN_ATTENTION_PART_TOKENS, count), head_group),     \
         x, tid, lane, sg, [&](float value, float, uint head, uint dimension) {                                 \
           partials[(slot + head) * kTokenDimension + dimension] = value;                                       \
         });                                                                                                    \
@@ -108,20 +117,21 @@ kernel void token_attention_reduce(device const float *partials [[buffer(0)]],
                                    uint lane [[thread_index_in_simdgroup]],
                                    uint sg [[simdgroup_index_in_threadgroup]]) {
 #pragma clang fp reassociate(off)
-  constexpr uint Simdgroups = TOKEN_ATTENTION_THREADS / 32, Spans = kTokenWidth / 64;
-  threadgroup float weights[kTokenHeads][TOKEN_ATTENTION_PARTS];
+  constexpr uint Simdgroups = TOKEN_ATTENTION_THREADS / 32;
+  const uint Spans = kTokenRowWidth / 64, Heads = kTokenGroups * kTokenHeads;
+  threadgroup float weights[kTokenMostHeads][TOKEN_ATTENTION_PARTS];
   const SplashLaneRows rows = layout[group.y];
   if (group.x >= rows.rows) return;
   const ulong at = ulong(rows.first) + group.x;
   const SplashTokenRow row = splash_token_row(p.first_position[group.y], group.x, tree + rows.first);
   const uint count = min(row.count(), p.selected);
   const uint parts = (count + TOKEN_ATTENTION_PART_TOKENS - 1) / TOKEN_ATTENTION_PART_TOKENS;
-  const ulong slot = at * p.parts * kTokenHeads;
-  if (tid < kTokenHeads) {
+  const ulong slot = at * p.parts * Heads;
+  if (tid < Heads) {
     float reference = -INFINITY, sum = 0.0f;
-    for (uint part = 0; part < parts; ++part) reference = max(reference, statistics[slot + part * kTokenHeads + tid].x);
+    for (uint part = 0; part < parts; ++part) reference = max(reference, statistics[slot + part * Heads + tid].x);
     for (uint part = 0; part < parts; ++part) {
-      const float2 own = statistics[slot + part * kTokenHeads + tid];
+      const float2 own = statistics[slot + part * Heads + tid];
       weights[tid][part] = fast::exp2(own.x - reference);
       sum += weights[tid][part] * own.y;
     }
@@ -134,13 +144,13 @@ kernel void token_attention_reduce(device const float *partials [[buffer(0)]],
     device const float *from = partials + slot * kTokenDimension + column;
     float2 sum = 0.0f;
     for (uint part = 0; part < parts; ++part)
-      sum += weights[head][part] * *reinterpret_cast<device const float2 *>(from + ulong(part) * kTokenWidth);
+      sum += weights[head][part] * *reinterpret_cast<device const float2 *>(from + ulong(part) * kTokenRowWidth);
     const bfloat2 value = bfloat2(sum);
-    *reinterpret_cast<device bfloat2 *>(hidden + at * kTokenWidth + column) = value;
+    *reinterpret_cast<device bfloat2 *>(hidden + at * kTokenRowWidth + column) = value;
     if (p.writes_table)
-      gguf_sg::Table16::write(table + at / 8 * kTokenWidth * 8,
-                              table_sums + at / 8 * gguf_sg::Table16::sums_per_tile(kTokenWidth), kTokenWidth, span,
-                              at % 8, lane, value.x, value.y);
+      gguf_sg::Table16::write(table + at / 8 * kTokenRowWidth * 8,
+                              table_sums + at / 8 * gguf_sg::Table16::sums_per_tile(kTokenRowWidth), kTokenRowWidth,
+                              span, at % 8, lane, value.x, value.y);
   }
 }
 
