@@ -1445,7 +1445,16 @@ int int8Experts(MetalBackend &backend) {
             return x.pipelineName.starts_with("moe_expert_int8_") && withoutSlices(x.pipelineName).ends_with(pass);
           });
         };
-        if (runs("_up") != (on && takes) || runs("_down") != (on && takesDown)) {
+        // As MoE.cpp's int8Runs: ReLU^2's block formats take int8 rows at any count, its others their up alone
+        // past the calibrated routes. ponytail: 263 rows stay below 24 routes an expert of 240, so the legacy int8
+        // up runs in no case here; a chunk of 640 rows would need kMaximumRows raised.
+        const bool relu2 = kShape.activation == splash::ops::ExpertActivation::ReluSquared;
+        const bool block = relu2 && kShape.wholeInt8Blocks() &&
+                           quant_moe_int8_block_format(m.weights.up.routed.formatId) &&
+                           quant_moe_int8_block_format(m.weights.down.routed.formatId);
+        const bool enough = uint64_t{rows} * kTopK >= uint64_t{splash::ops::kInt8GateUpRoutesPerExpert} * kExperts;
+        const bool up = block || (relu2 ? enough && takes : takes), downs = block || (!relu2 && takesDown);
+        if (runs("_up") != (on && up) || runs("_down") != (on && downs)) {
           printf("  %s: other passes than its formats' take int8 rows FAIL\n", label.c_str());
           ++failures;
         }
@@ -1455,7 +1464,7 @@ int int8Experts(MetalBackend &backend) {
           continue;
         }
         // Where both passes sum integers, a row is the widest chunk's whatever tile kinds its routes ran.
-        if (on && takes && takesDown) widest.column = result.column;
+        if (on && up && downs) widest.column = result.column;
         const RowComparison c = compareRows(result, widest, rows);
         compared += c.compared;
         if (c.differ) {

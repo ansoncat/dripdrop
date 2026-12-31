@@ -280,6 +280,8 @@ struct Runtime::Impl {
     std::optional<uint32_t> pendingToken;
     // The prediction block's token after the pending one, which the next cycle proposes; none after a prompt.
     std::optional<uint32_t> predictedToken;
+    // Whether this cycle's chain is that prediction.
+    bool predictionProposed = false;
     // Its thinking under a budget; none once it ended or without one.
     std::optional<Thinking> thinking;
     // A constrained request's last prompt row, in the residual stream's element, held until its first token is
@@ -406,6 +408,8 @@ struct Runtime::Impl {
   // Of a target that predictsTokens: its block's logits of a decode step's rows, and each prompt chunk's rows' next
   // tokens.
   MetalBuffer predictedLogits, predictionTokens;
+  // How often a verified prediction is accepted (finalizeDecode), from a guess.
+  float predictionChance = 0.6F;
   std::unordered_map<uint64_t, Request> requests;
   // Sized for the largest image staged when it was built; reclaimable once no image waits and no start holds it.
   std::shared_ptr<ops::ImageEncoder> vision;
@@ -671,7 +675,9 @@ struct Runtime::Impl {
           "model runtime resources do not match the loaded model");
     }
     if (targetModel->predictsTokens() != (model.descriptor.predictionLayers != 0))
-      throw std::invalid_argument("SPLASH_NEMOCHONK_MTP=1 needs a NemoChonk GGUF with a nextn layer and no draft");
+      throw std::invalid_argument(targetModel->predictsTokens()
+                                      ? "SPLASH_NEMOCHONK_MTP=1 needs a model without a draft"
+                                      : "SPLASH_NEMOCHONK_MTP=1 needs a NemoChonk GGUF with a nextn layer");
     if (value.model.draft.layout.dflash())
       // The draft runs without the adapter, and reads a split head by its leading bits.
       draftModel.emplace(value.model.draft, geometry.draft.longestBlock, value.backend, operators,
@@ -1857,7 +1863,9 @@ struct Runtime::Impl {
       const uint32_t token = item.inputTokens[index];
       if (token >= geometry.target.vocabularySize) throw std::invalid_argument("prompt token is out of vocabulary");
       tokens[row + index] = token;
-      // ponytail: a prompt's last row takes its own token, and its prediction K/V stays that wrong one.
+      // A prompt's last row takes its own token until the first is selected (encodePrefillGraph).
+      // ponytail: a prefix restored from the cache keeps its last row's prediction K/V of the request that wrote it;
+      // recompute that row's if a resumed prompt's acceptance shows it.
       if (predictionTokens) {
         const uint64_t next = uint64_t{item.logicalPosition} + index + 1;
         contents<uint32_t>(predictionTokens, "prediction tokens")[uint64_t{chunk} * ExecutionLimits::prefillTokenBudget +
@@ -2390,14 +2398,6 @@ struct Runtime::Impl {
     }
     const std::vector<MetalBuffer> finalHidden =
         targetModel->addPrefill(graph, modelChunks, kvPages, reads, layers, aneFfn);
-    if (ends && predictionTokens) {
-      std::vector<MetalBuffer> next;
-      for (uint32_t c = 0; c < chunks.size(); ++c)
-        next.push_back(backend.view(predictionTokens, uint64_t{c} * ExecutionLimits::prefillTokenBudget * sizeof(uint32_t),
-                                    ExecutionLimits::prefillTokenBudget * sizeof(uint32_t)));
-      targetModel->addTokenPrediction(graph, modelChunks, kvPages, reads, finalHidden, next, {});
-      for (Request *entry : entries) entry->predictedToken.reset();
-    }
     for (uint32_t c = 0; ends && c < chunks.size(); ++c)
       addDraftContext(graph, chunks, c, (dsparkModel && modelChunks[c].cedCanTrim) ? modelChunks[c].cedWindowFloor : 0u);
 
@@ -2421,6 +2421,30 @@ struct Runtime::Impl {
       }
     }
     if (selectionCount) encodeInitialSelections(graph, std::span(selections).first(selectionCount), lanes);
+    if (ends && predictionTokens) {
+      // A prompt's last row predicts the token after it: the first token, once selected. A lane that selects none
+      // here (a mask, scores) keeps its own token there (writePromptRows).
+      std::vector<std::pair<uint32_t, uint64_t>> firsts;
+      for (const InitialSelection &selection : std::span(selections).first(selectionCount)) {
+        if (!selection.select) continue;
+        const auto [c, s] = parts[selection.lane].back();
+        const PrefillSequence &last = chunks[c].sequences[s];
+        firsts.push_back({selection.lane, uint64_t{c} * ExecutionLimits::prefillTokenBudget + last.rowBegin +
+                                              last.part.tokenCount - 1});
+      }
+      if (!firsts.empty())
+        graph.host([this, firsts, vocabulary = geometry.target.vocabularySize] {
+          auto *to = contents<uint32_t>(predictionTokens, "prediction tokens");
+          for (const auto [lane, row] : firsts)
+            if (const uint32_t token = initialToken(lane); token < vocabulary) to[row] = token;
+        }, {}, metal::HostStepGpu::Awake);
+      std::vector<MetalBuffer> next;
+      for (uint32_t c = 0; c < chunks.size(); ++c)
+        next.push_back(backend.view(predictionTokens, uint64_t{c} * ExecutionLimits::prefillTokenBudget * sizeof(uint32_t),
+                                    ExecutionLimits::prefillTokenBudget * sizeof(uint32_t)));
+      targetModel->addTokenPrediction(graph, modelChunks, kvPages, reads, finalHidden, next, {});
+      for (Request *entry : entries) entry->predictedToken.reset();
+    }
     return outputs;
   }
 
@@ -2712,8 +2736,8 @@ struct Runtime::Impl {
       return;
     }
     if (!draftModel) {
-      // No draft: each lane's tree is its anchor alone (depth 0), which the
-      // tree kernel grows over the zeroed candidate tables (Impl's start).
+      // No draft: each lane's tree is its anchor and its host chain (lookup or prediction, depth 0 without one),
+      // which the tree kernel grows over the zeroed candidate tables (Impl's start).
       const ops::DraftSelector anchorsOnly(geometry.target.vocabularySize);
       const uint32_t vocabulary = geometry.target.vocabularySize;
       anchorsOnly.addTree(graph, selection,
@@ -2843,12 +2867,16 @@ struct Runtime::Impl {
   // A thinking cutoff's tokens come first, then the tokens the grammar forces, then a lookup chain.
   LaneProposals proposeChain(Request &entry, uint32_t lane, const ops::SamplingPolicy &policy, uint32_t depth) {
     entry.lookupChain.clear();
+    entry.predictionProposed = false;
     if (const uint32_t forced = policy.thinkingCutoff ? policy.thinkingCutoff->replacedProposals() : 0)
       return proposeForcedChain(lane, policy.thinkingCutoff->end.first(forced), depth);
     if (!entry.grammarChain.empty())
       return proposeForcedChain(lane, entry.grammarChain, depth);
     LaneProposals proposals = proposeLookup(entry, lane, depth);
-    if (!proposals.chain() && depth && entry.predictedToken) proposals = proposePrediction(*entry.predictedToken, lane);
+    if (!proposals.chain() && depth && entry.predictedToken) {
+      proposals = proposePrediction(*entry.predictedToken, lane);
+      entry.predictionProposed = true;
+    }
     // Without a draft the lookup chain is the lane's tree; DSpark's is a
     // chain, beside which a lookup chain grows none (chooseDSparkChain).
     proposals.alone = !drafts();
@@ -2892,11 +2920,10 @@ struct Runtime::Impl {
   // A chain of the prediction block's token. ponytail: a fixed chance, near llama.cpp's acceptance of Flash's; learn
   // it as lookupAcceptance does if the budget needs it.
   LaneProposals proposePrediction(uint32_t token, uint32_t lane) {
-    constexpr float kChance = 0.6F;
     *contents<uint32_t>(decodeArena->get(lane, DecodeTensor::ChainTokens), "chain tokens") = token;
     std::fill_n(contents<float>(decodeArena->get(lane, DecodeTensor::ChainRates), "chain rates"),
-                SPLASH_TREE_AGREEMENTS, kChance);
-    return {.chances = {kChance}};
+                SPLASH_TREE_AGREEMENTS, predictionChance);
+    return {.chances = {predictionChance}};
   }
 
   // The target selects every token of a forced chain once the path before it is accepted, so each has chance 1.
@@ -3072,7 +3099,9 @@ struct Runtime::Impl {
       SpilledKvReads reads;
       const MetalBuffer hidden = decodeArena->all(DecodeTensor::FinalHidden), tokens = predictionTokens;
       // A row the step lays out but no lane uses, or one a mask left without a token, holds no token of the
-      // vocabulary, which a streamed token table refuses: such rows' predictions are never read.
+      // vocabulary, which a streamed token table refuses: such rows' predictions are never read. The rows pair with
+      // FinalHidden's as long as the lane's tree is a chain (no draft), its acceptance keeping their order.
+      // ponytail: a streamed table stages these in a second host step; fold the two if a profile shows the wait.
       graph.host([output = decodeArena->all(DecodeTensor::OutputTokens), tokens, rows = step.rows,
                   vocabulary = geometry.target.vocabularySize] {
         const auto *from = static_cast<const uint32_t *>(output.contents());
@@ -3419,8 +3448,14 @@ struct Runtime::Impl {
     deriveDraftAhead(lanes.first(items.size()), items);
     for (uint32_t lane = 0; predictedLogits && lane < items.size(); ++lane) {
       DecodeLaneResult &laneResult = lanes[lane];
-      // The row after the lane's last retained one: its selection is the next anchor.
+      // The lane's last retained row: the prediction from it is the token after the next anchor.
       const uint32_t row = laneResult.rows.first + std::bit_width(laneResult.retainedRows) - 1;
+      // A verified prediction teaches its chance, which the verify budget weighs.
+      if (std::exchange(laneResult.request->predictionProposed, false) && laneResult.failure.empty() &&
+          laneResult.rows.rows >= 2)
+        predictionChance = std::clamp(
+            predictionChance + 0.05F * ((std::bit_width(laneResult.retainedRows) >= 2 ? 1.0F : 0.0F) - predictionChance),
+            0.05F, 0.95F);
       const float *logits = contents<float>(predictedLogits, "predicted logits") +
                             uint64_t{row} * geometry.target.vocabularySize;
       // ponytail: a host argmax over the vocabulary; greedy only, the GPU's if a profile shows it.

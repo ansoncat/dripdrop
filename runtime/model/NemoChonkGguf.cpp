@@ -66,9 +66,14 @@ void requireMetadata(const GgufFile &file, const NemoChonkLayout &layout) {
 }
 
 // Whether the file holds one multi-token prediction block after the target's.
-bool holdsMtp(const GgufFile &file) {
+bool holdsMtp(const GgufFile &file, uint32_t block) {
   const GgufMetadata &metadata = file.metadata();
-  return metadata.unsignedValue(std::string(NemoChonkLayout::ggufArchitecture) + ".nextn_predict_layers") == 1;
+  if (metadata.unsignedValue(std::string(NemoChonkLayout::ggufArchitecture) + ".nextn_predict_layers") != 1)
+    return false;
+  // Its mixture reads the FFN's norm, as llama.cpp's does without a norm of its own.
+  if (file.find("blk." + std::to_string(block) + ".ffn_pre_exp_norm.weight"))
+    throw std::invalid_argument("the multi-token prediction block's own expert norm is not supported");
+  return true;
 }
 
 } // namespace
@@ -182,7 +187,7 @@ GgufTargetPlan ggufTargetPlan(const NemoChonkLayout &layout) {
                   return nemochonk::layerSections(layout, block, nemochonk::Updates::ByUpdate);
                 },
                 nemochonk::headSections(layout),
-                nemochonkMtp() && holdsMtp(file) ? nemochonk::layerSections(layout, layout.layers, {})
+                nemochonkMtp() && holdsMtp(file, layout.layers) ? nemochonk::layerSections(layout, layout.layers, {})
                                                          : std::vector<gguf::Section>{});
           }};
 }
