@@ -1862,7 +1862,7 @@ struct Runtime::Impl {
         const uint64_t next = uint64_t{item.logicalPosition} + index + 1;
         contents<uint32_t>(predictionTokens, "prediction tokens")[uint64_t{chunk} * ExecutionLimits::prefillTokenBudget +
                                                                   row + index] =
-            next < entry.promptTokens ? entry.tokens[next] : token;
+            next < entry.tokens.size() ? entry.tokens[next] : token;
       }
       const std::array<uint32_t, 3> rotary = ropePosition(entry, item.logicalPosition + index);
       std::copy(rotary.begin(), rotary.end(), positions + (uint64_t{row} + index) * 3);

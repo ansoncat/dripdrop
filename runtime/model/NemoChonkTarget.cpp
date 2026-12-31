@@ -486,12 +486,13 @@ QwenTargetGeometry qwenTargetGeometry(const NemoChonkWeights &weights, std::span
     }
   }
   // The target's experts alone choose the MoE kernels, so that the prediction block changes none of the target's bits;
-  // one whose experts would need others is refused.
+  // one whose experts would need others is refused. A coded intermediate only sizes the scratch, so a prediction block
+  // without one (MXFP4 beside IQ2_XXS) takes the wider one.
   const size_t target = experts.size() - (weights.mtp ? 1 : 0);
   geometry.finish(std::span(experts).first(target), weights.logitsProjection);
+  geometry.moeCodedIntermediate = geometry.moeCodedIntermediate && ops::moeCodedIntermediate(experts);
   if (weights.mtp && (ops::moeRouterFormat(experts) != geometry.moeRouterFormat ||
                       ops::moeInt8Routes(experts) != geometry.moeInt8Routes ||
-                      ops::moeCodedIntermediate(experts) != geometry.moeCodedIntermediate ||
                       ops::moeGridLookupExperts(experts) != geometry.moeGridLookupExperts ||
                       weights.mtp->block.mixture->experts.gate.routed.isTrellis() != geometry.moeTrellisExperts))
     throw std::invalid_argument("the multi-token prediction block's experts need other MoE kernels than the target's");
