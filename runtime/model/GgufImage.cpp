@@ -1527,7 +1527,7 @@ std::vector<Image> planImages(const GgufFile &file, std::string_view architectur
 
 std::vector<Image> planTargetImages(const GgufFile &file, const QwenTargetDimensions &geometry, uint32_t layerImages,
                                     PlanOptions options, const std::function<std::vector<Section>(uint32_t)> &layer,
-                                    const std::vector<Section> &head) {
+                                    const std::vector<Section> &head, const std::vector<Section> &resident) {
   // None of the families that name their own sections rotates their inputs.
   if (file.rotation()) throw GgufError("rotated weights are supported for Qwen's dense targets only");
   const auto add = [&](Builder &b, const std::vector<Section> &sections) {
@@ -1535,7 +1535,14 @@ std::vector<Image> planTargetImages(const GgufFile &file, const QwenTargetDimens
   };
   return targetImages(
       file, geometry, layerImages, options, [&](Builder &b, uint32_t index) { add(b, layer(index)); },
-      [&](Builder &b) { add(b, head); });
+      [&](Builder &b) { add(b, head); }, nullptr, [&](Problems &problems, std::vector<Image> &images) {
+        if (resident.empty()) return;
+        PlanOptions own = options;
+        own.streamExperts = false;
+        Builder b(file, geometry, problems, "mtp.bin", layerImages, 1, own);
+        add(b, resident);
+        images.push_back(b.finish());
+      });
 }
 
 std::vector<Image> planDSparkImages(const GgufFile &file, const QwenTargetDimensions &g, uint32_t mainLayers,

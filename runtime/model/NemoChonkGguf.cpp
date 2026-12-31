@@ -65,6 +65,12 @@ void requireMetadata(const GgufFile &file, const NemoChonkLayout &layout) {
   check.finish();
 }
 
+// Whether the file holds one multi-token prediction block after the target's.
+bool holdsMtp(const GgufFile &file) {
+  const GgufMetadata &metadata = file.metadata();
+  return metadata.unsignedValue(std::string(NemoChonkLayout::ggufArchitecture) + ".nextn_predict_layers") == 1;
+}
+
 } // namespace
 
 // A block's image, in the order its loader reads it (NemoChonk.cpp).
@@ -85,9 +91,17 @@ std::vector<gguf::Section> nemochonk::layerSections(const NemoChonkLayout &layou
       parts.push_back({p + stem + "_mix.weight", stream, 1, {}, streams, stream});
     parts.push_back({p + stem + "_write.weight", 0, 1});
   };
-  add(Kind::Values, "hc_attn_read.weight", streams);
+  // The multi-token prediction block after the target's: one stream, no factors; its input's projection first.
+  const bool mtp = block == layout.layers;
+  if (mtp) {
+    add(Kind::Norm, "nextn.enorm.weight", hidden);
+    add(Kind::Norm, "nextn.hnorm.weight", hidden);
+    add(Kind::Quantized, "nextn.eh_proj.weight", hidden, 2 * hidden);
+  } else {
+    add(Kind::Values, "hc_attn_read.weight", streams);
+  }
   add(Kind::Norm, "attn_norm.weight", hidden);
-  if (layout.isFullAttentionLayer(block)) {
+  if (mtp || layout.isFullAttentionLayer(block)) {
     const uint64_t queries = layout.attentionWidth, head = layout.attentionHeadDimension;
     add(Kind::Quantized, "attn_q.weight", layout.attention().packedWidth(), hidden).gathered = {
         {p + "attn_q.weight", 0, queries}, {p + "attn_k.weight", 0, head}, {p + "attn_v.weight", 0, head}};
@@ -126,26 +140,30 @@ std::vector<gguf::Section> nemochonk::layerSections(const NemoChonkLayout &layou
     add(Kind::Norm, "ssm_norm.weight", output);
     add(Kind::Quantized, "attn_output.weight", hidden, output);
   }
-  addWrite("hc_attn");
-  const bool mixes = layout.mixes(block);
+  if (!mtp) addWrite("hc_attn");
+  const bool mixes = mtp || layout.mixes(block);
   if (!mixes && !layout.dense(block)) return sections;
-  add(Kind::Values, "hc_ffn_read.weight", streams);
+  if (!mtp) add(Kind::Values, "hc_ffn_read.weight", streams);
   add(Kind::Norm, "ffn_norm.weight", hidden);
-  addWrite("hc_ffn");
+  if (!mtp) addWrite("hc_ffn");
   const uint64_t width = mixes ? layout.expertIntermediateSize : layout.intermediateSize;
   const std::string ffn = mixes ? "_shexp.weight" : ".weight";
   add(Kind::Quantized, "ffn_up" + ffn, width, hidden);
   add(Kind::Quantized, "ffn_down" + ffn, hidden, width);
   if (!mixes) return sections;
   const uint64_t latent = layout.sizes.latentSize;
-  add(Kind::Values, "hc_moe_read.weight", streams);
-  add(Kind::Norm, "ffn_pre_exp_norm.weight", hidden);
+  // The block's mixture reads the FFN's norm.
+  if (!mtp) {
+    add(Kind::Values, "hc_moe_read.weight", streams);
+    add(Kind::Norm, "ffn_pre_exp_norm.weight", hidden);
+  }
   add(Kind::Quantized, "ffn_latent_down.weight", latent, hidden);
   add(Kind::Quantized, "ffn_latent_up.weight", hidden, latent);
   add(Kind::Norm, "ffn_routed_norm.weight", latent);
   add(Kind::Router, "ffn_gate_inp.weight", layout.experts, hidden);
   add(Kind::RoutedExperts, "", layout.experts, layout.expertIntermediateSize);
   add(Kind::Values, "exp_probs_b.bias", layout.experts);
+  if (mtp) add(Kind::Norm, "nextn.shared_head_norm.weight", hidden);
   return sections;
 }
 
@@ -163,7 +181,9 @@ GgufTargetPlan ggufTargetPlan(const NemoChonkLayout &layout) {
                 [&](uint32_t block) {
                   return nemochonk::layerSections(layout, block, nemochonk::Updates::ByUpdate);
                 },
-                nemochonk::headSections(layout));
+                nemochonk::headSections(layout),
+                nemochonkMtp() && holdsMtp(file) ? nemochonk::layerSections(layout, layout.layers, {})
+                                                         : std::vector<gguf::Section>{});
           }};
 }
 

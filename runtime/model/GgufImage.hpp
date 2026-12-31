@@ -369,7 +369,9 @@ struct Section final {
 [[nodiscard]] std::vector<Image> planTargetImages(const GgufFile &file, const QwenTargetDimensions &geometry,
                                                   uint32_t layerImages, PlanOptions options,
                                                   const std::function<std::vector<Section>(uint32_t)> &layer,
-                                                  const std::vector<Section> &head);
+                                                  const std::vector<Section> &head,
+                                                  // An image after all the others, mtp.bin, its experts resident.
+                                                  const std::vector<Section> &resident = {});
 // The images of a DSpark draft's GGUF (architecture dflash, model/DSpark.hpp):
 // each of its layers' (DeepSeek-V4.1's of window attention alone, `layers`
 // its geometry, DeepSeek41Gguf::layer), then its head's: the norm of the

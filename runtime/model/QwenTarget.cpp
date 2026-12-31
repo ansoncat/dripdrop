@@ -173,12 +173,13 @@ void QwenTarget::addStateFold(metal::CommandGraph &graph, QwenTargetFoldBuffers 
 }
 
 void QwenTarget::requireLayers(size_t layers, size_t attentionLayers) const {
-  if (layers != geometry_.layers || attentionLayers != geometry_.kvLayout.attentionLayers)
+  if (layers != geometry_.layers || attentionLayers + geometry_.predictionLayers != geometry_.kvLayout.attentionLayers)
     throw std::invalid_argument("Qwen target weights do not match execution geometry");
 }
 
 void QwenTarget::requireLayerPartition(uint32_t gdnLayers, uint32_t attentionLayers) const {
-  if (gdnLayers != geometry_.stateLayout.layers || attentionLayers != geometry_.kvLayout.attentionLayers)
+  if (gdnLayers != geometry_.stateLayout.layers ||
+      attentionLayers + geometry_.predictionLayers != geometry_.kvLayout.attentionLayers)
     throw std::logic_error("Qwen target layer partition mismatch");
 }
 

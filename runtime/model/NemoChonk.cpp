@@ -3,6 +3,7 @@
 #include "model/QwenTargetLoader.hpp"
 
 #include <cstdint>
+#include <cstdlib>
 #include <string_view>
 
 namespace splash::model {
@@ -55,34 +56,42 @@ NemoChonkAttentionWeights readAttention(WeightFile &file, const BlockTargetForma
 NemoChonkLayerWeights readLayer(WeightFile &file, const BlockTargetFormat &format, const NemoChonkLayout &layout,
                                 const MoeExperts &experts, uint32_t block) {
   const uint32_t hidden = layout.hiddenSize, latent = layout.sizes.latentSize;
+  const bool mtp = block == layout.layers;
   NemoChonkLayerWeights layer;
-  layer.mixerRead = readFactors(file, kStreams, "mixer-read");
+  if (!mtp) layer.mixerRead = readFactors(file, kStreams, "mixer-read");
   layer.mixerNorm = format.norm(file, hidden, "mixer-norm");
-  if (layout.isFullAttentionLayer(block)) layer.mixer = readAttention(file, format, layout);
+  if (mtp || layout.isFullAttentionLayer(block)) layer.mixer = readAttention(file, format, layout);
   else layer.mixer = readDeltaProduct(file, format, layout);
-  layer.mixerWrite = readFactors(file, 2 * kStreams, "mixer-write");
-  const bool mixes = layout.mixes(block);
+  if (!mtp) layer.mixerWrite = readFactors(file, 2 * kStreams, "mixer-write");
+  const bool mixes = mtp || layout.mixes(block);
   if (!mixes && !layout.dense(block)) return layer;
-  layer.ffnRead = readFactors(file, kStreams, "ffn-read");
+  if (!mtp) layer.ffnRead = readFactors(file, kStreams, "ffn-read");
   layer.ffnNorm = format.norm(file, hidden, "ffn-norm");
-  layer.ffnWrite = readFactors(file, 2 * kStreams, "ffn-write");
+  if (!mtp) layer.ffnWrite = readFactors(file, 2 * kStreams, "ffn-write");
   const uint32_t width = mixes ? layout.expertIntermediateSize : layout.intermediateSize;
   NemoChonkFfnWeights &ffn = layer.ffn.emplace();
   ffn.up = format.projection(file, width, hidden, "ffn-up");
   ffn.down = format.projection(file, hidden, width, "ffn-down");
   if (!mixes) return layer;
   NemoChonkMixtureWeights &mixture = layer.mixture.emplace();
-  mixture.read = readFactors(file, kStreams, "mixture-read");
-  mixture.norm = format.norm(file, hidden, "mixture-norm");
+  if (!mtp) {
+    mixture.read = readFactors(file, kStreams, "mixture-read");
+    mixture.norm = format.norm(file, hidden, "mixture-norm");
+  }
   mixture.latentDown = format.projection(file, latent, hidden, "latent-down");
   mixture.latentUp = format.projection(file, hidden, latent, "latent-up");
   mixture.latentDown.bf16Inputs = mixture.latentUp.bf16Inputs = true;
   mixture.routedNorm = format.norm(file, latent, "routed-norm");
-  mixture.experts = readMoeBlock(file, layout, experts, layout.moeBlock(block));
+  mixture.experts = readMoeBlock(file, layout, experts, mtp ? 0 : layout.moeBlock(block));
   return layer;
 }
 
 } // namespace
+
+bool nemochonkMtp() noexcept {
+  const char *value = std::getenv("SPLASH_NEMOCHONK_MTP");
+  return value && std::string_view(value) == "1";
+}
 
 void requireQwenLayout(const NemoChonkLayout &layout) {
   if (!layout.sizes.valid()) throw WeightStoreError("NemoChonk layout is inconsistent");
@@ -102,6 +111,17 @@ NemoChonkWeights loadTargetWeights(metal::MetalBackend &backend, NemoChonkLayout
         readQwenTargetHead(result, layout, loader, format, [&](WeightFile &file) {
           result.headRead = readFactors(file, kStreams, "head-read");
         });
+        if (std::optional<WeightFile> file = loader.image("mtp.bin")) {
+          NemoChonkMtpWeights &mtp = result.mtp.emplace();
+          const uint32_t hidden = layout.hiddenSize;
+          mtp.tokenNorm = format.norm(*file, hidden, "mtp-token-norm");
+          mtp.hiddenNorm = format.norm(*file, hidden, "mtp-hidden-norm");
+          mtp.project = format.projection(*file, hidden, 2 * hidden, "mtp-project");
+          mtp.block = readLayer(*file, format, layout, {.resident = residentExpertSlots(backend, layout.experts)},
+                                layout.layers);
+          mtp.headNorm = format.norm(*file, hidden, "mtp-head-norm");
+          result.files.push_back(file->finish());
+        }
         return result;
       });
 }

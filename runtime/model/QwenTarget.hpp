@@ -139,6 +139,8 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   std::array<uint32_t, ExecutionLimits::maximumDraftTargetLayers> captureLayerValues{};
   uint32_t captureLayerCount = 0;
   kv::Layout kvLayout{};
+  // Of kvLayout's attention layers, the last ones a prediction block's (NemoChonk's MTP), past the target's layers.
+  uint32_t predictionLayers = 0;
   GdnStateLayout stateLayout{};
   RopeScaling ropeScaling{};
   // What the operators must support, collected from the loaded weights. Decode alone runs the head's projection.
@@ -230,7 +232,7 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
     const bool mixers = singleBlockLayers()
                             ? stateLayout.layers == recurrentLayerCount() &&
                                   kvLayout.attentionLayers == attentionLayerCount()
-                            : stateLayout.layers + kvLayout.attentionLayers == layers &&
+                            : stateLayout.layers + kvLayout.attentionLayers == layers + predictionLayers &&
                                   (!stateLayout.layers || (deltaProduct.heads ? deltaProduct.valid() : gdnShape().valid()));
     return captured() && mixers &&
            kvLayout.kvHeads == attentionKvHeads &&
@@ -527,6 +529,14 @@ public:
   virtual void addHeadBatch(metal::CommandGraph &graph, metal::MetalBuffer hidden,
                             metal::MetalBuffer finalHidden, metal::MetalBuffer logits,
                             uint32_t rows, ops::LinearScratch scratch) const;
+  // Whether the target has a multi-token prediction block (NemoChonk's, SPLASH_NEMOCHONK_MTP=1), whose K/V is kvLayout's last
+  // attention layer.
+  [[nodiscard]] virtual bool predictsTokens() const noexcept { return false; }
+  // That block over each chunk's rows, after the target's layers: of each row's final `hidden` and the token after it
+  // in `tokens`, its K/V and, given `logits` (fp32 [rows][vocabulary]), the logits of the token after that.
+  virtual void addTokenPrediction(metal::CommandGraph &, std::span<const QwenTargetPrefillChunk>,
+                                  const kv::PageStorage &, SpilledKvReads &, std::span<const metal::MetalBuffer>,
+                                  std::span<const metal::MetalBuffer>, metal::MetalBuffer) {}
   // The inputs a family makes itself of the verify rows the draft's selector writes.
   virtual void addVerifyInput(metal::CommandGraph &graph, const QwenVerifyInput &input) const;
   void addEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens,

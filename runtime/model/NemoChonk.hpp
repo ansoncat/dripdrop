@@ -256,12 +256,25 @@ struct NemoChonkLayerWeights final {
   std::optional<NemoChonkFfnWeights> ffn;
   std::optional<NemoChonkMixtureWeights> mixture;
 };
+// The multi-token prediction block after the target's (SPLASH_NEMOCHONK_MTP=1, a GGUF's nextn layer): of a row's readout h and
+// the next token's embedding e, x = eh_proj([enorm(e), hnorm(h)]); then an attention and mixture block of one stream
+// whose mixture reads the FFN's norm; then its head norm before the target's head. Its factors are empty, its experts
+// resident.
+struct NemoChonkMtpWeights final {
+  ops::NormWeights tokenNorm, hiddenNorm;
+  ops::Projection project;
+  NemoChonkLayerWeights block;
+  ops::NormWeights headNorm;
+};
 struct NemoChonkWeights final : QwenTargetWeightsBase {
   NemoChonkLayout layout;
   std::vector<NemoChonkLayerWeights> layers;
   metal::MetalBuffer headRead;
   ops::NormWeights finalNorm;
+  std::optional<NemoChonkMtpWeights> mtp;
 };
+// SPLASH_NEMOCHONK_MTP=1: load and draft with the multi-token prediction block where the file holds one.
+[[nodiscard]] bool nemochonkMtp() noexcept;
 
 // Throws unless the layout's values agree with each other and with the kernels' constants.
 void requireQwenLayout(const NemoChonkLayout &layout);

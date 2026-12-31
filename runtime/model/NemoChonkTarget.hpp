@@ -33,6 +33,10 @@ public:
   void addKvPathCommit(metal::CommandGraph &graph, kv::Layout layout, uint32_t regions, uint32_t extentPages,
                        const ops::LaneTable &pageTables, std::span<const uint32_t> committed, uint32_t laneRows,
                        const metal::MetalBuffer &paths) const override;
+  [[nodiscard]] bool predictsTokens() const noexcept override { return weights_.mtp.has_value(); }
+  void addTokenPrediction(metal::CommandGraph &graph, std::span<const QwenTargetPrefillChunk> chunks,
+                          const kv::PageStorage &kv, SpilledKvReads &spilled, std::span<const metal::MetalBuffer> hidden,
+                          std::span<const metal::MetalBuffer> tokens, metal::MetalBuffer logits) override;
 
 private:
   // QwenTarget::addPrefillLayers drives the members below.
@@ -54,6 +58,10 @@ private:
   [[nodiscard]] static Factors factors(const NemoChonkLayerWeights &layer);
 
   [[nodiscard]] ops::StreamShape streamShape(const PrefillStep &step) const;
+  // The index tables, scratch and FFN buffers of each step, by its place among the command's chunks.
+  void setUp(std::span<PrefillStep> steps, const kv::PageStorage &kv) const;
+  void addTokenPrediction(PrefillStep &step, const metal::MetalBuffer &hidden, const metal::MetalBuffer &tokens,
+                          const metal::MetalBuffer &logits) const;
   // Stages a streamed table's rows, in a host step but where the tokens are there already.
   [[nodiscard]] ops::EmbeddingWeights tokenTable(metal::CommandGraph &graph, metal::MetalBuffer &tokens,
                                                  uint32_t rows, ops::StepKind step, bool written) const override;

@@ -47,6 +47,12 @@ public:
   [[nodiscard]] WeightFile head() { return open(layers_); }
   [[nodiscard]] WeightFile embedding() { return open(layers_ + 1); }
   [[nodiscard]] WeightFile table() { return open(layers_ + 2); }
+  // The image of that name; none where the plan holds none.
+  [[nodiscard]] std::optional<WeightFile> image(std::string_view name) {
+    const auto found = std::ranges::find(*images_, name, &gguf::Image::name);
+    if (found == images_->end()) return std::nullopt;
+    return open(static_cast<size_t>(found - images_->begin()));
+  }
   // A block per MoE layer.
   [[nodiscard]] bool streamsExperts() const noexcept { return experts_.memoryBytes != 0; }
   [[nodiscard]] const ExpertStoreOptions &expertStoreOptions() const noexcept { return experts_; }

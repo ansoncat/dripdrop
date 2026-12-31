@@ -278,6 +278,8 @@ struct Runtime::Impl {
     // RequestFlag bits.
     uint32_t flags = 0;
     std::optional<uint32_t> pendingToken;
+    // The prediction block's token after the pending one, which the next cycle proposes; none after a prompt.
+    std::optional<uint32_t> predictedToken;
     // Its thinking under a budget; none once it ended or without one.
     std::optional<Thinking> thinking;
     // A constrained request's last prompt row, in the residual stream's element, held until its first token is
@@ -401,6 +403,9 @@ struct Runtime::Impl {
   std::vector<std::vector<MetalBuffer>> laneTableViews;
   // Every state lane's penalty words, bound whole: a request's state lane need not be its batch lane.
   MetalBuffer penaltyTable;
+  // Of a target that predictsTokens: its block's logits of a decode step's rows, and each prompt chunk's rows' next
+  // tokens.
+  MetalBuffer predictedLogits, predictionTokens;
   std::unordered_map<uint64_t, Request> requests;
   // Sized for the largest image staged when it was built; reclaimable once no image waits and no start holds it.
   std::shared_ptr<ops::ImageEncoder> vision;
@@ -706,6 +711,17 @@ struct Runtime::Impl {
     pageTableBindings.resize(geometry.target.lanes);
     penaltyTable =
         decodeArena->all(DecodeTensor::PenaltyState);
+    // SPLASH_LOOKUP_WITHOUT_DRAFT=1 verifies lookup copies on a model without a draft; a predicting target always does.
+    const char *lookupAlone = std::getenv("SPLASH_LOOKUP_WITHOUT_DRAFT");
+    chainsAlone = !drafts() && (targetModel->predictsTokens() || (lookupAlone && std::string_view(lookupAlone) == "1"));
+    if (targetModel->predictsTokens()) {
+      predictedLogits = backend.allocateBuffer(uint64_t{geometry.target.stepStorageRows()} *
+                                                   geometry.target.vocabularySize * sizeof(float),
+                                               BufferStorage::Shared, "predicted logits");
+      predictionTokens = backend.allocateBuffer(uint64_t{geometry.prefillChunks} * ExecutionLimits::prefillTokenBudget *
+                                                    sizeof(uint32_t),
+                                                BufferStorage::Shared, "prediction tokens");
+    }
     std::optional<std::pair<ops::MoeShape, uint32_t>> moe;
     if (geometry.target.ffnKind == QwenFfnKind::SparseMoe)
       moe.emplace(geometry.target.moeShape(), geometry.target.moeRouterFormat);
@@ -759,7 +775,7 @@ struct Runtime::Impl {
     measuredLanes = ExecutionLimits::measuredLanes(geometry.target.lanes);
     prefillClasses = operators.prefillRowClasses(moe, geometry.target.hyperConnected());
     if (geometry.target.joinsExperts()) prefillClasses.push_back(geometry.target.expertRows);
-    if (value.verifyRows == VerifyRows::Auto && drafts()) {
+    if (value.verifyRows == VerifyRows::Auto && proposes()) {
       // DSpark's confidences are its own: its lanes' models start from its
       // prior. A DFlash draft's Markov selector (Lightning's Qwen3 DSpark)
       // has no confidence head: its confidences are softmax probabilities,
@@ -821,6 +837,9 @@ struct Runtime::Impl {
 
   // Whether the model decodes with a draft, a DFlash2 draft or DSpark.
   [[nodiscard]] bool drafts() const noexcept { return draftModel || dsparkModel; }
+  // Without a draft, whether a lane's tree may hold a chain: its lookup copy's or the target's prediction's.
+  bool chainsAlone = false;
+  [[nodiscard]] bool proposes() const noexcept { return drafts() || chainsAlone; }
 
   Request &request(uint64_t id) {
     auto found = requests.find(id);
@@ -1836,6 +1855,13 @@ struct Runtime::Impl {
       const uint32_t token = item.inputTokens[index];
       if (token >= geometry.target.vocabularySize) throw std::invalid_argument("prompt token is out of vocabulary");
       tokens[row + index] = token;
+      // ponytail: a prompt's last row takes its own token, and its prediction K/V stays that wrong one.
+      if (predictionTokens) {
+        const uint64_t next = uint64_t{item.logicalPosition} + index + 1;
+        contents<uint32_t>(predictionTokens, "prediction tokens")[uint64_t{chunk} * ExecutionLimits::prefillTokenBudget +
+                                                                  row + index] =
+            next < entry.promptTokens ? entry.tokens[next] : token;
+      }
       const std::array<uint32_t, 3> rotary = ropePosition(entry, item.logicalPosition + index);
       std::copy(rotary.begin(), rotary.end(), positions + (uint64_t{row} + index) * 3);
     }
@@ -2362,6 +2388,14 @@ struct Runtime::Impl {
     }
     const std::vector<MetalBuffer> finalHidden =
         targetModel->addPrefill(graph, modelChunks, kvPages, reads, layers, aneFfn);
+    if (ends && predictionTokens) {
+      std::vector<MetalBuffer> next;
+      for (uint32_t c = 0; c < chunks.size(); ++c)
+        next.push_back(backend.view(predictionTokens, uint64_t{c} * ExecutionLimits::prefillTokenBudget * sizeof(uint32_t),
+                                    ExecutionLimits::prefillTokenBudget * sizeof(uint32_t)));
+      targetModel->addTokenPrediction(graph, modelChunks, kvPages, reads, finalHidden, next, {});
+      for (Request *entry : entries) entry->predictedToken.reset();
+    }
     for (uint32_t c = 0; ends && c < chunks.size(); ++c)
       addDraftContext(graph, chunks, c, (dsparkModel && modelChunks[c].cedCanTrim) ? modelChunks[c].cedWindowFloor : 0u);
 
@@ -2642,7 +2676,8 @@ struct Runtime::Impl {
       // whole tree. Beside a draft it stays off until validated separately: it would branch.
       const bool singleBlock = geometry.target.singleBlockLayers();
       const bool chains = singleBlock && !nemotronTree;
-      tree.children = proposals[lane].forced ? 0 : chains ? 1 : SPLASH_TREE_CHILDREN;
+      // Without a draft the candidate tables are zeros: the tree is the chain alone.
+      tree.children = proposals[lane].forced || !drafts() ? 0 : chains ? 1 : SPLASH_TREE_CHILDREN;
       tree.chain = singleBlock && drafted && !proposals[lane].forced ? 0 : proposals[lane].chain();
       entry.lookupChain.resize(std::min<size_t>(entry.lookupChain.size(), tree.chain));
       // A sampled lane's rows weigh their children in its target's noise, and its acceptance is learned apart.
@@ -2811,13 +2846,14 @@ struct Runtime::Impl {
     if (!entry.grammarChain.empty())
       return proposeForcedChain(lane, entry.grammarChain, depth);
     LaneProposals proposals = proposeLookup(entry, lane, depth);
+    if (!proposals.chain() && depth && entry.predictedToken) proposals = proposePrediction(*entry.predictedToken, lane);
     // Without a draft the lookup chain is the lane's tree; DSpark's is a
     // chain, beside which a lookup chain grows none (chooseDSparkChain).
     proposals.alone = !drafts();
     if (dsparkModel) chooseDSparkChain(entry, proposals, depth);
     // Nemotron-H verifies a lookup chain only as the lane's whole tree (encodeDraftBatchGraph). One that still needs
     // the draft is dropped here, before the step's rows are chosen, so that they are the draft's alone.
-    else if (geometry.target.singleBlockLayers() && proposals.chain()) {
+    else if (drafts() && geometry.target.singleBlockLayers() && proposals.chain()) {
       if (LookupAcceptance::needsDraft(proposals.chances, depth + 1)) {
         entry.lookupChain.clear();
         proposals = {};
@@ -2849,6 +2885,16 @@ struct Runtime::Impl {
     }
     entry.lookupChain.clear();
     proposals = {};
+  }
+
+  // A chain of the prediction block's token. ponytail: a fixed chance, near llama.cpp's acceptance of Flash's; learn
+  // it as lookupAcceptance does if the budget needs it.
+  LaneProposals proposePrediction(uint32_t token, uint32_t lane) {
+    constexpr float kChance = 0.6F;
+    *contents<uint32_t>(decodeArena->get(lane, DecodeTensor::ChainTokens), "chain tokens") = token;
+    std::fill_n(contents<float>(decodeArena->get(lane, DecodeTensor::ChainRates), "chain rates"),
+                SPLASH_TREE_AGREEMENTS, kChance);
+    return {.chances = {kChance}};
   }
 
   // The target selects every token of a forced chain once the path before it is accepted, so each has chance 1.
@@ -3009,6 +3055,28 @@ struct Runtime::Impl {
   void encodeTargetDecodeForward(CommandGraph &graph, std::span<Request *const> entries,
                                  std::span<const ModelBatchItem> items, const ops::StepRows &step,
                                  SpilledKvReads &reads) {
+    withDecodeChunk(entries, items, step, [&](const QwenTargetPrefillChunk &chunk) {
+      static_cast<void>(
+          targetModel->addPrefill(graph, std::span(&chunk, 1), kvPages, reads, {0, geometry.target.layers}, nullptr));
+    });
+  }
+
+  // The prediction block over a verify's rows, once the lanes accepted theirs: of each row's final hidden and its
+  // selection, which for a retained row is the token after it.
+  void encodeTokenPrediction(CommandGraph &graph, std::span<Request *const> entries,
+                             std::span<const ModelBatchItem> items, const ops::StepRows &step) {
+    withDecodeChunk(entries, items, step, [&](const QwenTargetPrefillChunk &chunk) {
+      SpilledKvReads reads;
+      const MetalBuffer hidden = decodeArena->all(DecodeTensor::FinalHidden),
+                        tokens = decodeArena->all(DecodeTensor::OutputTokens);
+      targetModel->addTokenPrediction(graph, std::span(&chunk, 1), kvPages, reads, std::span(&hidden, 1),
+                                      std::span(&tokens, 1), predictedLogits);
+    });
+  }
+
+  template <class Use>
+  void withDecodeChunk(std::span<Request *const> entries, std::span<const ModelBatchItem> items,
+                       const ops::StepRows &step, Use use) {
     if (entries.empty() || entries.size() > kLaneCount || entries.size() != items.size() ||
         step.lanes != entries.size())
       throw std::invalid_argument("invalid target decode step");
@@ -3046,8 +3114,7 @@ struct Runtime::Impl {
     decode.logits = decodeArena->all(DecodeTensor::Logits);
     decode.ranks = headRanks(entries, step.rows);
     const QwenTargetPrefillChunk chunk{buffers, sequences, step.rows, &decode};
-    static_cast<void>(
-        targetModel->addPrefill(graph, std::span(&chunk, 1), kvPages, reads, {0, geometry.target.layers}, nullptr));
+    use(chunk);
   }
 
   void encodeTargetVerifyBatchPolicy(CommandGraph &graph,
@@ -3239,6 +3306,7 @@ struct Runtime::Impl {
                           std::span<const uint32_t> maximumRetained, const ops::StepRows &step) {
     encodeTargetVerifyBatchPolicy(graph, entries, step);
     encodeBatchAcceptance(graph, entries, maximumRetained, step);
+    if (predictedLogits) encodeTokenPrediction(graph, entries, items, step);
     if (geometry.target.pagedAttention())
       encodeKvPathCommit(graph, entries, items, step);
     encodeTargetStateCommit(graph, entries, items, step);
@@ -3339,6 +3407,19 @@ struct Runtime::Impl {
                                             laneResult.retainedRows);
     }
     deriveDraftAhead(lanes.first(items.size()), items);
+    for (uint32_t lane = 0; predictedLogits && lane < items.size(); ++lane) {
+      DecodeLaneResult &laneResult = lanes[lane];
+      // The row after the lane's last retained one: its selection is the next anchor.
+      const uint32_t row = laneResult.rows.first + std::bit_width(laneResult.retainedRows) - 1;
+      const float *logits = contents<float>(predictedLogits, "predicted logits") +
+                            uint64_t{row} * geometry.target.vocabularySize;
+      // ponytail: a host argmax over the vocabulary; greedy only, the GPU's if a profile shows it.
+      laneResult.request->predictedToken =
+          laneResult.failure.empty()
+              ? std::optional<uint32_t>(static_cast<uint32_t>(
+                    std::max_element(logits, logits + geometry.target.vocabularySize) - logits))
+              : std::nullopt;
+    }
     // Only a cycle whose every lane commits teaches, and nothing learns under --verify-rows all, so that cycles repeat.
     bool commits = true;
     for (uint32_t lane = 0; lane < items.size(); ++lane)
@@ -4118,8 +4199,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
     const std::optional<ops::ThinkingCutoff> &cutoff = policy.thinkingCutoff;
     const uint32_t rowCap = impl_->nemotronMaxRows;
     const uint32_t left = impl_->verifyBudget ? remaining : rowCap;
-    // Without a draft (neither DFlash2 nor DSpark), the anchor alone.
-    depths[lane] = impl_->drafts()
+    // Without a draft (neither DFlash2 nor DSpark) nor chainsAlone, the anchor alone.
+    depths[lane] = impl_->proposes()
                        ? std::min({left, rowCap, cutoff && cutoff->row ? cutoff->row + 1 : rowCap}) - 1
                        : 0;
     proposals[lane] = impl_->proposeChain(entry, lane, policy, depths[lane]);
@@ -4160,7 +4241,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
 #endif
   // Whether the cycle runs its draft, and whether its tail runs the next one's. Only a whole batch may skip either; a
   // mixed one needs the draft's chances. A forced step is timed with both.
-  bool drafted = impl_->forcedStep.has_value(), ahead = drafted;
+  // Without a draft there is none to run, and its zeroed candidates are no agreements to learn.
+  bool drafted = impl_->forcedStep.has_value() && impl_->drafts(), ahead = drafted;
   for (uint32_t lane = 0; lane < width; ++lane) {
     const ModelBatchItem &item = items[lane];
     Impl::Request &entry = *requests[lane];
@@ -4172,7 +4254,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
     const uint32_t most = std::min(step.laneCap, step.rows - (width - 1));
     laneResult.maximumRetained = std::min(remaining, most);
     laneResult.forcedChain = proposals[lane].forced;
-    drafted = drafted || LookupAcceptance::needsDraft(proposals[lane].chances, std::min(most, holds[lane]));
+    drafted = drafted ||
+              (impl_->drafts() && LookupAcceptance::needsDraft(proposals[lane].chances, std::min(most, holds[lane])));
     // The next step is not chosen yet and may give the lane a whole block.
     const std::vector<float> next = impl_->nextCopyChances(entry, laneResult.maximumRetained);
     ahead = ahead || LookupAcceptance::needsDraft(next, kDecodeRows);

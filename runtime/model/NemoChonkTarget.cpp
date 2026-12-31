@@ -7,6 +7,7 @@
 #include "ops/MoE.hpp"
 #include "ops/Normalization.hpp"
 #include "ops/PageStorage.hpp"
+#include "ops/RowCopy.hpp"
 #include "ops/TokenAttention.hpp"
 #include "ops/TokenIndexer.hpp"
 
@@ -94,6 +95,11 @@ std::vector<metal::MetalBuffer> NemoChonkTarget::addPrefill(metal::CommandGraph 
                                                             QwenPrefillLayers layers, ops::AneFfn *aneFfn) {
   std::vector<PrefillStep> steps = prefillSteps<PrefillStep>(graph, chunks, kv, spilled, layers, aneFfn);
   if (pairsExperts_ && steps.front().decode) graph.overlap();
+  setUp(steps, kv);
+  return addPrefillLayers(std::span(steps), *this, layers);
+}
+
+void NemoChonkTarget::setUp(std::span<PrefillStep> steps, const kv::PageStorage &kv) const {
   for (uint32_t index = 0; index < steps.size(); ++index) {
     PrefillStep &step = steps[index];
     std::vector<metal::MetalBuffer> tables;
@@ -110,7 +116,84 @@ std::vector<metal::MetalBuffer> NemoChonkTarget::addPrefill(metal::CommandGraph 
       step.ffn.laneRows = step.buffers.laneRows;
     }
   }
-  return addPrefillLayers(std::span(steps), *this, layers);
+}
+
+void NemoChonkTarget::addTokenPrediction(metal::CommandGraph &graph, std::span<const QwenTargetPrefillChunk> chunks,
+                                         const kv::PageStorage &kv, SpilledKvReads &spilled,
+                                         std::span<const metal::MetalBuffer> hidden,
+                                         std::span<const metal::MetalBuffer> tokens, metal::MetalBuffer logits) {
+  std::vector<PrefillStep> steps =
+      prefillSteps<PrefillStep>(graph, chunks, kv, spilled, {0, geometry_.layers}, nullptr);
+  setUp(steps, kv);
+  for (uint32_t index = 0; index < steps.size(); ++index)
+    addTokenPrediction(steps[index], hidden[index], tokens[index], logits);
+}
+
+// One stream that each pass reads, and adds its branch to, alone: of x, h = x + attention(attn_norm(x)), then
+// h + shared(ffn_norm(h)) + latent_up(routed_norm(experts(latent_down(ffn_norm(h))))), as llama.cpp's build_mtp.
+void NemoChonkTarget::addTokenPrediction(PrefillStep &step, const metal::MetalBuffer &hidden,
+                                         const metal::MetalBuffer &tokens, const metal::MetalBuffer &logits) const {
+  const NemoChonkMtpWeights &mtp = *weights_.mtp;
+  const NemoChonkLayerWeights &layer = mtp.block;
+  const NemoChonkMixtureWeights &mixture = *layer.mixture;
+  const NemoChonkFfnWeights &ffn = *layer.ffn;
+  const QwenTargetPrefillBuffers &b = step.buffers;
+  const NemoChonkScratch &s = step.scratch;
+  const ops::Linear &linear = this->linear(step);
+  metal::CommandGraph &graph = step.graph;
+  const uint32_t rows = step.rows, width = geometry_.hiddenSize;
+  const ops::StreamShape shape = streamShape(step);
+  constexpr ops::StreamFactors first{1.0F};
+  step.attentionLayer = geometry_.kvLayout.attentionLayers - 1;
+  addEmbedding(graph, tokens, b.hidden[0], rows, step.decode ? ops::StepKind::Decode : ops::StepKind::Prefill);
+  ops::Normalization::addRms(graph, b.hidden[0], mtp.tokenNorm, b.normalized, width, rows);
+  ops::Normalization::addRms(graph, hidden, mtp.hiddenNorm, s.routerInput, width, rows);
+  ops::RowCopy::add(graph, b.normalized, {0, width}, b.denseIntermediate, {0, 2 * width}, rows, width);
+  ops::RowCopy::add(graph, s.routerInput, {0, width}, b.denseIntermediate, {0, 2 * width, width}, rows, width);
+  linear.addProjection(graph, b.denseIntermediate, mtp.project, b.hidden[0], rows, b.linearScratch);
+  ops::HyperConnection::addInit(graph, b.hidden[0], s.streams,
+                                {.hidden = shape.hidden, .streams = shape.streams, .streamElement = shape.element},
+                                rows);
+  const NemoChonkAttentionWeights &attention = std::get<NemoChonkAttentionWeights>(layer.mixer);
+  step.normalized = ops::StreamMix::add(
+      graph, s.streams, {.reads = {{first, {layer.mixerNorm, b.normalized, b.linearScratch}}}}, shape, rows)[0];
+  addMixer(step, attention);
+  // A prompt's rows need only their K/V and index keys.
+  // ponytail: a prompt chunk still runs the attention past its store; a store-only mixer if prefill shows it.
+  if (!logits) return;
+  const ops::LinearPlan up = linear.plan(ffn.up, rows, ops::LinearEpilogue::ClampedSquare);
+  const ops::LinearPlan down = linear.plan(mixture.latentDown, rows);
+  const bool coded = up.int8Input() != ops::LinearInput::Plain;
+  const std::array<ops::PreparedInput, 2> read = ops::StreamMix::add(
+      graph, s.streams,
+      {.writes = {{s.mixerOutput, first}},
+       .reads = {{first, {layer.ffnNorm, s.routerInput, b.linearScratch, down.input()}},
+                 {first, {layer.ffnNorm, b.normalized, b.linearScratch, coded ? up.int8Input() : up.input(), coded}}},
+       .stores = false},
+      shape, rows);
+  linear.add(graph, {.input = s.routerInput, .output = s.latentInput, .scratch = b.linearScratch, .prepared = read[0]},
+             mixture.latentDown, down);
+  ops::MoE::addRouting(graph, step.ffn, mixture.experts, *step.moe);
+  linear.add(graph,
+             {.input = b.normalized, .output = b.denseIntermediate, .scratch = b.linearScratch, .prepared = read[1]},
+             ffn.up, up);
+  linear.addProjection(graph, b.denseIntermediate, ffn.down, s.ffnOutput, rows, b.linearScratch);
+  ops::MoE::addRouted(graph, step.ffn, mixture.experts, *step.moe);
+  const ops::LinearPlan latentUp = linear.plan(mixture.latentUp, rows, ops::LinearEpilogue::Residual);
+  const ops::PreparedInput routed =
+      ops::Normalization::addRms(graph, s.routedOutput, mixture.routedNorm, s.latentInput, geometry_.expertInputSize,
+                                 rows, b.linearScratch, latentUp.input());
+  linear.add(graph,
+             {.input = s.latentInput, .output = s.ffnOutput, .residual = s.ffnOutput, .scratch = b.linearScratch,
+              .prepared = routed},
+             mixture.latentUp, latentUp);
+  const ops::PreparedInput head = ops::StreamMix::add(
+      graph, s.streams,
+      {.writes = {{s.mixerOutput, first}, {s.ffnOutput, first}},
+       .reads = {{first, {mtp.headNorm, b.hidden[0], b.linearScratch,
+                          linear.plan(vocabularyProjection(), rows).input()}}}},
+      shape, rows)[0];
+  addHead(graph, linear, b.hidden[0], logits, rows, b.linearScratch, head);
 }
 
 ops::StreamShape NemoChonkTarget::streamShape(const PrefillStep &step) const {
@@ -144,9 +227,10 @@ void NemoChonkTarget::addPrefillLayer(PrefillStep &step, uint32_t block) const {
   const NemoChonkScratch &s = step.scratch;
   const ops::Linear &linear = this->linear(step);
   const auto input = [&](const ops::Projection &projection) { return linear.plan(projection, step.rows).input(); };
-  // The draft reads the readout of the rows it captures. Attention and a mixture take every row.
+  // The draft reads the readout of the rows it captures, the prediction block every row's. Attention and a mixture
+  // take every row.
   planOutputRows(step, block,
-                 layer.mixture || std::holds_alternative<NemoChonkAttentionWeights>(layer.mixer) ||
+                 layer.mixture || weights_.mtp || std::holds_alternative<NemoChonkAttentionWeights>(layer.mixer) ||
                      std::ranges::any_of(step.sequences, [](const QwenTargetPrefillSequence &sequence) {
                        return !sequence.captures.empty();
                      }));
@@ -378,9 +462,18 @@ void NemoChonkTarget::addKvPathCommit(metal::CommandGraph &graph, kv::Layout lay
 QwenTargetGeometry qwenTargetGeometry(const NemoChonkWeights &weights, std::span<const uint32_t> captureLayers) {
   QwenTargetGeometry geometry(weights.layout, captureLayers);
   geometry.kvLayout = weights.layout.kvLayout();
+  // The multi-token prediction block's K/V is the last attention layer's, which the target's layers never read.
+  if (weights.mtp) ++geometry.kvLayout.attentionLayers, geometry.predictionLayers = 1;
   geometry.stateLayout = weights.layout.gdnStateLayout();
   std::vector<const ops::BlockMoeWeights *> experts;
-  for (const NemoChonkLayerWeights &layer : weights.layers) {
+  std::vector<const NemoChonkLayerWeights *> layers;
+  for (const NemoChonkLayerWeights &layer : weights.layers) layers.push_back(&layer);
+  if (weights.mtp) {
+    layers.push_back(&weights.mtp->block);
+    geometry.include(weights.mtp->project);
+  }
+  for (const NemoChonkLayerWeights *each : layers) {
+    const NemoChonkLayerWeights &layer = *each;
     std::visit([&](const auto &mixer) { includeMixer(geometry, mixer); }, layer.mixer);
     if (layer.ffn) {
       geometry.include(layer.ffn->up);
