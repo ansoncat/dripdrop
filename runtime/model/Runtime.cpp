@@ -670,6 +670,8 @@ struct Runtime::Impl {
       throw std::invalid_argument(
           "model runtime resources do not match the loaded model");
     }
+    if (targetModel->predictsTokens() != (model.descriptor.predictionLayers != 0))
+      throw std::invalid_argument("SPLASH_NEMOCHONK_MTP=1 needs a NemoChonk GGUF with a nextn layer and no draft");
     if (value.model.draft.layout.dflash())
       // The draft runs without the adapter, and reads a split head by its leading bits.
       draftModel.emplace(value.model.draft, geometry.draft.longestBlock, value.backend, operators,
@@ -2941,9 +2943,10 @@ struct Runtime::Impl {
     auto *rates = contents<float>(decodeArena->get(lane, DecodeTensor::ChainRates), "chain rates");
     for (uint32_t at = 0; at < chain.size(); ++at) {
       tokens[at] = chain[at];
+      // Without a draft the zeroed candidate tables are no agreement, whatever the GPU's tree reads of them.
       for (uint32_t agreement = 0; agreement < SPLASH_TREE_AGREEMENTS; ++agreement)
-        rates[at * SPLASH_TREE_AGREEMENTS + agreement] =
-            lookupAcceptance.rate(samples, length, at, static_cast<LookupAgreement>(agreement));
+        rates[at * SPLASH_TREE_AGREEMENTS + agreement] = lookupAcceptance.rate(
+            samples, length, at, drafts() ? static_cast<LookupAgreement>(agreement) : LookupAgreement::Unknown);
     }
     entry.lookupLength = length;
     // A copy: its index grows when the cycle's selections commit.
@@ -3067,8 +3070,15 @@ struct Runtime::Impl {
                              std::span<const ModelBatchItem> items, const ops::StepRows &step) {
     withDecodeChunk(entries, items, step, [&](const QwenTargetPrefillChunk &chunk) {
       SpilledKvReads reads;
-      const MetalBuffer hidden = decodeArena->all(DecodeTensor::FinalHidden),
-                        tokens = decodeArena->all(DecodeTensor::OutputTokens);
+      const MetalBuffer hidden = decodeArena->all(DecodeTensor::FinalHidden), tokens = predictionTokens;
+      // A row the step lays out but no lane uses, or one a mask left without a token, holds no token of the
+      // vocabulary, which a streamed token table refuses: such rows' predictions are never read.
+      graph.host([output = decodeArena->all(DecodeTensor::OutputTokens), tokens, rows = step.rows,
+                  vocabulary = geometry.target.vocabularySize] {
+        const auto *from = static_cast<const uint32_t *>(output.contents());
+        auto *to = static_cast<uint32_t *>(tokens.contents());
+        for (uint32_t row = 0; row < rows; ++row) to[row] = from[row] < vocabulary ? from[row] : 0;
+      }, {}, metal::HostStepGpu::Awake);
       targetModel->addTokenPrediction(graph, std::span(&chunk, 1), kvPages, reads, std::span(&hidden, 1),
                                       std::span(&tokens, 1), predictedLogits);
     });
@@ -3415,7 +3425,7 @@ struct Runtime::Impl {
                             uint64_t{row} * geometry.target.vocabularySize;
       // ponytail: a host argmax over the vocabulary; greedy only, the GPU's if a profile shows it.
       laneResult.request->predictedToken =
-          laneResult.failure.empty()
+          laneResult.failure.empty() && laneResult.request->unreadableBlocks.empty()
               ? std::optional<uint32_t>(static_cast<uint32_t>(
                     std::max_element(logits, logits + geometry.target.vocabularySize) - logits))
               : std::nullopt;
@@ -4257,8 +4267,9 @@ Runtime::decodeAsync(const BatchPlan &plan,
     drafted = drafted ||
               (impl_->drafts() && LookupAcceptance::needsDraft(proposals[lane].chances, std::min(most, holds[lane])));
     // The next step is not chosen yet and may give the lane a whole block.
-    const std::vector<float> next = impl_->nextCopyChances(entry, laneResult.maximumRetained);
-    ahead = ahead || LookupAcceptance::needsDraft(next, kDecodeRows);
+    ahead = ahead || (impl_->drafts() &&
+                      LookupAcceptance::needsDraft(impl_->nextCopyChances(entry, laneResult.maximumRetained),
+                                                   kDecodeRows));
     if (const auto cutoff = Impl::samplingPolicy(entry).thinkingCutoff) {
       laneResult.endDrafts = cutoff->replacedProposals();
       laneResult.ownSelections = std::min(cutoff->row, ExecutionLimits::targetVerifyRows);
@@ -4323,7 +4334,7 @@ Runtime::decodeAsync(const BatchPlan &plan,
   std::vector<ModelBatchItem> copiedItems(items.begin(), items.end());
   Impl *impl = impl_.get();
   // Measured step costs take samples from unconstrained cycles only; a cost line takes both. Both price the draft.
-  const bool samples = !impl_->forcedStep && drafted && (impl_->costLine || (impl_->stepCosts && !constrained));
+  const bool samples = !impl_->forcedStep && (drafted || !impl_->drafts()) && (impl_->costLine || (impl_->stepCosts && !constrained));
   auto finish = [impl, lanes = std::move(lanes), reads, items = std::move(copiedItems), step,
                  planned = samples ? std::optional(planned) : std::nullopt,
                  constrained](CommandTiming timing) mutable {
@@ -5116,7 +5127,12 @@ ModelMemoryPlan memoryPlanOf(const ModelDescriptor &descriptor, ops::GdnStateFor
   const uint64_t tables = decodePageTableBytes(geometry, 1);
   return {states.laneBytes(),
           plannedPrefillBytes(geometry, operators),
-          plannedDecodeBytes(geometry, operators) + geometry.target.draftScratchBytes(),
+          plannedDecodeBytes(geometry, operators) + geometry.target.draftScratchBytes() +
+              // The prediction block's logits and prompt tokens, which Impl allocates beside the arenas.
+              (geometry.target.predictionLayers
+                   ? uint64_t{geometry.target.stepStorageRows()} * geometry.target.vocabularySize * sizeof(float) +
+                         uint64_t{geometry.prefillChunks} * ExecutionLimits::prefillTokenBudget * sizeof(uint32_t)
+                   : 0),
           geometry.target.lanes,
           tables,
           decodePageTableBytes(geometry, geometry.target.kvLayout.blockPages()) - tables,

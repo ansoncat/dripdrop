@@ -1690,7 +1690,11 @@ bool ModelDescriptor::valid() const noexcept {
                  // A family whose drafts choose the mask token holds its draft's.
                  (!layout.draftChoosesMaskToken() ||
                   (layout.maskToken >= layout.firstDraftMaskToken && layout.maskToken <= layout.lastDraftMaskToken)))) &&
-               layout.kvLayout() == targetKvLayout &&
+               [&] {
+                 kv::Layout kv = layout.kvLayout();
+                 kv.attentionLayers += predictionLayers;
+                 return kv;
+               }() == targetKvLayout &&
                layout.gdnStateLayout() == stateLayout.target;
       },
       target);
@@ -1929,6 +1933,10 @@ ModelDescriptor inspectModelRoot(const std::filesystem::path &root) {
     NSDictionary *draft = hasDraft && !dspark ? readObject(root / "draft" / "config.json", "draft config") : nil;
     ModelDescriptor result = describeSourceModel(std::move(name), targetFormat, visionFormat, config, draft);
     if (dspark) result = withDSpark(std::move(result), *dspark);
+    if (std::holds_alternative<NemoChonkLayout>(result.target) && !hasDraft && nemochonkMtp()) {
+      result.predictionLayers = 1;
+      ++result.targetKvLayout.attentionLayers;
+    }
     if (!hasDraft && !std::holds_alternative<NemotronHLayout>(result.target) &&
         !std::holds_alternative<DeepSeek41Layout>(result.target) && !std::holds_alternative<NemoChonkLayout>(result.target))
       throw std::invalid_argument("the model's root holds no draft/ for its DFlash2 draft");

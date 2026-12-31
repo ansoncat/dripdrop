@@ -84,6 +84,8 @@ struct ModelDescriptor final {
   ops::VisionLayout vision;
   ModelCapabilities capabilities;
   kv::Layout targetKvLayout;
+  // NemoChonk's multi-token prediction block (SPLASH_NEMOCHONK_MTP=1, no draft): its K/V is targetKvLayout's last layer.
+  uint32_t predictionLayers = 0;
   CompositeStateLayout stateLayout;
   TargetSource targetSource{};
   VisionSource visionSource{};

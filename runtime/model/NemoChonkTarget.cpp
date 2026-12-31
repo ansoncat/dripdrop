@@ -485,7 +485,16 @@ QwenTargetGeometry qwenTargetGeometry(const NemoChonkWeights &weights, std::span
       experts.push_back(&layer.mixture->experts);
     }
   }
-  geometry.finish(experts, weights.logitsProjection);
+  // The target's experts alone choose the MoE kernels, so that the prediction block changes none of the target's bits;
+  // one whose experts would need others is refused.
+  const size_t target = experts.size() - (weights.mtp ? 1 : 0);
+  geometry.finish(std::span(experts).first(target), weights.logitsProjection);
+  if (weights.mtp && (ops::moeRouterFormat(experts) != geometry.moeRouterFormat ||
+                      ops::moeInt8Routes(experts) != geometry.moeInt8Routes ||
+                      ops::moeCodedIntermediate(experts) != geometry.moeCodedIntermediate ||
+                      ops::moeGridLookupExperts(experts) != geometry.moeGridLookupExperts ||
+                      weights.mtp->block.mixture->experts.gate.routed.isTrellis() != geometry.moeTrellisExperts))
+    throw std::invalid_argument("the multi-token prediction block's experts need other MoE kernels than the target's");
   return geometry;
 }
 
