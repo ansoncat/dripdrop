@@ -16,6 +16,7 @@ DripDrop 是 [incoai/splash](https://github.com/incoai/splash) 的 fork（Apache
 - **NVIDIA Nemotron 3.5 Lightning 與 Nemotron-Labs Cascade-3**（30B-A3B）：只支援文字，草稿要自己下載。Lightning 用 NVIDIA 的 NVFP4 DSpark 草稿（安裝時轉成 BF16），Cascade-3 用社群的 DFlash2 草稿（leventct 或 latencylabs）（[說明](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)）。
 - **DeepSeek-V4.1-Flash** 與 DSpark 草稿：來自上游未合併的
   [incoai/splash#619](https://github.com/incoai/splash/pull/619)（Thomas Zenkel），我們移植到 1.9.3 並修正（[下面](#deepseek-v41-flash)）。
+- **Mistral 5 Flash**（NemoChonk-Flash-422B-A24B）：expert 從 SSD 串流；可用 GGUF 內的 nextn 層做多 token 預測（`SPLASH_NEMOCHONK_MTP=1`）（[說明](docs/dripdrop.md#mistral-5-flash)）。
 - **Qwen3.8-Flash-Next control vector**（[下面](#flash-next-control-vector)），不打算送上游。
 
 另外改了一項上游行為：串流 expert 照 1.8.2 的方式預讀，不是 decode 時一次只讀一個（[說明](docs/dripdrop.md#streamed-expert-read-ahead)）。Nemotron 3.5 各模型與 DeepSeek-V4.1 最多同時 8 個請求；上游的模型最多 64 個。
@@ -89,12 +90,12 @@ decode 速度（tok/s；四次的中位數，greedy、關思考、快取命中 0
 
 ## 安裝預先編譯版
 
-[1.9.3-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.9.3-dripdrop.1)：
+[1.9.3-dripdrop.2](https://github.com/ansoncat/dripdrop/releases/tag/1.9.3-dripdrop.2)：
 Apple silicon、macOS 26.4 以上，沒有簽章。裝成 `dripdrop` 指令（在 `~/.local`），不會蓋掉
 Homebrew 的 `splash` 或先前裝的 `splash-nemotron`。
 
 ```bash
-curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.3-dripdrop.1/install.sh | sh
+curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.3-dripdrop.2/install.sh | sh
 dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 ```
 

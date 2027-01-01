@@ -19,6 +19,7 @@ the formats below:
 | Nemotron-3.5 (Bolt, Super) | 256K / 1M | Text, images, video ([DripDrop](dripdrop.md)) |
 | Nemotron-3.5 (Lightning, Cascade-3) | 256K / 1M | Text ([DripDrop](dripdrop.md)) |
 | DeepSeek-V4.1-Flash | 1,048,576 tokens | Text ([DripDrop](dripdrop.md)) |
+| Mistral 5 Flash (NemoChonk-Flash-422B-A24B) | What memory leaves (82K on 64 GB) | Text ([DripDrop](dripdrop.md#mistral-5-flash)) |
 
 | Format | Section |
 | --- | --- |

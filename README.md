@@ -27,6 +27,9 @@
 >   [incoai/splash#619](https://github.com/incoai/splash/pull/619) by
 >   Thomas Zenkel (not merged upstream), ported to 1.9.3 with fixes and an
 >   opt-in CED prefill ([DeepSeek-V4.1](docs/dripdrop.md#deepseek-v41-flash)).
+> - **Mistral 5 Flash (NemoChonk-Flash-422B-A24B)**, its experts streamed from
+>   the SSD, with optional multi-token prediction from the GGUF's nextn block
+>   ([Mistral 5 Flash](docs/dripdrop.md#mistral-5-flash)).
 > - **A Qwen3.8-Flash-Next control vector**, not proposed upstream
 >   ([control vector](docs/dripdrop.md#qwen38-flash-next-control-vector)).
 >
@@ -96,12 +99,12 @@
 >
 > The desktop app, Homebrew formula and CI badge below are upstream's and
 > don't include these changes. Install the fork's prebuilt
-> [1.9.3-dripdrop.1](https://github.com/ansoncat/dripdrop/releases/tag/1.9.3-dripdrop.1)
+> [1.9.3-dripdrop.2](https://github.com/ansoncat/dripdrop/releases/tag/1.9.3-dripdrop.2)
 > (unsigned; Apple silicon, macOS 26.4 or later) as a `dripdrop` command,
 > beside any Homebrew `splash` or earlier `splash-nemotron`:
 >
 > ```bash
-> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.3-dripdrop.1/install.sh | sh
+> curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.3-dripdrop.2/install.sh | sh
 > dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 > ```
 >

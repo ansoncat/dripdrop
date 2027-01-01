@@ -10,6 +10,7 @@ build's `./splash`; a release installs the same as `dripdrop`.
 - [Nemotron 3.5](#nemotron-35) (Bolt and Super VL)
 - [Nemotron 3.5 Lightning and Cascade-3](#nemotron-35-lightning-and-cascade-3)
 - [DeepSeek-V4.1-Flash](#deepseek-v41-flash)
+- [Mistral 5 Flash](#mistral-5-flash)
 - [Qwen3.8-Flash-Next control vector](#qwen38-flash-next-control-vector)
 - [Streamed-expert read-ahead](#streamed-expert-read-ahead)
 - [Nemotron 3.5 measurements](#nemotron-35-measurements)
@@ -284,6 +285,49 @@ one session:
   `UD-IQ3_XXS` and Flash-Next with `china-v1` matched their pre-port outputs
   word for word.
 
+## Mistral 5 Flash
+
+Upstream 1.9.3 runs Mistral 5 Nano (`NemoChonk-Nano-95B-A7B`). DripDrop adds
+Flash, `mistralai/NemoChonk-Flash-422B-A24B-Preview`: its layer layout, a
+router bias added to the logits over 256 slots, and the gated decay clamped to
+its lower bound. On a 64 GB Mac its experts stream from the SSD.
+
+Which GGUF: `magnitudedev/NemoChonk-Flash-422B-A24B-Preview-GGUF` `IQ2_XXS`
+(124.7 GB, one file). In the maintainer's tests ISTA-DASLab's GSQ-RCO `IQ2_XXS`
+wrote broken Traditional Chinese, both here and on llama.cpp, and Xylolabs'
+`IQ1_M` did too in a quick check here. The magnitudedev file didn't. Flash has
+no draft model.
+
+```bash
+SPLASH_NEMOCHONK_MTP=1 ./splash serve --model local/Flash \
+  --model-dir NemoChonk-Flash-422B-A24B-Preview-IQ2_XXS.gguf \
+  --weights original --activations bf16 --max-memory 46G
+```
+
+Without a draft, two optional sources propose tokens for the target to verify:
+
+- `SPLASH_LOOKUP_WITHOUT_DRAFT=1`: copies from the prompt and output (lookup
+  chains), on any model without a draft.
+- `SPLASH_NEMOCHONK_MTP=N` (1–9): the GGUF's multi-token prediction (nextn)
+  block drafts N tokens a cycle. It also turns on lookup chains. Where a lookup
+  chain and the block disagree on the first token, the block's token is
+  proposed. Past the first token the block reruns over its own output, for one
+  request at a time. The block stays resident (about 6.5 GB with its MXFP4
+  experts), so fewer streamed experts fit.
+
+Measured by the maintainer on an M5 Pro (20-core GPU, 64 GB), `--max-memory
+46G`, `IQ2_XXS` original weights, BF16 activations, int8 KV, thinking on,
+three prompts (English, code, Chinese), runs alternated in one session:
+
+- Decode, greedy: 17.3–18.3 tokens per second without proposals, 19.0–21.2 with
+  `SPLASH_NEMOCHONK_MTP=1` (1.10–1.17×), 18.5–20.5 with lookup chains alone.
+- Depth: 1 was fastest. Depth 2 was 0–9% slower and depth 3 4–16% slower:
+  on this Mac each extra verified row reads experts that missed the cache,
+  15–20 ms a row. Depths 2 and 3 may pay off where the experts fit in memory.
+- Under `--verify-rows auto`, greedy outputs can differ between runs, as they
+  do with Bolt's draft: how many rows a cycle verifies changes, and near-ties
+  can flip. `--verify-rows all` repeated them word for word.
+
 ## Qwen3.8-Flash-Next control vector
 
 Not proposed upstream.
@@ -534,6 +578,16 @@ DeepSeek-V4.1-Flash:
 - `SPLASH_MOE_CLAMP_MATRIX=1` (off by default): clamped SwiGLU experts on the
   matrix tile ([above](#deepseek-v41-flash)). Changes the logits; cache kept
   apart.
+
+Mistral 5 ([above](#mistral-5-flash)):
+
+- `SPLASH_NEMOCHONK_MTP=N` (1–9, off by default): the nextn block drafts N
+  tokens a cycle, on a NemoChonk GGUF that has one and no draft model. Lossless:
+  the target verifies every token.
+- `SPLASH_LOOKUP_WITHOUT_DRAFT=1` (off by default, any model without a draft):
+  lookup chains. Lossless.
+- `SPLASH_CYCLE_TRACE=1`: a diagnostic, one stderr line a decode cycle (rows,
+  time, streamed expert reads).
 
 Paged attention (models other than DeepSeek-V4.1-Flash and Inkling 2):
 
