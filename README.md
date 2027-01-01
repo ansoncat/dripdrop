@@ -8,10 +8,10 @@
 
 > **DripDrop is a fork of [incoai/splash](https://github.com/incoai/splash)**
 > that adds models and features not (yet) upstream, under the same Apache-2.0
-> license, modified by its maintainer. Below this box is upstream's README,
-> with the DeepSeek-V4.1 paragraph from PR #619 under Models; the fork's own
-> documentation is [docs/dripdrop.md](docs/dripdrop.md).
-> 中文說明：[README.zh-TW.md](README.zh-TW.md).
+> license, modified by its maintainer. Below this box is upstream's README;
+> its DeepSeek-V4.1 paragraph under Models is from PR #619. The fork's own
+> documentation, with commands, limits, switches and measurements, is
+> [docs/dripdrop.md](docs/dripdrop.md). 中文說明：[README.zh-TW.md](README.zh-TW.md).
 >
 > What the fork adds:
 >
@@ -19,10 +19,8 @@
 >   NVIDIA's LiLiCorr drafts, RADIO vision, SSD expert streaming and video
 >   input ([Nemotron 3.5](docs/dripdrop.md#nemotron-35)).
 > - **NVIDIA Nemotron 3.5 Lightning and Nemotron-Labs Cascade-3 (30B-A3B)**,
->   text alone. Their drafts aren't installed automatically: NVIDIA's NVFP4
->   DSpark draft for Lightning, which the installer converts to BF16, and
->   leventct's or latencylabs' DFlash2 draft for
->   Cascade-3 ([Lightning and Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)).
+>   text alone, with drafts you download
+>   ([Lightning and Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)).
 > - **DeepSeek-V4.1-Flash with its DSpark drafter**, from
 >   [incoai/splash#619](https://github.com/incoai/splash/pull/619) by
 >   Thomas Zenkel (not merged upstream), ported to 1.9.3 with fixes and an
@@ -33,95 +31,44 @@
 > - **A Qwen3.8-Flash-Next control vector**, not proposed upstream
 >   ([control vector](docs/dripdrop.md#qwen38-flash-next-control-vector)).
 >
-> It also changes one upstream behavior: streamed experts are read ahead as in
-> 1.8.2, not one at a time during decode
-> ([read-ahead](docs/dripdrop.md#streamed-expert-read-ahead)). The Nemotron 3.5
-> models and DeepSeek-V4.1 serve at most 8 requests at once; upstream's models,
-> up to 64.
+> It also changes two upstream behaviors: streamed experts are read ahead as
+> in 1.8.2, and the Nemotron 3.5 models and DeepSeek-V4.1 serve at most 8
+> requests at once, not upstream's 64, whatever the Settings below say
+> ([changes to upstream](docs/dripdrop.md#changes-to-upstream-behavior)).
+> The Nemotron models also refuse `--state-format bf16`.
 >
 > **Measured on one M5 Pro** (20-core GPU, 64 GB) by the maintainer; not
 > upstream's numbers. Decode speed in tokens per second (median of four runs,
-> greedy, thinking off, no cached prompt tokens), and time to first token for
-> the longest prompt; DeepSeek on 1.8.2-dripdrop.1, the others on
-> 1.9.2-dripdrop.1:
+> greedy, thinking off except for Flash, no cached prompt tokens), and time to first token for
+> the longest prompt; releases, footnotes and quality scores are in
+> [measurements](docs/dripdrop.md#measurements):
 >
-> | Model | Weights; activations; KV | Code | English | Chinese | 2K code | 5K notes | 33K doc | 33K TTFT |
-> | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-> | Bolt, resident | NVIDIA 24 GB GGUF; bf16; int8 | 147 | 89 | 71 | 160 | 84 | 76 | 29.0 s |
-> | Super VL, experts streamed, 256K context⁴ | `UD-IQ3_XXS`; bf16; int8 | 55 | 39 | 33 | 46 | 34 | 36 | 42.8 s |
-> | DeepSeek-V4.1-Flash-1214 + DSpark, streamed, CED off¹ | `UD-IQ1_S`; auto (int8 in prefill chunks over 64 rows); bf16 | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 s |
-> | Lightning + NVIDIA DSpark, resident³ | ggml-org `Q8_0`; bf16; int8 | 119 | 82 | 68 | 106 | 69 | 75 | 10.6 s |
-> | Cascade-3 + latencylabs DFlash2, resident³ | bartowski `Q8_0`; bf16; int8 | 95 | 67 | 58 | 94 | 61 | 58 | 11.2 s |
+> | Model | Code | English | Chinese | 2K code | 5K notes | 33K doc | 33K TTFT |
+> | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+> | Bolt, resident | 147 | 89 | 71 | 160 | 84 | 76 | 29.0 s |
+> | Super VL `UD-IQ3_XXS`, streamed | 55 | 39 | 33 | 46 | 34 | 36 | 42.8 s |
+> | DeepSeek-V4.1-Flash-1214 + DSpark, streamed | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 s |
+> | Lightning + NVIDIA DSpark | 119 | 82 | 68 | 106 | 69 | 75 | 10.6 s |
+> | Cascade-3 + latencylabs DFlash2 | 95 | 67 | 58 | 94 | 61 | 58 | 11.2 s |
+> | Mistral 5 Flash, streamed, MTP 1, thinking on¹ | 21 | 21 | 21 | 21 | 18 | 18 | 55.6 s |
 >
-> ¹ With DeepSeek's tokenizer the 5K and 33K prompts are about 4.7K and 28K
-> tokens. In an earlier session, Bolt decoded code at 115–120 tokens per
-> second against 45–46 for llama.cpp b11681 with its DFlash draft and Q8_0
-> Mamba weights, 2.5–2.6× as fast
-> ([Nemotron measurements](docs/dripdrop.md#nemotron-35-measurements)).
+> ¹ Its thinking can't be turned off; its counts include thinking tokens, and
+> its time to first token is to the first thinking token.
 >
-> ³ With the drafts named in the table, which you download and pass with
-> `--draft-model` ([Lightning and Cascade-3](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)).
-> Lightning ran with `SPLASH_DSPARK_MARKOV_Q8=1`. Each prompt carries its own
-> nonce, and how many tokens the draft gets accepted changes with it.
->
-> ⁴ With `--max-memory 46G`.
->
-> Quality on the maintainer's eval suite, from earlier runs on
-> 1.8.0-dripdrop.1; the Qwen rows ran on upstream Splash 1.8.0, for reference.
-> Thinking on. LiveCodeBench and BFCL used temperature 1.0 and top-p 0.95,
-> with effort requested as high. ShellBench and agentic coding ran through
-> Claude Code with 900 s per task. Samples are small, so treat differences of a
-> few questions with caution.
->
-> | Model | LiveCodeBench v6 (80) | BFCL multi-turn miss-param (40) | BFCL irrelevance (60) | ShellBench (20) | Agentic coding, runs passed (5 tasks × 2) |
-> | --- | ---: | ---: | ---: | ---: | ---: |
-> | Bolt (NVIDIA 24 GB) | 62.5% | 47.5% | 78.3% | 20% | 5/10 |
-> | Super VL `UD-IQ3_XXS` | 73.8% | 52.5% | 81.7% | 25% | 4/10 |
-> | DeepSeek-V4.1-Flash-1214 `UD-IQ1_S` | **86.3%** | 37.5% | 68.3% | 15%² | 3/10 |
-> | Qwen3.8-27B (oQ4e) | 67.5% | 47.5% | 78.3% | – | 6/10 |
-> | Qwen4-35B-A3B (`UD-Q4_K_M`) | 57.5% | 50.0% | 71.7% | 35% | **8/10** |
->
-> ² DeepSeek-V4.1-Flash-1214 timed out on 17 of 20 ShellBench tasks.
->
-> On a separate Traditional Chinese test, simplified characters were 0.2% of
-> all Han characters in Bolt's answers, 0.1% in Super's, 6.0% in
-> DeepSeek-V4.1-1214's and 0.03% in DeepSeek-V4.1-1017's.
->
-> | Branch | What it holds |
-> | --- | --- |
-> | `main` (default) | the fork, verified on real models; releases come from here |
-> | `dev` | merges and development, ahead of `main` |
-> | `splash-official` | upstream's `main`, unchanged |
-> | `nemotron`, `ds41-pr619`, `nemotron-1.*` | frozen earlier lines and merges, kept for reference |
->
-> The fork is developed and tested on a single M5 Pro (20-core GPU, 64 GB);
-> see [test hardware and process](docs/dripdrop.md#test-hardware-and-process).
->
-> The desktop app, Homebrew formula and CI badge below are upstream's and
-> don't include these changes. Install the fork's prebuilt
+> Upstream's desktop app, Homebrew formula and CI badge below don't include
+> these changes. Install the fork's prebuilt
 > [1.9.3-dripdrop.2](https://github.com/ansoncat/dripdrop/releases/tag/1.9.3-dripdrop.2)
-> (unsigned; Apple silicon, macOS 26.4 or later) as a `dripdrop` command,
-> beside any Homebrew `splash` or earlier `splash-nemotron`:
+> (unsigned; Apple silicon, macOS 26.4 or later) as a `dripdrop` command, or
+> [build it from source](docs/dripdrop.md#install-and-build):
 >
 > ```bash
 > curl -fsSL https://github.com/ansoncat/dripdrop/releases/download/1.9.3-dripdrop.2/install.sh | sh
 > dripdrop serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
 > ```
 >
-> Or build it from source. It needs macOS 26.4 or later, Xcode 26 or newer
-> with its Metal Toolchain, and Python 3.12–3.14
-> ([build requirements](docs/README.md)):
->
-> ```bash
-> git clone https://github.com/ansoncat/dripdrop.git
-> cd dripdrop
-> make -j4
-> ./splash serve --model nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF --activations bf16
-> ```
->
-> A source build's command is still `./splash`; use it wherever upstream's
-> docs say `splash`. If `make` reports a missing Metal Toolchain, install it
-> with `xcodebuild -downloadComponent MetalToolchain`.
+> The fork is developed and tested on that one Mac
+> ([test hardware and process](docs/dripdrop.md#test-hardware-and-process),
+> [branches](docs/dripdrop.md#branches-and-upstream-releases)).
 
 Splash runs coding agents and OpenAI- or Anthropic-compatible applications
 on a single Mac. It combines [DFlash2](https://inco.ai/blog/dflash2/)
