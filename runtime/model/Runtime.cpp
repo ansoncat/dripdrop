@@ -2873,7 +2873,10 @@ struct Runtime::Impl {
     if (!entry.grammarChain.empty())
       return proposeForcedChain(lane, entry.grammarChain, depth);
     LaneProposals proposals = proposeLookup(entry, lane, depth);
-    if (!proposals.chain() && depth && entry.predictedToken) {
+    // The prediction block's token outranks a lookup chain that starts elsewhere: of Flash's 85 cycles where they
+    // differed, it was right 63 times and the chain 5 (llm-infra _nemochonk_flash/cycle_cost, 01-01).
+    if (depth && entry.predictedToken && (!proposals.chain() || entry.lookupChain.front() != *entry.predictedToken)) {
+      entry.lookupChain.clear();
       proposals = proposePrediction(*entry.predictedToken, lane);
       entry.predictionProposed = true;
     }
