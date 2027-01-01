@@ -88,9 +88,12 @@ NemoChonkLayerWeights readLayer(WeightFile &file, const BlockTargetFormat &forma
 
 } // namespace
 
-bool nemochonkMtp() noexcept {
+bool nemochonkMtp() noexcept { return nemochonkMtpDepth() != 0; }
+
+uint32_t nemochonkMtpDepth() noexcept {
   const char *value = std::getenv("SPLASH_NEMOCHONK_MTP");
-  return value && std::string_view(value) == "1";
+  if (!value || value[0] < '1' || value[0] > '9' || value[1]) return 0;
+  return static_cast<uint32_t>(value[0] - '0');
 }
 
 void requireQwenLayout(const NemoChonkLayout &layout) {

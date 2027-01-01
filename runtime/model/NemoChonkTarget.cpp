@@ -463,7 +463,8 @@ QwenTargetGeometry qwenTargetGeometry(const NemoChonkWeights &weights, std::span
   QwenTargetGeometry geometry(weights.layout, captureLayers);
   geometry.kvLayout = weights.layout.kvLayout();
   // The multi-token prediction block's K/V is the last attention layer's, which the target's layers never read.
-  if (weights.mtp) ++geometry.kvLayout.attentionLayers, geometry.predictionLayers = 1;
+  if (weights.mtp) ++geometry.kvLayout.attentionLayers, geometry.predictionLayers = 1,
+                   geometry.predictionDepth = nemochonkMtpDepth();
   geometry.stateLayout = weights.layout.gdnStateLayout();
   std::vector<const ops::BlockMoeWeights *> experts;
   std::vector<const NemoChonkLayerWeights *> layers;

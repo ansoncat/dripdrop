@@ -273,8 +273,10 @@ struct NemoChonkWeights final : QwenTargetWeightsBase {
   ops::NormWeights finalNorm;
   std::optional<NemoChonkMtpWeights> mtp;
 };
-// SPLASH_NEMOCHONK_MTP=1: load and draft with the multi-token prediction block where the file holds one.
+// SPLASH_NEMOCHONK_MTP=N (1-9): load the multi-token prediction block where the file holds one and draft N tokens a
+// cycle with it, the block run again over its own output past the first.
 [[nodiscard]] bool nemochonkMtp() noexcept;
+[[nodiscard]] uint32_t nemochonkMtpDepth() noexcept;
 
 // Throws unless the layout's values agree with each other and with the kernels' constants.
 void requireQwenLayout(const NemoChonkLayout &layout);

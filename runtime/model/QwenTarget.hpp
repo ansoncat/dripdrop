@@ -141,6 +141,8 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   kv::Layout kvLayout{};
   // Of kvLayout's attention layers, the last ones a prediction block's (NemoChonk's MTP), past the target's layers.
   uint32_t predictionLayers = 0;
+  // The tokens a prediction block drafts a cycle (SPLASH_NEMOCHONK_MTP=N), past the first by running it again.
+  uint32_t predictionDepth = 0;
   GdnStateLayout stateLayout{};
   RopeScaling ropeScaling{};
   // What the operators must support, collected from the loaded weights. Decode alone runs the head's projection.
