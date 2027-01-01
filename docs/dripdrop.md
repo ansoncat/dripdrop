@@ -319,8 +319,12 @@ Measured by the maintainer on an M5 Pro (20-core GPU, 64 GB), `--max-memory
 46G`, `IQ2_XXS` original weights, BF16 activations, int8 KV, thinking on,
 three prompts (English, code, Chinese), runs alternated in one session:
 
-- Decode, greedy: 17.3–18.3 tokens per second without proposals, 19.0–21.2 with
-  `SPLASH_NEMOCHONK_MTP=1` (1.10–1.17×), 18.5–20.5 with lookup chains alone.
+- Decode, greedy, two runs averaged: 17.3–18.3 tokens per second without
+  proposals, 19.0–21.2 with `SPLASH_NEMOCHONK_MTP=1` (1.10–1.17×; code's 1.10×
+  is within the drift between sessions), 18.5–20.5 with lookup chains alone.
+  That run preferred a lookup chain whenever there was one; preferring the
+  block's token where they disagree (as now) then verified 10–25% fewer rows
+  without fewer accepted, measured once, not against no proposals.
 - Depth: 1 was fastest. Depth 2 was 0–9% slower and depth 3 4–16% slower:
   on this Mac each extra verified row reads experts that missed the cache,
   15–20 ms a row. Depths 2 and 3 may pay off where the experts fit in memory.
@@ -582,12 +586,13 @@ DeepSeek-V4.1-Flash:
 Mistral 5 ([above](#mistral-5-flash)):
 
 - `SPLASH_NEMOCHONK_MTP=N` (1–9, off by default): the nextn block drafts N
-  tokens a cycle, on a NemoChonk GGUF that has one and no draft model. Lossless:
-  the target verifies every token.
+  tokens a cycle, on a NemoChonk GGUF that has one and no draft model. The
+  target verifies every token; under `--verify-rows auto` greedy outputs can
+  still differ between runs ([above](#mistral-5-flash)).
 - `SPLASH_LOOKUP_WITHOUT_DRAFT=1` (off by default, any model without a draft):
-  lookup chains. Lossless.
-- `SPLASH_CYCLE_TRACE=1`: a diagnostic, one stderr line a decode cycle (rows,
-  time, streamed expert reads).
+  lookup chains, verified by the target.
+- `SPLASH_CYCLE_TRACE` (any value): a diagnostic, one stderr line a decode
+  cycle (rows, time, streamed expert reads), on a model whose experts stream.
 
 Paged attention (models other than DeepSeek-V4.1-Flash and Inkling 2):
 
