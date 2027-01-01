@@ -3554,6 +3554,25 @@ struct Runtime::Impl {
       laid += lane.rows.rows;
       retained += lane.retained;
     }
+    // ponytail: diagnostic, one stderr line a decode cycle under SPLASH_CYCLE_TRACE=1 (a stats() snapshot a cycle);
+    // fold into /status if it earns a place.
+    static const bool cycleTrace = std::getenv("SPLASH_CYCLE_TRACE") != nullptr;
+    if (const ExpertStore *store = cycleTrace ? model.expertStore() : nullptr) {
+      static ExpertStoreStats::Use last;
+      const ExpertStoreStats::Use now = store->stats().uses[1];
+      std::fprintf(stderr,
+                   "cycle rows=%u retained=%u wall=%.3f gpu=%.3f routed=%llu read=%llu bytes=%llu steps=%llu "
+                   "pickup=%.3f work=%.3f resume=%.3f\n",
+                   laid, retained, timing.wallSeconds * 1e3, timing.gpuSeconds * 1e3,
+                   static_cast<unsigned long long>(now.routed - last.routed),
+                   static_cast<unsigned long long>(now.read - last.read),
+                   static_cast<unsigned long long>(now.readBytes - last.readBytes),
+                   static_cast<unsigned long long>(now.work.count - last.work.count),
+                   now.pickup.totalMilliseconds - last.pickup.totalMilliseconds,
+                   now.work.totalMilliseconds - last.work.totalMilliseconds,
+                   now.resume.totalMilliseconds - last.resume.totalMilliseconds);
+      last = now;
+    }
 #ifdef SPLASH_RUNTIME_INSTRUMENTATION
     for (std::vector<RuntimeInstrumentation::StepChoice> *choices : {&stepChoices, &forcedChoices}) {
       if (choices->empty() || choices->back().wallMilliseconds)
