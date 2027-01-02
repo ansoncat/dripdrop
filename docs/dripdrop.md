@@ -83,14 +83,14 @@ reuse it. The maintainer runs `UD-IQ3_XXS` instead, with its experts streamed
 under `--max-memory 46G` ([choosing a quantization](#choosing-a-quantization-december-2026));
 its files replace `UD-IQ2_XXS` in both paths above.
 
-- Serve Bolt and Super with `--activations bf16`. Since upstream 1.7.2, M5 and
+- Serve Super with `--activations bf16`; for Bolt, `auto` trades decode for
+  prefill ([auto or BF16](#auto-or-bf16-activations)). Since upstream 1.7.2, M5 and
   newer Macs run Q8_0 prefill with int8 activations by default. On our 64 GB
   M5 Pro on 1.7.x, Bolt decoded about 4% slower (fewer draft tokens accepted)
   and its prefill didn't get faster, and Super's automatic context with
   resident experts dropped from 205K to 197K tokens. Since 1.9.3, `auto`
   prefills the official 24 GB Bolt GGUF 8–12% faster than BF16 through block-INT8 experts
-  ([`SPLASH_MOE_RELU2_BLOCK_INT8`](#switches)); decode under `auto` hasn't been
-  measured again.
+  ([`SPLASH_MOE_RELU2_BLOCK_INT8`](#switches)).
 - When the experts don't fit, `--expert-memory auto` streams the routed experts
   from the SSD, as for the other MoE families.
 - Super's native window is 1,048,576 tokens; Splash serves it up to 1,010,000,
@@ -362,6 +362,8 @@ with these changes:
 - CED prefill is opt-in: set `SPLASH_DS41_CED=1` in the server's environment.
   It computes other pages and states than a full prefill, so its persistent
   prefix cache is kept apart from the default one.
+- Serve it with `--activations bf16`: `auto` runs its prefill chunks on int8
+  but didn't make it faster ([auto or BF16](#auto-or-bf16-activations)).
 - A local DSpark GGUF can be passed as `--draft-model` beside `--model-dir`.
 - `SPLASH_MOE_CLAMP_MATRIX=1` in the server's environment (opt-in) runs the
   experts' clamped SwiGLU on the matrix tile. On `1214` `UD-IQ1_S` (auto
@@ -517,18 +519,19 @@ upstream's numbers.
 
 ### Speed
 
-Decode speed in tokens per second (median of four runs, greedy, thinking off except
-for Flash, no cached prompt tokens), and time to first token
-for the longest prompt:
+Decode speed in tokens per second on 1.9.3-dripdrop.2 (median of four runs, two
+in each of two starts, greedy, thinking off except for Flash, no cached prompt
+tokens), and time to first token for the longest prompt. Activations are the
+ones each model is served with ([auto or BF16](#auto-or-bf16-activations)):
 
-| Model | Release | Weights; activations; KV | Code | English | Chinese | 2K code | 5K notes | 33K doc | 33K TTFT |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bolt, resident | 1.9.2-dripdrop.1 | NVIDIA 24 GB GGUF; bf16; int8 | 147 | 89 | 71 | 160 | 84 | 76 | 29.0 s |
-| Super VL, experts streamed, 256K context¹ | 1.9.2-dripdrop.1 | `UD-IQ3_XXS`; bf16; int8 | 55 | 39 | 33 | 46 | 34 | 36 | 42.8 s |
-| DeepSeek-V4.1-Flash-1214 + DSpark, streamed, CED off² | 1.8.2-dripdrop.1 | `UD-IQ1_S`; auto (int8 in prefill chunks over 64 rows); bf16 | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 s |
-| Lightning + NVIDIA DSpark, resident³ | 1.9.2-dripdrop.1 | ggml-org `Q8_0`; bf16; int8 | 119 | 82 | 68 | 106 | 69 | 75 | 10.6 s |
-| Cascade-3 + latencylabs DFlash2, resident³ | 1.9.2-dripdrop.1 | bartowski `Q8_0`; bf16; int8 | 95 | 67 | 58 | 94 | 61 | 58 | 11.2 s |
-| Mistral 5 Flash, streamed, MTP 1, thinking on⁴ | 1.9.3-dripdrop.2 | magnitudedev `IQ2_XXS`; bf16; int8 | 21 | 21 | 21 | 21 | 18 | 18 | 55.6 s |
+| Model | Weights; activations; KV | Code | English | Chinese | 2K code | 5K notes | 33K doc | 33K TTFT |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bolt, resident | unsloth `UD-IQ3_XXS`; auto; int8 | 132 | 79 | 59 | 145 | 72 | 69 | 24.3 s |
+| Super VL, experts streamed, 256K context¹ | `UD-IQ3_XXS`; bf16; int8 | 53 | 39 | 33 | 49 | 37 | 38 | 42.6 s |
+| DeepSeek-V4.1-Flash-1214 + DSpark, streamed, CED off² | `UD-IQ1_S`; bf16; bf16 | 28 | 19 | 19 | 26 | 25 | 20 | 84.5 s |
+| Lightning + NVIDIA DSpark, resident³ | ggml-org `Q8_0`; bf16; int8 | 121 | 83 | 68 | 105 | 70 | 73 | 11.0 s |
+| Cascade-3 + latencylabs DFlash2, resident³ | bartowski `Q8_0`; bf16; int8 | 98 | 68 | 61 | 96 | 65 | 59 | 10.8 s |
+| Mistral 5 Flash, streamed, MTP 1, thinking on⁴ | magnitudedev `IQ2_XXS`; bf16; int8 | 21 | 21 | 21 | 21 | 18 | 18 | 55.6 s |
 
 ¹ With `--max-memory 46G`.
 
@@ -543,8 +546,7 @@ nonce, and how many tokens the draft gets accepted changes with it.
 ⁴ With `SPLASH_NEMOCHONK_MTP=1` and `--max-memory 46G`. `reasoning_effort:
 "none"` doesn't turn off Flash's thinking, so its counts include thinking
 tokens, and its time to first token is to the first thinking token. With its
-tokenizer the 5K and 33K prompts are about 4.6K and 27K tokens. Its four runs
-were two in each of two starts.
+tokenizer the 5K and 33K prompts are about 4.6K and 27K tokens.
 
 #### Bolt against llama.cpp
 
@@ -561,6 +563,28 @@ session; llama.cpp b11681 with its DFlash draft. Decode speed in tok/s:
 Time to first token is 1.6× as fast at 2K, 5K and 33K tokens. llama.cpp runs a
 copy of the official GGUF with the Mamba tensors in Q8_0, since its Metal
 backend doesn't run them in NVFP4; Splash runs the official GGUF.
+
+### Auto or BF16 activations
+
+On 1.9.3-dripdrop.2, in one session, each model started four times, alternating
+`auto` and `bf16` (auto, bf16, bf16, auto), with the prompts above twice per
+start. `auto` against `bf16`:
+
+- Bolt (`UD-IQ3_XXS`): time to first token 20% lower at 5K tokens and 18%
+  lower at 33K. Decode 7–8% slower on the two code prompts, within 4% on the
+  others: the draft's tokens were accepted less often (0.74 against 0.80 on
+  the code prompt), while the decode steps run the same kernels. At 96
+  positions of six prompts over 6K tokens, against BF16: mean KL 0.0035, p99
+  0.031, top token the same at 95 of 96.
+- Lightning and Cascade-3 (`Q8_0`): time to first token 8% and 13% lower at
+  5K, 13% and 17% lower at 33K. Cascade-3 decoded within 2.5% of BF16;
+  Lightning's decode moved up to 10% either way, as much as its own runs
+  spread. Their int8 prefill moves the logits
+  ([later changes](#later-changes)).
+- Super (streamed `UD-IQ3_XXS`) and DeepSeek-V4.1 (streamed `UD-IQ1_S`): no
+  difference beyond 3.5% in decode or 2.5% in time to first token.
+- Mistral 5 Flash (`IQ2_XXS`): `auto` runs BF16 throughout; no int8 path
+  covers its gated experts.
 
 ### Quality
 
@@ -731,7 +755,9 @@ Before a build moves from `dev` to `main`, it goes through these checks:
      sleep during the run.
 4. Every model the fork adds, Lightning, Cascade-3 and Mistral 5 Flash
    included, gets a short smoke check (text, tool calls, images where the model
-   takes them), listed in the release's notes.
+   takes them), listed in the release's notes. Its outputs are compared with
+   the previous build word for word where that build had the model
+   (Mistral 5 Flash first shipped in 1.9.3-dripdrop.2).
 
 Before a release is published, its archive is installed into an empty
 directory, and the packaged server is started offline with an empty home

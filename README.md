@@ -38,18 +38,18 @@
 > The Nemotron models also refuse `--state-format bf16`.
 >
 > **Measured on one M5 Pro** (20-core GPU, 64 GB) by the maintainer; not
-> upstream's numbers. Decode speed in tokens per second (median of four runs,
-> greedy, thinking off except for Flash, no cached prompt tokens), and time to first token for
-> the longest prompt; releases, footnotes and quality scores are in
+> upstream's numbers. Decode speed in tokens per second on 1.9.3-dripdrop.2
+> (median of four runs, greedy, thinking off except for Flash, no cached prompt tokens), and time to first token for
+> the longest prompt; precisions, footnotes and quality scores are in
 > [measurements](docs/dripdrop.md#measurements):
 >
 > | Model | Code | English | Chinese | 2K code | 5K notes | 33K doc | 33K TTFT |
 > | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-> | Bolt, resident | 147 | 89 | 71 | 160 | 84 | 76 | 29.0 s |
-> | Super VL `UD-IQ3_XXS`, streamed | 55 | 39 | 33 | 46 | 34 | 36 | 42.8 s |
-> | DeepSeek-V4.1-Flash-1214 + DSpark, streamed | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 s |
-> | Lightning + NVIDIA DSpark | 119 | 82 | 68 | 106 | 69 | 75 | 10.6 s |
-> | Cascade-3 + latencylabs DFlash2 | 95 | 67 | 58 | 94 | 61 | 58 | 11.2 s |
+> | Bolt `UD-IQ3_XXS`, resident | 132 | 79 | 59 | 145 | 72 | 69 | 24.3 s |
+> | Super VL `UD-IQ3_XXS`, streamed | 53 | 39 | 33 | 49 | 37 | 38 | 42.6 s |
+> | DeepSeek-V4.1-Flash-1214 + DSpark, streamed | 28 | 19 | 19 | 26 | 25 | 20 | 84.5 s |
+> | Lightning + NVIDIA DSpark | 121 | 83 | 68 | 105 | 70 | 73 | 11.0 s |
+> | Cascade-3 + latencylabs DFlash2 | 98 | 68 | 61 | 96 | 65 | 59 | 10.8 s |
 > | Mistral 5 Flash, streamed, MTP 1, thinking on¹ | 21 | 21 | 21 | 21 | 18 | 18 | 55.6 s |
 >
 > ¹ Its thinking can't be turned off; its counts include thinking tokens, and

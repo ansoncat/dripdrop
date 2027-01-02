@@ -44,7 +44,7 @@ make -j4
   維護者日常用 `UD-IQ3_XXS`、`--max-memory 46G` 串流 expert。
 - 兩顆都能從 SSD 串流 expert，也都能看影片：`video_url` 或 `input_video`，base64 MP4／QuickTime；
   每秒 1 幀、最多 128 幀，預設照官方剪掉 70% 的影片 token（`--video-pruning 0.7`；`0` 不剪）。
-- 建議加 `--activations bf16`：1.7.x 實測 int8 activation 讓 Bolt decode 慢約 4%。1.9.3 起 `auto` 讓官方 24 GB Bolt 檔的 prefill 比 bf16 快 8–12%；decode 尚未再量。
+- Super 建議加 `--activations bf16`（`auto` 量不出差別）。Bolt 是取捨：1.9.3-dripdrop.2 同場次，`UD-IQ3_XXS` 用 `auto` 首 token 時間少 18–20%，程式題 decode 慢 7–8%（草稿接受率 0.74 對 0.80；decode 本身走同樣的 kernel），其他題差距在 4% 內；對 bf16 的 KL 平均 0.0035、p99 0.031。官方 24 GB 檔 1.9.3 起 `auto` prefill 快 8–12%。
 - 量化選擇：Bolt 官方 24 GB 檔的專家其實是 IQ2_XXS＋QAD；KL 與抽測（[英文版](docs/dripdrop.md#choosing-a-quantization-december-2026)）
   顯示任務分數沒有跟著 KL 走，維護者維持 Bolt 官方 24 GB 檔與 Super `UD-IQ3_XXS`。
 
@@ -66,6 +66,8 @@ NVIDIA Nemotron 3.5 Lightning 與 Nemotron-Labs Cascade-3（30B-A3B），只支�
 Lightning 用 NVIDIA 的 NVFP4 DSpark 草稿（安裝時轉成 BF16），Cascade-3 用社群的 DFlash2 草稿（leventct 或 latencylabs；速度表用 latencylabs）。
 指令、草稿對照、prefill 改動與較小量化檔（Lightning `UD-Q4_K_XL`、Cascade-3 QAT GGUF）的 KL 見[英文版](docs/dripdrop.md#nemotron-35-lightning-and-cascade-3)。
 
+`--activations auto`（int8 prefill，KL 較大）同場次對 `bf16`：首 token 時間 5K 少 8／13%、33K 少 13／17%（Lightning／Cascade-3），decode 分不出。
+
 限制：
 
 - 最多同時 8 個請求；Mamba-2 狀態只有 fp32。
@@ -84,7 +86,7 @@ Lightning 用 NVIDIA 的 NVFP4 DSpark 草稿（安裝時轉成 BF16），Cascade
   --draft-model unsloth/DeepSeek-V4.1-Flash-1017-GGUF
 ```
 
-本文件的實測用的是 `1214`（`--model unsloth/DeepSeek-V4.1-Flash-1214-GGUF:UD-IQ1_S`）；上游 README 那段 DeepSeek 是 PR 619 原文，講的是 `1017` `IQ1_M`。
+建議加 `--activations bf16`：`auto` 會讓 prefill 走 int8（有損），但同場次量不出變快。本文件的實測用的是 `1214`（`--model unsloth/DeepSeek-V4.1-Flash-1214-GGUF:UD-IQ1_S`）；上游 README 那段 DeepSeek 是 PR 619 原文，講的是 `1017` `IQ1_M`。
 
 限制：
 
@@ -131,18 +133,20 @@ SPLASH_NEMOCHONK_MTP=1 ./splash serve --model local/Flash \
 
 ## 實測
 
-維護者在一台 M5 Pro（20 核 GPU、64 GB）上量的，不是上游的數字。decode 速度（tok/s；四次中位數，greedy、除 Flash 外關思考、快取命中 0 token），最後一欄是最長 prompt 的首 token 時間：
+維護者在一台 M5 Pro（20 核 GPU、64 GB）上量的，不是上游的數字。decode 速度（1.9.3-dripdrop.2，tok/s；兩次開機各兩輪、四次中位數，greedy、除 Flash 外關思考、快取命中 0 token），最後一欄是最長 prompt 的首 token 時間：
 
 | 模型 | 程式 | 英文 | 中文 | 2K 程式 | 5K 筆記 | 33K 文件 | 33K TTFT |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bolt，常駐 | 147 | 89 | 71 | 160 | 84 | 76 | 29.0 秒 |
-| Super VL `UD-IQ3_XXS`，串流 | 55 | 39 | 33 | 46 | 34 | 36 | 42.8 秒 |
-| DeepSeek-V4.1-Flash-1214＋DSpark，串流 | 31 | 19 | 19 | 29 | 25 | 21 | 91.8 秒 |
-| Lightning＋NVIDIA DSpark | 119 | 82 | 68 | 106 | 69 | 75 | 10.6 秒 |
-| Cascade-3＋latencylabs DFlash2 | 95 | 67 | 58 | 94 | 61 | 58 | 11.2 秒 |
+| Bolt `UD-IQ3_XXS`，常駐 | 132 | 79 | 59 | 145 | 72 | 69 | 24.3 秒 |
+| Super VL `UD-IQ3_XXS`，串流 | 53 | 39 | 33 | 49 | 37 | 38 | 42.6 秒 |
+| DeepSeek-V4.1-Flash-1214＋DSpark，串流 | 28 | 19 | 19 | 26 | 25 | 20 | 84.5 秒 |
+| Lightning＋NVIDIA DSpark | 121 | 83 | 68 | 105 | 70 | 73 | 11.0 秒 |
+| Cascade-3＋latencylabs DFlash2 | 98 | 68 | 61 | 96 | 65 | 59 | 10.8 秒 |
 | Mistral 5 Flash，串流、MTP 1、思考開¹ | 21 | 21 | 21 | 21 | 18 | 18 | 55.6 秒 |
 
-¹ 思考關不掉，token 數含思考；首 token 時間算到第一個思考 token。
+¹ 思考關不掉，token 數含思考；首 token 時間算到第一個思考 token。Flash 的 `auto` 等同 `bf16`（沒有涵蓋其有 gate 專家的 int8 路徑）。
+
+`auto` 對 `bf16` 的同場次結果見[英文版](docs/dripdrop.md#auto-or-bf16-activations)。
 
 各列的版本、精度與註腳、Bolt 對 llama.cpp（程式碼 decode 2.5–2.6 倍）、品質評測（LiveCodeBench、BFCL、ShellBench、agentic coding）、
 繁中簡體字比例與影片修剪的結果，見[英文版實測段](docs/dripdrop.md#measurements)。
@@ -156,7 +160,7 @@ expert 串流未在 32 GB 的 Mac 實跑。候選版本從 `dev` 進 `main` 前�
 2. 三個 AI coding agent 審查，修正已確認的問題。
 3. 以實際權重跑 Bolt、Super（串流）、Flash-Next＋control vector、DeepSeek-V4.1：greedy 輸出與前一版逐字比對（有差異時記錄分歧與後續檢查），
    同場次交替量新舊版速度（舊、新、新、舊），關 prefix cache，確認沒有睡眠。
-4. fork 加的其他模型（Lightning、Cascade-3、Mistral 5 Flash）做簡短 smoke 測試，寫在 release notes。
+4. fork 加的其他模型（Lightning、Cascade-3、Mistral 5 Flash）做簡短 smoke 測試，寫在 release notes；前一版已有的模型，輸出也和前一版逐字比對（Mistral 5 Flash 從 1.9.3-dripdrop.2 才加入）。
 
 發布前，壓縮檔安裝到空目錄，以空的 `HOME` 離線啟動套件內的 server。
 
